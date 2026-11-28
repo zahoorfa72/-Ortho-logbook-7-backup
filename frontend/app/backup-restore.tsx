@@ -12,8 +12,8 @@ import { queryClient } from "@/src/query-client";
 import { useAuth } from "@/src/auth/AuthContext";
 import { Segmented } from "@/src/components/Segmented";
 import { fontFamily, fontSize, makeStyles, radius, spacing, useTheme } from "@/src/theme";
-import { backupIncrementalToGoogleDrive, createPreviousHalfYearArchiveToGoogleDrive, connectGoogleAccount, disconnectGoogleAccount, getConnectedGoogleAccount, restoreLatestFromGoogleDrive, listGoogleDriveBackups, restoreGoogleDriveBackupById, getSharedWorkspaceStatus, submitSharedChangeRequest } from "@/src/utils/storage/google-drive";
-import { refreshAutomaticDriveBackup, triggerAutomaticDriveBackup } from "@/src/utils/storage/drive-auto-backup";
+import { backupIncrementalToGoogleDrive, createPreviousHalfYearArchiveToGoogleDrive, connectGoogleAccount, disconnectGoogleAccount, getConnectedGoogleAccount, restoreLatestFromGoogleDrive, listGoogleDriveBackups, restoreGoogleDriveBackupById, getSharedWorkspaceStatus, submitSharedChangeRequest, initializeOrJoinSharedWorkspace, inviteSharedWorkspaceMember, listSharedChangeRequests, recordSharedWorkspaceDecision } from "@/src/utils/storage/google-drive";
+import { pullApprovedSharedChanges, refreshAutomaticDriveBackup, triggerAutomaticDriveBackup } from "@/src/utils/storage/drive-auto-backup";
 
  // Selective restore reads from the single complete Drive master snapshot.
  // Period restores merge only records belonging to that period and never wipe
@@ -66,6 +66,9 @@ export default function BackupRestoreScreen() {
   const [driveStatus, setDriveStatus] = useState("");
   const [lastRestoredBackup, setLastRestoredBackup] = useState("");
   const [driveBackups, setDriveBackups] = useState<Array<{id:string;name:string;modifiedTime:string;size?:string}>>([]);
+  const [sharedStatus, setSharedStatus] = useState<any>(null);
+  const [sharedRequests, setSharedRequests] = useState<any[]>([]);
+  const [sharedInviteEmail, setSharedInviteEmail] = useState("");
   const [selectedBackup, setSelectedBackup] = useState<{
     name: string;
     backupText: string;
