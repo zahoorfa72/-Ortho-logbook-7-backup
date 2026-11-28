@@ -1,6 +1,7 @@
 import * as SQLite from "expo-sqlite";
 import * as BackgroundTask from "expo-background-task";
 import * as TaskManager from "expo-task-manager";
+import * as Crypto from "expo-crypto";
 import {
   backupIncrementalToGoogleDrive,
   getLastDriveBackupStatus,
@@ -27,9 +28,13 @@ export async function pullApprovedSharedChanges(): Promise<boolean> {
     const activeUserId = String(await storage.secureGet("ortho_current_user", "") || "");
     const result = await getApprovedSharedWorkspaceBackup(activeUserId);
     if (!result.approvedEvents) return true;
+    const snapshotHash = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, result.backupText);
+    const previousHash = await storage.getItem<string>("ortho_shared_approved_snapshot_hash", "");
+    if (snapshotHash === previousHash) return true;
     const backup = JSON.parse(result.backupText);
     await restoreBackup(backup, { preserveLocalUsers: true });
     await markSharedWorkspaceSnapshotApplied(backup);
+    await storage.setItem("ortho_shared_approved_snapshot_hash", snapshotHash);
     if (result.warnings?.length) console.warn("[drive-shared] approval warnings:", result.warnings);
     return true;
   } catch (error) {
