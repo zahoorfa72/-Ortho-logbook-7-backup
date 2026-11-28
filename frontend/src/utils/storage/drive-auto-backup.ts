@@ -8,10 +8,37 @@ import {
   restoreGoogleAccountSilently,
   getSharedWorkspaceStatus,
   submitSharedChangeRequest,
+  getApprovedSharedWorkspaceBackup,
+  markSharedWorkspaceSnapshotApplied,
 } from "@/src/utils/storage/google-drive";
 import { setDriveSyncState, setDriveSyncRefreshHandler } from "@/src/utils/storage/drive-sync-status";
 import { storage } from "@/src/utils/storage";
+import { restoreBackup } from "@/src/utils/storage/backup";
 
+// Pull owner-approved shared changes when a phone returns to the foreground.
+// This preserves phone-local user accounts and credentials.
+let pullingApprovedSnapshot = false;
+export async function pullApprovedSharedChanges(): Promise<boolean> {
+  if (pullingApprovedSnapshot) return false;
+  pullingApprovedSnapshot = true;
+  try {
+    const status = await getSharedWorkspaceStatus();
+    if (!status?.connected) return false;
+    const activeUserId = String(await storage.secureGet("ortho_current_user", "") || "");
+    const result = await getApprovedSharedWorkspaceBackup(activeUserId);
+    if (!result.approvedEvents) return true;
+    const backup = JSON.parse(result.backupText);
+    await restoreBackup(backup, { preserveLocalUsers: true });
+    await markSharedWorkspaceSnapshotApplied(backup);
+    if (result.warnings?.length) console.warn("[drive-shared] approval warnings:", result.warnings);
+    return true;
+  } catch (error) {
+    console.warn("[drive-shared] approved changes not pulled:", error instanceof Error ? error.message : String(error));
+    return false;
+  } finally {
+    pullingApprovedSnapshot = false;
+  }
+}
 // Batch rapid edits into one sync; this avoids repeated uploads while typing/saving related fields.
 const DEBOUNCE_MS = 7000;
 // The full table list is reserved for first sync and explicit manual refresh.
@@ -399,9 +426,11 @@ export function startAutomaticDriveBackup() {
   try {
     const { AppState } = require("react-native");
     appStateSubscription = AppState.addEventListener("change", (state: string) => {
-      if (state === "active" && pendingTables.size) {
-        // Resume any changes retained while Android suspended the JS runtime.
-        scheduleBackup();
+      if (state === "active") {
+        // Pull approved shared data before pushing local queued edits.
+        void pullApprovedSharedChanges().finally(() => {
+          if (pendingTables.size) scheduleBackup();
+        });
         return;
       }
       if (state === "background" || state === "inactive") {
