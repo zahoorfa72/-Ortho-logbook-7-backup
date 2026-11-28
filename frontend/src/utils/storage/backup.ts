@@ -1490,7 +1490,7 @@ function restoreReal(value:any,fallback=0,min=-Infinity){const n=typeof value===
 function restoreJsonObject(value:any){try{const parsed=JSON.parse(String(value ?? "{}"));return parsed && typeof parsed==="object" && !Array.isArray(parsed) ? JSON.stringify(parsed) : "{}";}catch{return "{}";}}
 function restoreJsonArray(value:any){try{const parsed=JSON.parse(String(value ?? "[]"));return Array.isArray(parsed) ? JSON.stringify(parsed) : "[]";}catch{return "[]";}}
 
-export async function restoreBackup(backup:BackupData){
+export async function restoreBackup(backup:BackupData, options: { preserveLocalUsers?: boolean } = {}){
  initializeDatabase({ skipInventoryReset: true });
  if(!backup||![2,3,4,5,6,7,8,9,10,11,12].includes(backup.version)||backup.app!==BACKUP_APP)throw new Error("Invalid Ortho Logbook backup.");
  backup = materializeBackupPhotoReferences(backup);
@@ -1520,7 +1520,7 @@ db.withTransactionSync(()=>{
   db.runSync("DELETE FROM ortho_intelligence_records");
   db.runSync("DELETE FROM ortho_knowledge_articles");
   db.runSync("DELETE FROM ortho_intelligence_settings");
-  db.runSync("DELETE FROM inventory_movements"); db.runSync("DELETE FROM inventory_purchase_receipts"); db.runSync("DELETE FROM stock_receipts"); db.runSync("DELETE FROM inventory_yearly_requirements"); db.runSync("DELETE FROM patient_implants"); db.runSync("DELETE FROM patient_history"); db.runSync("DELETE FROM expenses"); db.runSync("DELETE FROM patients"); db.runSync("DELETE FROM patient_custom_fields"); db.runSync("DELETE FROM implant_records"); db.runSync("DELETE FROM procedures"); db.runSync("DELETE FROM inventory"); db.runSync("DELETE FROM inventory_categories"); db.runSync("DELETE FROM users"); db.runSync("DELETE FROM deleted_records");
+  db.runSync("DELETE FROM inventory_movements"); db.runSync("DELETE FROM inventory_purchase_receipts"); db.runSync("DELETE FROM stock_receipts"); db.runSync("DELETE FROM inventory_yearly_requirements"); db.runSync("DELETE FROM patient_implants"); db.runSync("DELETE FROM patient_history"); db.runSync("DELETE FROM expenses"); db.runSync("DELETE FROM patients"); db.runSync("DELETE FROM patient_custom_fields"); db.runSync("DELETE FROM implant_records"); db.runSync("DELETE FROM procedures"); db.runSync("DELETE FROM inventory"); db.runSync("DELETE FROM inventory_categories"); if (!options.preserveLocalUsers) db.runSync("DELETE FROM users"); db.runSync("DELETE FROM deleted_records");
   const usedPatientIds=new Set<string>();
   const patientIdMap=new Map<string,string>();
   for(const p of patients){
@@ -1616,7 +1616,7 @@ db.withTransactionSync(()=>{
   const usedUserIds=new Set<string>();
   const userIdMap=new Map<string,string>();
   const usedUserEmails=new Set<string>();
-  for(const u of users) {
+  if (!options.preserveLocalUsers) for(const u of users) {
     const restoredUserId=restoreRowId(u.id,"user",usedUserIds);
     if(u.id) userIdMap.set(String(u.id),restoredUserId);
     const baseEmail=restoreText(u.email).toLowerCase();
