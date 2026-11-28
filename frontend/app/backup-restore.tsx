@@ -754,6 +754,55 @@ export default function BackupRestoreScreen() {
         </View>
 
         <View style={styles.card}>
+          <Text style={styles.cardTitle}>Multi-Phone Sync & Admin Approval</Text>
+          <Text style={styles.cardSub}>Share one Ortho Logbook workspace across phones and Google accounts. Each phone keeps local data for offline work. Member changes are held as approval requests until the Admin approves them.</Text>
+          {sharedStatus?.connected ? (
+            <>
+              <View style={styles.selectedBox}>
+                <Text style={styles.selectedTitle}>Connected workspace</Text>
+                <Text style={styles.fileName}>{sharedStatus.workspaceId}</Text>
+                <Text style={styles.fileInfo}>Owner: {sharedStatus.ownerEmail}</Text>
+                <Text style={styles.fileInfo}>{sharedStatus.isOwner ? "Admin · approval manager" : "Member · changes require approval"}</Text>
+              </View>
+              <Pressable style={[styles.secondaryButton, { marginTop: spacing.sm }]} onPress={pullSharedChanges} disabled={driveLoading}>
+                <Text style={styles.secondaryText}>Sync Approved Changes Now</Text>
+              </Pressable>
+              <Pressable style={[styles.secondaryButton, { marginTop: spacing.sm }]} onPress={refreshSharedWorkspace} disabled={driveLoading}>
+                <Text style={styles.secondaryText}>Refresh Requests</Text>
+              </Pressable>
+              {sharedStatus.isOwner ? (
+                <>
+                  <Text style={[styles.selectedTitle, { marginTop: spacing.lg }]}>Invite Google account</Text>
+                  <TextInput value={sharedInviteEmail} onChangeText={setSharedInviteEmail} placeholder="member@gmail.com" autoCapitalize="none" keyboardType="email-address" placeholderTextColor={colors.muted} style={styles.input} />
+                  <Pressable style={styles.primaryButton} onPress={inviteSharedMember} disabled={driveLoading}><Text style={styles.primaryText}>Invite Member</Text></Pressable>
+                  <Text style={[styles.selectedTitle, { marginTop: spacing.lg }]}>Change requests</Text>
+                  {sharedRequests.map((item) => (
+                    <View key={item.requestId} style={[styles.selectedBox, { marginTop: spacing.xs }]}>
+                      <Text style={styles.fileName}>{item.requester?.name || item.requester?.googleEmail || "Ortho user"}</Text>
+                      <Text style={styles.fileInfo}>{item.requester?.googleEmail || "Unknown account"} · {item.status}</Text>
+                      {item.status === "pending" ? (
+                        <View style={{ flexDirection: "row", gap: spacing.sm, marginTop: spacing.sm }}>
+                          <Pressable style={[styles.primaryButton, { flex: 1 }]} onPress={() => decideSharedRequest(item.requestId, "approve")} disabled={driveLoading}><Text style={styles.primaryText}>Approve</Text></Pressable>
+                          <Pressable style={[styles.secondaryButton, { flex: 1 }]} onPress={() => decideSharedRequest(item.requestId, "reject")} disabled={driveLoading}><Text style={styles.secondaryText}>Reject</Text></Pressable>
+                        </View>
+                      ) : null}
+                    </View>
+                  ))}
+                  {!sharedRequests.length ? <Text style={styles.hint}>No requests waiting.</Text> : null}
+                </>
+              ) : null}
+            </>
+          ) : (
+            <>
+              <Text style={styles.hint}>The Admin initializes the workspace on the owner phone. Other users must first accept the Google Drive invitation, connect that Google account, and then join here.</Text>
+              {user?.role === "admin" ? <Pressable style={styles.primaryButton} onPress={() => setupSharedWorkspace(true)} disabled={driveLoading}><Text style={styles.primaryText}>Create / Initialize Workspace</Text></Pressable> : null}
+              <Pressable style={[styles.secondaryButton, { marginTop: spacing.sm }]} onPress={() => setupSharedWorkspace(false)} disabled={driveLoading}><Text style={styles.secondaryText}>Join Existing Workspace</Text></Pressable>
+              {sharedStatus?.error ? <Text style={styles.warning}>{sharedStatus.error}</Text> : null}
+            </>
+          )}
+        </View>
+
+        <View style={styles.card}>
           <Text style={styles.cardTitle}>Backup Range</Text>
           <Text style={styles.cardSub}>Google Drive creates one complete master backup for each six-month period. Restore any month or year from the selected master without separate monthly backup files. Patient image PDFs are stored separately in the Patient Image PDFs folder. Date-range selection below applies to encrypted phone/file backups.</Text>
           <Segmented
