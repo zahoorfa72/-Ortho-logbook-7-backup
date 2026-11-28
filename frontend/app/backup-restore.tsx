@@ -12,8 +12,8 @@ import { queryClient } from "@/src/query-client";
 import { useAuth } from "@/src/auth/AuthContext";
 import { Segmented } from "@/src/components/Segmented";
 import { fontFamily, fontSize, makeStyles, radius, spacing, useTheme } from "@/src/theme";
-import { backupIncrementalToGoogleDrive, createPreviousHalfYearArchiveToGoogleDrive, connectGoogleAccount, disconnectGoogleAccount, getConnectedGoogleAccount, restoreLatestFromGoogleDrive, listGoogleDriveBackups, restoreGoogleDriveBackupById, getSharedWorkspaceStatus, submitSharedChangeRequest } from "@/src/utils/storage/google-drive";
-import { refreshAutomaticDriveBackup, triggerAutomaticDriveBackup } from "@/src/utils/storage/drive-auto-backup";
+import { backupIncrementalToGoogleDrive, createPreviousHalfYearArchiveToGoogleDrive, connectGoogleAccount, disconnectGoogleAccount, getConnectedGoogleAccount, restoreLatestFromGoogleDrive, listGoogleDriveBackups, restoreGoogleDriveBackupById, getSharedWorkspaceStatus, submitSharedChangeRequest, initializeOrJoinSharedWorkspace, inviteSharedWorkspaceMember, listSharedChangeRequests, recordSharedWorkspaceDecision } from "@/src/utils/storage/google-drive";
+import { pullApprovedSharedChanges, refreshAutomaticDriveBackup, triggerAutomaticDriveBackup } from "@/src/utils/storage/drive-auto-backup";
 
  // Selective restore reads from the single complete Drive master snapshot.
  // Period restores merge only records belonging to that period and never wipe
@@ -66,6 +66,9 @@ export default function BackupRestoreScreen() {
   const [driveStatus, setDriveStatus] = useState("");
   const [lastRestoredBackup, setLastRestoredBackup] = useState("");
   const [driveBackups, setDriveBackups] = useState<Array<{id:string;name:string;modifiedTime:string;size?:string}>>([]);
+  const [sharedStatus, setSharedStatus] = useState<any>(null);
+  const [sharedRequests, setSharedRequests] = useState<any[]>([]);
+  const [sharedInviteEmail, setSharedInviteEmail] = useState("");
   const [selectedBackup, setSelectedBackup] = useState<{
     name: string;
     backupText: string;
@@ -92,6 +95,9 @@ export default function BackupRestoreScreen() {
         if (projectId) setGoogleCloudProjectId(projectId);
         setGoogleConfigSaved(Boolean(clientId));
         setGoogleAccount(getConnectedGoogleAccount());
+        const shared = await getSharedWorkspaceStatus();
+        setSharedStatus(shared);
+        if (shared?.connected) setSharedRequests(await listSharedChangeRequests());
       } catch {
         // Configuration is optional and should never block local backup/restore.
       }
@@ -240,6 +246,55 @@ export default function BackupRestoreScreen() {
       setDriveLoading(false);
       setDriveStatus("");
     }
+  };
+
+  const refreshSharedWorkspace = async () => {
+    const status = await getSharedWorkspaceStatus();
+    setSharedStatus(status);
+    setSharedRequests(status?.connected ? await listSharedChangeRequests() : []);
+  };
+
+  const setupSharedWorkspace = async (create: boolean) => {
+    try {
+      setDriveLoading(true);
+      const result = await initializeOrJoinSharedWorkspace(create, setDriveStatus);
+      setSharedStatus(result);
+      await refreshSharedWorkspace();
+      Alert.alert(create ? "Workspace created" : "Workspace joined", "Owner: " + result.ownerEmail + ". All member changes require Admin approval.");
+      refreshAutomaticDriveBackup();
+    } catch (e) {
+      Alert.alert("Shared workspace failed", e instanceof Error ? e.message : String(e));
+    } finally { setDriveLoading(false); setDriveStatus(""); }
+  };
+
+  const inviteSharedMember = async () => {
+    try {
+      setDriveLoading(true);
+      await inviteSharedWorkspaceMember(sharedInviteEmail);
+      setSharedInviteEmail("");
+      Alert.alert("Invitation sent", "The invited Google account can now join this workspace.");
+      await refreshSharedWorkspace();
+    } catch (e) { Alert.alert("Invite failed", e instanceof Error ? e.message : String(e)); }
+    finally { setDriveLoading(false); }
+  };
+
+  const decideSharedRequest = async (requestId: string, decision: "approve" | "reject") => {
+    try {
+      setDriveLoading(true);
+      await recordSharedWorkspaceDecision(requestId, decision);
+      await refreshSharedWorkspace();
+      Alert.alert(decision === "approve" ? "Approved" : "Rejected", "The decision was saved to the shared Drive workspace.");
+    } catch (e) { Alert.alert("Decision failed", e instanceof Error ? e.message : String(e)); }
+    finally { setDriveLoading(false); }
+  };
+
+  const pullSharedChanges = async () => {
+    try {
+      setDriveLoading(true);
+      const ok = await pullApprovedSharedChanges();
+      await refreshSharedWorkspace();
+      Alert.alert(ok ? "Shared sync checked" : "Sync paused", ok ? "Approved shared changes were checked." : "Check the Drive connection and any pending requests from this phone.");
+    } finally { setDriveLoading(false); }
   };
 
   const isHalfYearArchiveNameForUi = (name: string) => /Ortho Logbook Backup - Archive [0-9]{4}-H[12]\.orbackup/i.test(name);
@@ -699,6 +754,55 @@ export default function BackupRestoreScreen() {
           <Text style={[styles.hint, { marginTop: spacing.md, marginBottom: 0 }]}>
             The Android OAuth client is tied to this app's package/signing certificate; the Google account selected here determines whose Drive is used.
           </Text>
+        </View>
+
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>Multi-Phone Sync & Admin Approval</Text>
+          <Text style={styles.cardSub}>Share one Ortho Logbook workspace across phones and Google accounts. Each phone keeps local data for offline work. Member changes are held as approval requests until the Admin approves them.</Text>
+          {sharedStatus?.connected ? (
+            <>
+              <View style={styles.selectedBox}>
+                <Text style={styles.selectedTitle}>Connected workspace</Text>
+                <Text style={styles.fileName}>{sharedStatus.workspaceId}</Text>
+                <Text style={styles.fileInfo}>Owner: {sharedStatus.ownerEmail}</Text>
+                <Text style={styles.fileInfo}>{sharedStatus.isOwner ? "Admin · approval manager" : "Member · changes require approval"}</Text>
+              </View>
+              <Pressable style={[styles.secondaryButton, { marginTop: spacing.sm }]} onPress={pullSharedChanges} disabled={driveLoading}>
+                <Text style={styles.secondaryText}>Sync Approved Changes Now</Text>
+              </Pressable>
+              <Pressable style={[styles.secondaryButton, { marginTop: spacing.sm }]} onPress={refreshSharedWorkspace} disabled={driveLoading}>
+                <Text style={styles.secondaryText}>Refresh Requests</Text>
+              </Pressable>
+              {sharedStatus.isOwner ? (
+                <>
+                  <Text style={[styles.selectedTitle, { marginTop: spacing.lg }]}>Invite Google account</Text>
+                  <TextInput value={sharedInviteEmail} onChangeText={setSharedInviteEmail} placeholder="member@gmail.com" autoCapitalize="none" keyboardType="email-address" placeholderTextColor={colors.muted} style={styles.input} />
+                  <Pressable style={styles.primaryButton} onPress={inviteSharedMember} disabled={driveLoading}><Text style={styles.primaryText}>Invite Member</Text></Pressable>
+                  <Text style={[styles.selectedTitle, { marginTop: spacing.lg }]}>Change requests</Text>
+                  {sharedRequests.map((item) => (
+                    <View key={item.requestId} style={[styles.selectedBox, { marginTop: spacing.xs }]}>
+                      <Text style={styles.fileName}>{item.requester?.name || item.requester?.googleEmail || "Ortho user"}</Text>
+                      <Text style={styles.fileInfo}>{item.requester?.googleEmail || "Unknown account"} · {item.status}</Text>
+                      {item.status === "pending" ? (
+                        <View style={{ flexDirection: "row", gap: spacing.sm, marginTop: spacing.sm }}>
+                          <Pressable style={[styles.primaryButton, { flex: 1 }]} onPress={() => decideSharedRequest(item.requestId, "approve")} disabled={driveLoading}><Text style={styles.primaryText}>Approve</Text></Pressable>
+                          <Pressable style={[styles.secondaryButton, { flex: 1 }]} onPress={() => decideSharedRequest(item.requestId, "reject")} disabled={driveLoading}><Text style={styles.secondaryText}>Reject</Text></Pressable>
+                        </View>
+                      ) : null}
+                    </View>
+                  ))}
+                  {!sharedRequests.length ? <Text style={styles.hint}>No requests waiting.</Text> : null}
+                </>
+              ) : null}
+            </>
+          ) : (
+            <>
+              <Text style={styles.hint}>The Admin initializes the workspace on the owner phone. Other users must first accept the Google Drive invitation, connect that Google account, and then join here.</Text>
+              {user?.role === "admin" ? <Pressable style={styles.primaryButton} onPress={() => setupSharedWorkspace(true)} disabled={driveLoading}><Text style={styles.primaryText}>Create / Initialize Workspace</Text></Pressable> : null}
+              <Pressable style={[styles.secondaryButton, { marginTop: spacing.sm }]} onPress={() => setupSharedWorkspace(false)} disabled={driveLoading}><Text style={styles.secondaryText}>Join Existing Workspace</Text></Pressable>
+              {sharedStatus?.error ? <Text style={styles.warning}>{sharedStatus.error}</Text> : null}
+            </>
+          )}
         </View>
 
         <View style={styles.card}>

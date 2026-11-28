@@ -3298,6 +3298,20 @@ function makeSharedEventId(): string {
 function normalizeDriveEmail(value: unknown): string {
   return String(value || "").trim().toLowerCase();
 }
+
+ // Drive ownership alone is not enough to bypass approvals: a staff member may
+ // sign in with the same Google account on another phone. Only the active local
+ // Ortho Logbook admin on the Drive-owner account is allowed to publish directly.
+async function isActiveWorkspaceAdmin(ownerEmail: string): Promise<boolean> {
+  const accountEmail = normalizeDriveEmail(getConnectedGoogleAccount());
+  if (!accountEmail || accountEmail !== normalizeDriveEmail(ownerEmail)) return false;
+  const userId = String(await storage.secureGet("ortho_current_user", "") || "");
+  if (!userId) return false;
+  const user = db.getFirstSync<any>(
+    "SELECT role FROM users WHERE id=? AND disabled=0 LIMIT 1", [userId]
+  );
+  return String(user?.role || "").toLowerCase() === "admin";
+}
 async function listFilesInDriveFolder(folderId: string, nameFilter = ""): Promise<any[]> {
   const clauses = [
     "'" + escapeDriveQuery(folderId) + "' in parents",
@@ -3447,9 +3461,11 @@ export async function initializeOrJoinSharedWorkspace(
         throw new Error("This Google account can see the folder but cannot read its contents. Ask the owner to grant Viewer or Editor access.");
       }
       await saveSharedWorkspaceLocally(existing.manifest, folderMeta);
+      const driveOwner = normalizeDriveEmail(accountEmail) === normalizeDriveEmail(existing.manifest.ownerEmail);
       return {
         ...existing.manifest,
-        isOwner: normalizeDriveEmail(accountEmail) === normalizeDriveEmail(existing.manifest.ownerEmail),
+        driveOwner,
+        isOwner: driveOwner && await isActiveWorkspaceAdmin(existing.manifest.ownerEmail),
         canWrite: folderMeta?.capabilities?.canAddChildren === true,
         joined: true,
       };
@@ -3506,7 +3522,13 @@ export async function initializeOrJoinSharedWorkspace(
       throw new Error("The shared workspace manifest failed verification. The existing main backup was left unchanged.");
     }
     await saveSharedWorkspaceLocally(manifest, folderMeta);
-    return { ...manifest, isOwner: true, canWrite: folderMeta?.capabilities?.canAddChildren === true, joined: false };
+    return {
+      ...manifest,
+      driveOwner: true,
+      isOwner: await isActiveWorkspaceAdmin(manifest.ownerEmail),
+      canWrite: folderMeta?.capabilities?.canAddChildren === true,
+      joined: false,
+    };
   }, onProgress);
 }
 export async function getSharedWorkspaceStatus(): Promise<any | null> {
@@ -3520,10 +3542,13 @@ export async function getSharedWorkspaceStatus(): Promise<any | null> {
     if (!remote || remote.manifest.workspaceId !== local.workspaceId) {
       throw new Error("The shared workspace manifest no longer matches this phone.");
     }
+    const driveOwner = accountEmail === normalizeDriveEmail(remote.manifest.ownerEmail);
     const status = {
       ...remote.manifest,
       canWrite: folder?.capabilities?.canAddChildren === true,
-      isOwner: accountEmail === normalizeDriveEmail(remote.manifest.ownerEmail),
+      driveOwner,
+      // Same Google account on a staff login must still submit an approval request.
+      isOwner: driveOwner && await isActiveWorkspaceAdmin(remote.manifest.ownerEmail),
       connected: true,
     };
     await saveSharedWorkspaceLocally(remote.manifest, folder);
