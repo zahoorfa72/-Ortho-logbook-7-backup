@@ -3532,10 +3532,24 @@ export async function initializeOrJoinSharedWorkspace(
   }, onProgress);
 }
 export async function getSharedWorkspaceStatus(): Promise<any | null> {
-  const local = await readSharedWorkspaceLocally();
-  if (!local) return null;
+  let local = await readSharedWorkspaceLocally();
   const accountEmail = normalizeDriveEmail(getConnectedGoogleAccount());
-  if (!accountEmail) return { ...local, isOwner: false, canWrite: false, connected: false };
+  if (!accountEmail) return local ? { ...local, isOwner: false, canWrite: false, connected: false } : null;
+  // Discover an already-created workspace automatically after Google sign-in.
+  // This prevents an invited phone from accidentally using the ordinary backup
+  // path before it has manually opened the Sync & Approval screen.
+  if (!local) {
+    try {
+      const accessibleFolder = await findAccessibleBackupFolder(false);
+      const discovered = await readSharedManifest(String(accessibleFolder.id));
+      if (!discovered?.manifest?.workspaceId) return null;
+      const metadata = await getWorkspaceFolderMetadata(String(accessibleFolder.id));
+      await saveSharedWorkspaceLocally(discovered.manifest, metadata);
+      local = discovered.manifest;
+    } catch {
+      return null;
+    }
+  }
   try {
     const folder = await getWorkspaceFolderMetadata(String(local.folderId));
     const remote = await readSharedManifest(String(local.folderId));
