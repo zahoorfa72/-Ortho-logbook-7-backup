@@ -57,6 +57,7 @@ const ALL_SYNC_TABLES = [
 ] as const;
 const DIRTY_TABLES_KEY = "ortho_drive_pending_tables_v1";
 let timer: ReturnType<typeof setTimeout> | null = null;
+let sharedPollInterval: ReturnType<typeof setInterval> | null = null;
 let uploading = false;
 let refreshRequested = false;
 let backupPaused = false;
@@ -430,6 +431,10 @@ export function startAutomaticDriveBackup() {
   let appStateSubscription: { remove: () => void } | null = null;
   try {
     const { AppState } = require("react-native");
+    if (sharedPollInterval) clearInterval(sharedPollInterval);
+    sharedPollInterval = setInterval(() => {
+      if (AppState.currentState === "active") void pullApprovedSharedChanges();
+    }, 60000);
     appStateSubscription = AppState.addEventListener("change", (state: string) => {
       if (state === "active") {
         // Pull approved shared data before pushing local queued edits.
@@ -448,6 +453,10 @@ export function startAutomaticDriveBackup() {
 
   return () => {
     appStateSubscription?.remove();
+    if (sharedPollInterval) {
+      clearInterval(sharedPollInterval);
+      sharedPollInterval = null;
+    }
     unregisterRefresh();
     disposed = true;
     subscription.remove();
