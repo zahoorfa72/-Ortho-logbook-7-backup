@@ -95,6 +95,9 @@ export default function BackupRestoreScreen() {
         if (projectId) setGoogleCloudProjectId(projectId);
         setGoogleConfigSaved(Boolean(clientId));
         setGoogleAccount(getConnectedGoogleAccount());
+        const shared = await getSharedWorkspaceStatus();
+        setSharedStatus(shared);
+        if (shared?.connected) setSharedRequests(await listSharedChangeRequests());
       } catch {
         // Configuration is optional and should never block local backup/restore.
       }
