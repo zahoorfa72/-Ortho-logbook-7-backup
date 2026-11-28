@@ -245,6 +245,55 @@ export default function BackupRestoreScreen() {
     }
   };
 
+  const refreshSharedWorkspace = async () => {
+    const status = await getSharedWorkspaceStatus();
+    setSharedStatus(status);
+    setSharedRequests(status?.connected ? await listSharedChangeRequests() : []);
+  };
+
+  const setupSharedWorkspace = async (create: boolean) => {
+    try {
+      setDriveLoading(true);
+      const result = await initializeOrJoinSharedWorkspace(create, setDriveStatus);
+      setSharedStatus(result);
+      await refreshSharedWorkspace();
+      Alert.alert(create ? "Workspace created" : "Workspace joined", "Owner: " + result.ownerEmail + ". All member changes require Admin approval.");
+      refreshAutomaticDriveBackup();
+    } catch (e) {
+      Alert.alert("Shared workspace failed", e instanceof Error ? e.message : String(e));
+    } finally { setDriveLoading(false); setDriveStatus(""); }
+  };
+
+  const inviteSharedMember = async () => {
+    try {
+      setDriveLoading(true);
+      await inviteSharedWorkspaceMember(sharedInviteEmail);
+      setSharedInviteEmail("");
+      Alert.alert("Invitation sent", "The invited Google account can now join this workspace.");
+      await refreshSharedWorkspace();
+    } catch (e) { Alert.alert("Invite failed", e instanceof Error ? e.message : String(e)); }
+    finally { setDriveLoading(false); }
+  };
+
+  const decideSharedRequest = async (requestId: string, decision: "approve" | "reject") => {
+    try {
+      setDriveLoading(true);
+      await recordSharedWorkspaceDecision(requestId, decision);
+      await refreshSharedWorkspace();
+      Alert.alert(decision === "approve" ? "Approved" : "Rejected", "The decision was saved to the shared Drive workspace.");
+    } catch (e) { Alert.alert("Decision failed", e instanceof Error ? e.message : String(e)); }
+    finally { setDriveLoading(false); }
+  };
+
+  const pullSharedChanges = async () => {
+    try {
+      setDriveLoading(true);
+      const ok = await pullApprovedSharedChanges();
+      await refreshSharedWorkspace();
+      Alert.alert(ok ? "Shared sync checked" : "Sync paused", ok ? "Approved shared changes were checked." : "Check the Drive connection and any pending requests from this phone.");
+    } finally { setDriveLoading(false); }
+  };
+
   const isHalfYearArchiveNameForUi = (name: string) => /Ortho Logbook Backup - Archive [0-9]{4}-H[12]\.orbackup/i.test(name);
 
   const handleCreateHalfYearArchive = async () => {
