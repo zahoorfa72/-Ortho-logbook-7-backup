@@ -359,6 +359,27 @@ export async function restoreGoogleDriveBackupById(fileId: string, onProgress?: 
   if (!metadata?.id || metadata.trashed || metadata.mimeType === "application/vnd.google-apps.folder") {
     throw new Error("The selected Google Drive item is not a backup file.");
   }
+  // A shared workspace master is only the trusted baseline. Approved member
+  // changes live in separate immutable request/decision files, so compose them
+  // before either the login-page or in-app restore receives the backup.
+  if (isMasterBackupName(String(metadata.name || ""))) {
+    const sharedStatus = await getSharedWorkspaceStatus();
+    if (sharedStatus && !sharedStatus.connected) {
+      throw new Error(sharedStatus.error || "The shared workspace is unavailable. Restore was stopped rather than loading an incomplete baseline.");
+    }
+    if (sharedStatus?.connected) {
+      const activeLocalUserId = String(await storage.secureGet("ortho_current_user", "") || "");
+      const shared = await getApprovedSharedWorkspaceBackup(activeLocalUserId, onProgress);
+      return {
+        name: String(metadata.name || shared.name || "Shared workspace master"),
+        modifiedTime: String(shared.modifiedTime || metadata.modifiedTime || ""),
+        backupText: shared.backupText,
+        appliedIncrementals: 0,
+        appliedSharedChanges: shared.approvedEvents,
+        recoveryWarnings: shared.warnings,
+      };
+    }
+  }
   onProgress?.("Downloading selected backup from Google Drive…");
   const parsed = await downloadDriveJsonValidated(fileId, onProgress);
   if (!parsed || parsed.app !== "Ortho Logbook" || !Array.isArray(parsed.patients) || !Array.isArray(parsed.inventory)) {
@@ -3027,6 +3048,25 @@ export function backupIncrementalToGoogleDrive(
 }
 
 export async function restoreLatestFromGoogleDrive(onProgress?: (stage: string) => void) {
+  // In an approval workspace, the latest restorable backup is the verified
+  // owner baseline plus every valid approved change event, not the baseline
+  // file by itself.
+  const sharedStatus = await getSharedWorkspaceStatus();
+  if (sharedStatus && !sharedStatus.connected) {
+    throw new Error(sharedStatus.error || "The shared workspace is unavailable. Restore was stopped rather than loading an incomplete baseline.");
+  }
+  if (sharedStatus?.connected) {
+    const activeLocalUserId = String(await storage.secureGet("ortho_current_user", "") || "");
+    const shared = await getApprovedSharedWorkspaceBackup(activeLocalUserId, onProgress);
+    return {
+      backupText: shared.backupText,
+      name: shared.name,
+      modifiedTime: shared.modifiedTime,
+      appliedIncrementals: 0,
+      appliedSharedChanges: shared.approvedEvents,
+      recoveryWarnings: shared.warnings,
+    };
+  }
   // Restore the rolling master and its change journal only; do not merge every
   // historical monthly snapshot during routine restore (it can take hours).
   onProgress?.("Finding the rolling master backup…");
@@ -3406,6 +3446,29 @@ async function findWorkspaceMasterFile(folderId: string): Promise<any | null> {
   });
   return masters[0] || null;
 }
+
+async function rebaseSharedWorkspaceDeltaCache(folderId: string, ownerEmail: string, onProgress?: (stage: string) => void): Promise<any> {
+  const master = await findWorkspaceMasterFile(folderId);
+  if (!master?.id) throw new Error("The shared workspace master is missing. The phone was not joined and its local data was not changed.");
+  const expectedOwner = normalizeDriveEmail(ownerEmail);
+  const masterOwner = normalizeDriveEmail(master?.owners?.[0]?.emailAddress);
+  const masterEditor = normalizeDriveEmail(master?.lastModifyingUser?.emailAddress);
+  if (!expectedOwner || masterOwner !== expectedOwner || masterEditor !== expectedOwner) {
+    throw new Error("The shared master is not verified as owner-controlled. The phone's sync baseline was not changed.");
+  }
+  onProgress?.("Preparing this phone's sync baseline from the latest verified master…");
+  const backup: any = await downloadDriveJsonValidated(String(master.id), onProgress);
+  for (const table of ["yearlyRequirements", "intelligenceRecords", "intelligenceRevisions", "knowledgeArticles", "intelligenceSettings"]) {
+    if (!Array.isArray(backup[table])) backup[table] = [];
+  }
+  if (!hasCompleteMasterSnapshot(backup)) {
+    throw new Error("The shared master is incomplete. The phone's sync baseline was not changed.");
+  }
+  const baselineKey = String(master.id) + ":" + String(master.modifiedTime || "");
+  await prepareIncrementalSnapshotCacheFromBackupData(baselineKey, backup);
+  await commitIncrementalSnapshotCache(baselineKey);
+  return master;
+}
 async function saveSharedWorkspaceLocally(manifest: any, folder: any): Promise<void> {
   const local = {
     ...manifest,
@@ -3451,6 +3514,10 @@ export async function initializeOrJoinSharedWorkspace(
       if (folderMeta?.capabilities?.canListChildren === false) {
         throw new Error("This Google account can see the folder but cannot read its contents. Ask the owner to grant Viewer or Editor access.");
       }
+      // Rebase the incremental comparison cache to the verified shared master
+      // whenever a phone joins/rejoins. This prevents a stale cache from another
+      // account/workspace from omitting changed rows in its first approval request.
+      await rebaseSharedWorkspaceDeltaCache(folderId, existing.manifest.ownerEmail, onProgress);
       await saveSharedWorkspaceLocally(existing.manifest, folderMeta);
       const driveOwner = normalizeDriveEmail(accountEmail) === normalizeDriveEmail(existing.manifest.ownerEmail);
       return {
@@ -3493,6 +3560,9 @@ export async function initializeOrJoinSharedWorkspace(
     if (!hasCompleteMasterSnapshot(backup)) {
       throw new Error("The existing Drive backup is not a complete Ortho Logbook master. It was not replaced or deleted.");
     }
+    const baselineKey = String(master.id) + ":" + String(master.modifiedTime || "");
+    await prepareIncrementalSnapshotCacheFromBackupData(baselineKey, backup);
+    await commitIncrementalSnapshotCache(baselineKey);
     const manifest = {
       app: "Ortho Logbook Shared Workspace",
       protocolVersion: 1,
@@ -3803,7 +3873,7 @@ export async function recordSharedChangeDecision(
 export async function getApprovedSharedWorkspaceBackup(
   activeLocalUserId = "",
   onProgress?: (stage: string) => void,
-): Promise<{ backupText: string; warnings: string[]; approvedEvents: number }> {
+): Promise<{ backupText: string; warnings: string[]; approvedEvents: number; name: string; modifiedTime: string }> {
   const status = await getSharedWorkspaceStatus();
   if (!status?.connected) throw new Error(status?.error || "Connect to the shared workspace first.");
   const { requests, decisions } = await loadSharedRequestAndDecisionFiles(String(status.folderId));
@@ -3900,6 +3970,8 @@ export async function getApprovedSharedWorkspaceBackup(
     backupText: JSON.stringify(baseline),
     warnings,
     approvedEvents: approved.length,
+    name: String(baselineFile.name || "Shared workspace master"),
+    modifiedTime: String(baselineFile.modifiedTime || ""),
   };
 }
 export async function markSharedWorkspaceSnapshotApplied(backup: any): Promise<void> {
