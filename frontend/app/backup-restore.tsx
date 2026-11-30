@@ -325,6 +325,9 @@ export default function BackupRestoreScreen() {
         );
       } else {
         await refreshSharedWorkspace();
+        setSharedRequests((current) => current.map((item) =>
+          item.requestId === requestId ? { ...item, status: "rejected" } : item
+        ));
         Alert.alert("Rejected", "The rejection is saved in Google Drive and the request is marked rejected.");
       }
     } catch (e) { Alert.alert("Decision failed", e instanceof Error ? e.message : String(e)); }
