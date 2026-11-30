@@ -163,8 +163,9 @@ async function runBackup(options: { verifyPatientPdfs?: boolean } = {}): Promise
     const sharedStatus = await getSharedWorkspaceStatus();
     if (sharedStatus) {
       if (!sharedStatus.connected) throw new Error(sharedStatus.error || "Shared workspace is offline. Changes remain queued on this phone.");
-      const sameGoogleOwnerAccount = !!sharedStatus.driveOwner;
-      if (!sharedStatus.isOwner && !sameGoogleOwnerAccount) {
+      // Only the active Ortho Logbook admin may publish to the shared master.
+      // A staff login using the same Google account must still submit an approval request.
+      if (!sharedStatus.isOwner) {
         const sharedTables = batch.filter((name) => name !== "users");
         if (sharedTables.length) {
           const requestResult = await submitSharedChangeRequest(sharedTables, (message) => {
