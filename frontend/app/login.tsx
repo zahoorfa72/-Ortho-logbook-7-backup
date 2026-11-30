@@ -55,10 +55,9 @@ export default function Login() {
       setDriveRestoreMessage("Finding your six-month master backup…");
       const availableBackups = await listGoogleDriveBackups();
       if (!availableBackups.length) throw new Error("No complete Ortho Logbook master backup was found in Google Drive. Your local data was not changed.");
-      // listGoogleDriveBackups sorts the current six-month master first, then
-      // older six-month masters and legacy full backups. Let the user choose
-      // explicitly on a new phone instead of silently restoring an arbitrary file.
-      const choices = availableBackups.slice(0, 3);
+      // The Drive picker intentionally returns only the newest complete
+      // all-time master, sorted by its actual Drive modification time.
+      const choices = availableBackups.slice(0, 1);
       const recommended = choices[0];
       const selectedBackup = await new Promise<typeof recommended | null>((resolve) => {
         let settled = false;
@@ -70,7 +69,7 @@ export default function Login() {
         Alert.alert(
           "Choose a backup to restore",
           "Recommended: " + recommended.name + "\\nModified: " + new Date(recommended.modifiedTime).toLocaleString() +
-            "\\n\\nChoose the current six-month master for the most complete clinic data. Older masters are offered for recovery if needed.",
+            "\\n\\nOnly the newest complete clinic backup is shown. Older backups remain safely stored in Google Drive.",
           [
             ...choices.map((item, index) => ({
               text: (index === 0 ? "Recommended: " : "") + item.name.replace("Ortho Logbook Backup - ", ""),
