@@ -6,8 +6,8 @@ import Ionicons from "@react-native-vector-icons/ionicons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 
-import { Field } from "@/src/components/field";
-import { PrimaryButton } from "@/src/components/primary-button";
+import { Field } from "@/src/components/Field";
+import { PrimaryButton } from "@/src/components/PrimaryButton";
 import { useToast } from "@/src/components/toast";
 import { useAuth } from "@/src/auth/AuthContext";
 import { api } from "@/src/api/client";
