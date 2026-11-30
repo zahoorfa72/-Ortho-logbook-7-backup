@@ -1,1 +1,306 @@
-PLACEHOLDER_UM
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { router } from "expo-router";
+import { useState } from "react";
+import { Alert, Modal, Pressable, Text, View } from "react-native";
+import Ionicons from "@react-native-vector-icons/ionicons";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
+
+import { Field } from "@/src/components/field";
+import { PrimaryButton } from "@/src/components/primary-button";
+import { useToast } from "@/src/components/toast";
+import { useAuth } from "@/src/auth/AuthContext";
+import { api } from "@/src/api/client";
+import { fontFamily, fontSize, makeStyles, radius, spacing, useTheme } from "@/src/theme";
+
+type User = {
+  id: string;
+  email: string;
+  name: string;
+  role: string;
+  canEditPatients: boolean;
+  fullAppAccess?: boolean;
+  disabled: number;
+  recoveryCode?: string;
+  createdAt?: string;
+};
+
+export default function UserManagement() {
+  const styles = useStyles();
+  const { colors } = useTheme();
+  const insets = useSafeAreaInsets();
+  const toast = useToast();
+  const { user } = useAuth();
+  const qc = useQueryClient();
+
+  const [name, setName] = useState("");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [role, setRole] = useState("doctor");
+  const [resetTarget, setResetTarget] = useState<User | null>(null);
+  const [resetPwd, setResetPwd] = useState("");
+  const [resetPwd2, setResetPwd2] = useState("");
+
+  const { data = [], isLoading } = useQuery({
+    queryKey: ["users"],
+    queryFn: () => api.get<User[]>("/users"),
+    enabled: user?.role === "admin",
+  });
+
+  const add = useMutation({
+    mutationFn: () =>
+      api.post("/users", { name, email, password, role, canEditPatients: true, fullAppAccess: false }),
+    onSuccess: () => {
+      setName("");
+      setEmail("");
+      setPassword("");
+      setRole("doctor");
+      qc.invalidateQueries({ queryKey: ["users"] });
+      toast("User created.", "success");
+    },
+    onError: (e: any) => toast(e?.message || "Could not create user.", "error"),
+  });
+
+  const toggleDisabled = useMutation({
+    mutationFn: (u: User) => api.put("/users/" + u.id, { ...u, disabled: !u.disabled }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["users"] }),
+    onError: (e: any) => toast(e?.message || "Could not update user.", "error"),
+  });
+
+  const toggleFullApp = useMutation({
+    mutationFn: (u: User) => api.put("/users/" + u.id, { ...u, fullAppAccess: !u.fullAppAccess }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["users"] });
+      toast("Full app access updated.", "success");
+    },
+    onError: (e: any) => toast(e?.message || "Could not update full app access.", "error"),
+  });
+
+  const resetPassword = useMutation({
+    mutationFn: (payload: { id: string; password: string }) =>
+      api.post(`/users/${payload.id}/reset-password`, { password: payload.password }),
+    onSuccess: () => {
+      setResetTarget(null);
+      setResetPwd("");
+      setResetPwd2("");
+      toast("Password reset. Share the new password with the staff.", "success");
+    },
+    onError: (e: any) => toast(e?.message || "Could not reset password.", "error"),
+  });
+
+  const regenCode = useMutation({
+    mutationFn: (id: string) => api.post(`/users/${id}/regenerate-recovery-code`, {}),
+    onSuccess: (result: any) => {
+      qc.invalidateQueries({ queryKey: ["users"] });
+      Alert.alert("New recovery code", String(result?.recoveryCode || "Generated"));
+    },
+    onError: (e: any) => toast(e?.message || "Could not regenerate recovery code.", "error"),
+  });
+
+  if (user?.role !== "admin") {
+    return (
+      <View style={[styles.container, { paddingTop: insets.top + spacing.lg, padding: spacing.lg }]}>
+        <Text style={styles.blockedTitle}>Admin only</Text>
+        <Text style={styles.blockedSub}>Only administrators can manage user accounts.</Text>
+        <PrimaryButton title="Go back" onPress={() => router.back()} />
+      </View>
+    );
+  }
+
+  return (
+    <View style={styles.container}>
+      <View style={[styles.header, { paddingTop: insets.top + spacing.sm }]}>
+        <Pressable onPress={() => router.back()} style={styles.headerBtn} testID="users-back">
+          <Ionicons name="arrow-back" size={24} color={colors.onSurface} />
+        </Pressable>
+        <Text style={styles.headerTitle}>User management</Text>
+        <View style={styles.headerBtn} />
+      </View>
+
+      <KeyboardAwareScrollView
+        contentContainerStyle={{ padding: spacing.lg, paddingBottom: insets.bottom + spacing.xl }}
+        keyboardShouldPersistTaps="handled"
+      >
+        <Text style={styles.section}>Create user</Text>
+        <Field label="Name" value={name} onChangeText={setName} placeholder="Dr. Name" testID="user-name" />
+        <Field label="Email" value={email} onChangeText={setEmail} placeholder="staff@hospital.com" autoCapitalize="none" keyboardType="email-address" testID="user-email" />
+        <Field label="Password" value={password} onChangeText={setPassword} placeholder="At least 6 characters" secureTextEntry testID="user-password" />
+        <Text style={styles.label}>Role</Text>
+        <View style={styles.roleRow}>
+          {["doctor", "staff"].map((r) => (
+            <Pressable
+              key={r}
+              testID={`role-${r}`}
+              onPress={() => setRole(r)}
+              style={[
+                styles.role,
+                { backgroundColor: role === r ? colors.brandPrimary : colors.surfaceTertiary },
+              ]}
+            >
+              <Text style={{
+                  fontFamily: fontFamily.semibold,
+                  color: role === r ? colors.onBrandPrimary : colors.onSurface,
+                  textTransform: "capitalize",
+                }}>{r}</Text>
+            </Pressable>
+          ))}
+        </View>
+        <PrimaryButton title="Create User" testID="create-user-button" onPress={() => add.mutate()} loading={add.isPending} />
+
+        <Text style={[styles.section, { marginTop: spacing.xl }]}>Accounts</Text>
+        {isLoading ? <Text style={styles.meta}>Loading…</Text> : null}
+        {data.map((u) => (
+          <View key={u.id} style={styles.card} testID={`user-card-${u.id}`}>
+            <View style={styles.cardTop}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.name} numberOfLines={1}>{u.name}</Text>
+                <Text style={styles.meta} numberOfLines={1}>{u.email}</Text>
+                <View style={styles.badges}>
+                  <View style={[styles.badge, { backgroundColor: colors.brandTertiary }]}>
+                    <Text style={[styles.badgeText, { color: colors.onBrandTertiary }]}>{u.role}</Text>
+                  </View>
+                  {u.fullAppAccess && u.role !== "admin" ? (
+                    <View style={[styles.badge, { backgroundColor: colors.brandTertiary }]}>
+                      <Text style={[styles.badgeText, { color: colors.onBrandTertiary }]}>Full app</Text>
+                    </View>
+                  ) : null}
+                  {u.disabled ? (
+                    <View style={[styles.badge, { backgroundColor: colors.warning }]}>
+                      <Text style={[styles.badgeText, { color: colors.onWarning }]}>Disabled</Text>
+                    </View>
+                  ) : null}
+                </View>
+              </View>
+            </View>
+            <View style={styles.actions}>
+              <Pressable onPress={() => setResetTarget(u)} style={styles.actionBtn} testID={`reset-pwd-${u.id}`}>
+                <Ionicons name="key-outline" size={16} color={colors.brandPrimary} />
+                <Text style={styles.actionText}>Reset password</Text>
+              </Pressable>
+              <Pressable onPress={() => regenCode.mutate(u.id)} style={styles.actionBtn} testID={`regen-code-${u.id}`}>
+                <Ionicons name="refresh-outline" size={16} color={colors.brandPrimary} />
+                <Text style={styles.actionText}>New recovery code</Text>
+              </Pressable>
+              {u.id !== user.id && u.role !== "admin" ? (
+                <Pressable onPress={() => toggleFullApp.mutate(u)} style={styles.actionBtn} testID={`toggle-full-app-${u.id}`}>
+                  <Ionicons name={u.fullAppAccess ? "lock-open-outline" : "lock-closed-outline"} size={16} color={colors.brandPrimary} />
+                  <Text style={styles.actionText}>{u.fullAppAccess ? "Limit to patients" : "Allow full app"}</Text>
+                </Pressable>
+              ) : null}
+              {u.id !== user.id ? (
+                <Pressable onPress={() => toggleDisabled.mutate(u)} style={styles.actionBtn} testID={`toggle-${u.id}`}>
+                  <Ionicons name={u.disabled ? "checkmark-circle-outline" : "close-circle-outline"} size={16} color={u.disabled ? colors.brandPrimary : colors.error} />
+                  <Text style={[styles.actionText, u.disabled ? undefined : { color: colors.error }]}>{u.disabled ? "Enable" : "Disable"}</Text>
+                </Pressable>
+              ) : null}
+            </View>
+          </View>
+        ))}
+      </KeyboardAwareScrollView>
+
+      <Modal visible={!!resetTarget} transparent animationType="slide" onRequestClose={() => setResetTarget(null)}>
+        <View style={styles.modalOverlay}>
+          <View style={[styles.modalCard, { paddingBottom: insets.bottom + spacing.lg }]}>
+            <View style={styles.modalHandle} />
+            <Text style={styles.modalTitle}>Reset password</Text>
+            {resetTarget ? (
+              <Text style={styles.modalSub}>
+                Set a new password for <Text style={{ fontFamily: fontFamily.bold }}>{resetTarget.name}</Text>.
+                Share it with them so they can log in again.
+              </Text>
+            ) : null}
+            <Field label="New password" value={resetPwd} onChangeText={setResetPwd} placeholder="At least 6 characters" secureTextEntry testID="reset-new-password" />
+            <Field label="Confirm password" value={resetPwd2} onChangeText={setResetPwd2} placeholder="Type again" secureTextEntry testID="reset-confirm-password" />
+            <PrimaryButton
+              title="Reset Password"
+              loading={resetPassword.isPending}
+              onPress={() => {
+                if (resetPwd.length < 6) {
+                  toast("Password must be at least 6 characters.", "error");
+                  return;
+                }
+                if (resetPwd !== resetPwd2) {
+                  toast("Passwords do not match.", "error");
+                  return;
+                }
+                if (resetTarget) resetPassword.mutate({ id: resetTarget.id, password: resetPwd });
+              }}
+            />
+            <Pressable onPress={() => setResetTarget(null)} style={{ marginTop: spacing.md, alignItems: "center" }}>
+              <Text style={{ color: colors.muted, fontFamily: fontFamily.semibold }}>Cancel</Text>
+            </Pressable>
+          </View>
+        </View>
+      </Modal>
+    </View>
+  );
+}
+
+const useStyles = makeStyles((colors) => ({
+  container: { flex: 1, backgroundColor: colors.surface },
+  header: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: spacing.md,
+    paddingBottom: spacing.md,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.border,
+  },
+  headerBtn: { width: 40, height: 40, alignItems: "center", justifyContent: "center" },
+  headerTitle: { fontFamily: fontFamily.bold, fontSize: fontSize.lg, color: colors.onSurface },
+  section: { fontFamily: fontFamily.bold, fontSize: fontSize.base, color: colors.onSurface, marginBottom: spacing.md },
+  label: { fontFamily: fontFamily.semibold, fontSize: fontSize.sm, color: colors.onSurface, marginBottom: spacing.sm },
+  roleRow: { flexDirection: "row", gap: spacing.sm, marginBottom: spacing.lg },
+  role: {
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+    borderRadius: radius.md,
+  },
+  card: {
+    backgroundColor: colors.surfaceSecondary,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.border,
+    padding: spacing.md,
+    marginBottom: spacing.md,
+  },
+  cardTop: { flexDirection: "row", alignItems: "flex-start" },
+  name: { fontFamily: fontFamily.bold, fontSize: fontSize.base, color: colors.onSurface },
+  meta: { fontFamily: fontFamily.regular, fontSize: fontSize.sm, color: colors.muted, marginTop: 2 },
+  badges: { flexDirection: "row", flexWrap: "wrap", gap: spacing.xs, marginTop: spacing.sm },
+  badge: { borderRadius: radius.sm, paddingHorizontal: spacing.sm, paddingVertical: 2 },
+  badgeText: { fontFamily: fontFamily.semibold, fontSize: fontSize.xs },
+  actions: { flexDirection: "row", gap: spacing.sm, marginTop: spacing.md, flexWrap: "wrap" },
+  actionBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    paddingVertical: spacing.xs,
+    paddingHorizontal: spacing.sm,
+    borderRadius: radius.sm,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  actionText: { fontFamily: fontFamily.semibold, fontSize: fontSize.sm, color: colors.brandPrimary },
+  blockedTitle: { fontFamily: fontFamily.bold, fontSize: fontSize.xl, color: colors.onSurface, marginBottom: spacing.sm },
+  blockedSub: { fontFamily: fontFamily.regular, fontSize: fontSize.base, color: colors.muted, marginBottom: spacing.lg },
+  modalOverlay: { flex: 1, backgroundColor: "rgba(0,0,0,0.4)", justifyContent: "flex-end" },
+  modalCard: {
+    backgroundColor: colors.surface,
+    borderTopLeftRadius: radius.lg,
+    borderTopRightRadius: radius.lg,
+    padding: spacing.lg,
+  },
+  modalHandle: {
+    alignSelf: "center",
+    width: 40,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: colors.border,
+    marginBottom: spacing.md,
+  },
+  modalTitle: { fontFamily: fontFamily.bold, fontSize: fontSize.lg, color: colors.onSurface, marginBottom: spacing.sm },
+  modalSub: { fontFamily: fontFamily.regular, fontSize: fontSize.sm, color: colors.muted, marginBottom: spacing.md },
+}));
