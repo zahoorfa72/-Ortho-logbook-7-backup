@@ -3029,8 +3029,7 @@ export async function restoreLatestFromGoogleDrive(onProgress?: (stage: string) 
   onProgress?.("Finding the rolling master backup…");
   const candidates = (await findLatestBackupCandidates()).filter((item: any) =>
     isMasterBackupName(String(item.name || "")) ||
-    String(item.name || "") === "Ortho Logbook Backup - All Time.orbackup" ||
-    /^Ortho Logbook Backup - Month \d{4}-\d{2}\.orbackup$/.test(String(item.name || ""))
+    String(item.name || "") === "Ortho Logbook Backup - All Time.orbackup"
   );
   // The Drive modified time is the source of truth for which full master
   // contains the newest uploaded update. Do not prefer a filename/period over
@@ -3043,8 +3042,8 @@ export async function restoreLatestFromGoogleDrive(onProgress?: (stage: string) 
   let composed: any = null;
   let effectiveModifiedTime = "";
   const rejectedFiles: string[] = [];
-  // Prefer the newest valid full backup, but fall back to older full backups
-  // if the newest matching file is damaged or is an unrelated similarly named file.
+  // Validate only the newest full master. Never restore a stale fallback
+  // automatically when the newest backup is damaged or unavailable.
   for (let candidateIndex = 0; candidateIndex < candidates.length; candidateIndex++) {
     const candidate = candidates[candidateIndex];
     onProgress?.("Checking master backup " + (candidateIndex + 1) + " of " + candidates.length + "…");
