@@ -4,7 +4,7 @@ import { queryClient } from "@/src/query-client";
 import { storage } from "@/src/utils/storage";
 import { db, initializeDatabase } from "@/src/db/database";
 
-export type User = { id: string; email: string; name: string; role: "admin" | "doctor" | "staff"; canEditPatients: boolean };
+export type User = { id: string; email: string; name: string; role: "admin" | "doctor" | "staff"; canEditPatients: boolean; fullAppAccess: boolean };
 type AuthState = {
   user: User | null; initializing: boolean;
   login: (email: string, password: string) => Promise<void>;
@@ -23,9 +23,13 @@ const toUser = (r: any): User => ({
   id: r.id, email: r.email, name: r.name,
   role: (r.role || "doctor") as User["role"],
   canEditPatients: Number(r.can_edit_patients ?? 1) === 1,
+  fullAppAccess: r.role === "admin" || Number(r.full_app_access ?? 0) === 1,
 });
 function getUserById(userId: string) {
-  return db.getFirstSync<any>(`SELECT id,email,name,role,can_edit_patients FROM users WHERE id=? AND disabled=0 LIMIT 1`, [userId]) ? toUser(db.getFirstSync<any>(`SELECT id,email,name,role,can_edit_patients FROM users WHERE id=? AND disabled=0 LIMIT 1`, [userId])) : null;
+  return db.getFirstSync<any>(`SELECT id,email,name,role,can_edit_patients,full_app_access FROM users WHERE id=? AND disabled=0 LIMIT 1`, [userId]) ? toUser(db.getFirstSync<any>(`SELECT id,email,name,role,can_edit_patients,full_app_access FROM users WHERE id=? AND disabled=0 LIMIT 1`, [userId])) : null;
+}
+function ensureFullAppAccessColumn() {
+  try { db.execSync("ALTER TABLE users ADD COLUMN full_app_access INTEGER NOT NULL DEFAULT 0"); } catch {}
 }
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
@@ -35,6 +39,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     (async () => {
       try {
         initializeDatabase();
+        ensureFullAppAccessColumn();
         const saved = await storage.secureGet(CURRENT_USER_KEY, null);
         if (typeof saved === "string" && saved) {
           const restored = getUserById(saved);
@@ -44,7 +49,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       } catch (e) {
         console.error("[auth] startup restore failed:", e);
         setUser(null);
-        try { await storage.secureRemove(CURRENT_USER_KEY); } catch {}
       } finally {
         setInitializing(false);
       }
@@ -53,25 +57,25 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const signup = async (name: string, email: string, password: string) => {
     initializeDatabase();
-    const cleanName=name.trim(), cleanEmail=email.trim().toLowerCase();
-    if (!cleanName || !cleanEmail || !password) throw new Error("Please fill in all fields.");
-    // Public signup is only allowed for the very first account (bootstrap admin).
-    // Once an admin exists, further accounts can only be created by an admin from User Management.
-    const adminExists = Number(db.getFirstSync<any>("SELECT COUNT(*) AS n FROM users WHERE role='admin' AND disabled=0")?.n || 0) > 0;
-    if (adminExists) throw new Error("Sign-up is disabled. Ask your administrator to create an account for you.");
+    ensureFullAppAccessColumn();
+    const cleanName = name.trim();
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanName || !cleanEmail || password.length < 6) throw new Error("Name, email, and a password of at least 6 characters are required.");
+    if (db.getFirstSync<any>("SELECT id FROM users LIMIT 1")) throw new Error("An administrator already exists. Ask your administrator to create an account for you.");
     if (db.getFirstSync<any>("SELECT id FROM users WHERE email=? LIMIT 1",[cleanEmail])) throw new Error("An account with this email already exists.");
     const userId=id(), salt=id(), recoveryCode=String(Math.floor(10000000+Math.random()*90000000));
     const passwordHash=await hashPassword(password,salt);
-    db.runSync(`INSERT INTO users (id,email,name,password_hash,recovery_code,role,can_edit_patients,created_at) VALUES (?,?,?,?,?,?,?,?)`,
-      [userId,cleanEmail,cleanName,`${salt}:${passwordHash}`,recoveryCode,"admin",1,new Date().toISOString()]);
+    db.runSync(`INSERT INTO users (id,email,name,password_hash,recovery_code,role,can_edit_patients,full_app_access,created_at) VALUES (?,?,?,?,?,?,?,?,?)`,
+      [userId,cleanEmail,cleanName,`${salt}:${passwordHash}`,recoveryCode,"admin",1,1,new Date().toISOString()]);
     await storage.secureSet(CURRENT_USER_KEY,userId);
-    setUser({id:userId,email:cleanEmail,name:cleanName,role:"admin",canEditPatients:true});
+    setUser({id:userId,email:cleanEmail,name:cleanName,role:"admin",canEditPatients:true,fullAppAccess:true});
     return recoveryCode;
   };
 
   const login = async (email:string,password:string) => {
     initializeDatabase();
-    const r=db.getFirstSync<any>("SELECT id,email,name,password_hash,role,can_edit_patients FROM users WHERE email=? AND disabled=0 LIMIT 1",[email.trim().toLowerCase()]);
+    ensureFullAppAccessColumn();
+    const r=db.getFirstSync<any>("SELECT id,email,name,password_hash,role,can_edit_patients,full_app_access FROM users WHERE email=? AND disabled=0 LIMIT 1",[email.trim().toLowerCase()]);
     if(!r) throw new Error("Invalid email or password.");
     const s=r.password_hash.indexOf(":");
     if(s<=0) throw new Error("Invalid account password data.");
