@@ -29,6 +29,10 @@ function getUserById(userId: string) {
   return db.getFirstSync<any>(`SELECT id,email,name,role,can_edit_patients,full_app_access FROM users WHERE id=? AND disabled=0 LIMIT 1`, [userId]) ? toUser(db.getFirstSync<any>(`SELECT id,email,name,role,can_edit_patients,full_app_access FROM users WHERE id=? AND disabled=0 LIMIT 1`, [userId])) : null;
 }
 
+function ensureFullAppAccessColumn() {
+  try { db.execSync("ALTER TABLE users ADD COLUMN full_app_access INTEGER NOT NULL DEFAULT 0"); } catch {}
+}
+
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [initializing, setInitializing] = useState(true);
@@ -36,6 +40,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     (async () => {
       try {
         initializeDatabase();
+        ensureFullAppAccessColumn();
         const saved = await storage.secureGet(CURRENT_USER_KEY, null);
         if (typeof saved === "string" && saved) {
           const restored = getUserById(saved);
@@ -53,6 +58,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const signup = async (name: string, email: string, password: string) => {
     initializeDatabase();
+    ensureFullAppAccessColumn();
     const cleanName = name.trim();
     const cleanEmail = email.trim().toLowerCase();
     if (!cleanName || !cleanEmail || password.length < 6) throw new Error("Name, email, and a password of at least 6 characters are required.");
@@ -69,6 +75,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const login = async (email:string,password:string) => {
     initializeDatabase();
+    ensureFullAppAccessColumn();
     const r=db.getFirstSync<any>("SELECT id,email,name,password_hash,role,can_edit_patients,full_app_access FROM users WHERE email=? AND disabled=0 LIMIT 1",[email.trim().toLowerCase()]);
     if(!r) throw new Error("Invalid email or password.");
     const s=r.password_hash.indexOf(":");
