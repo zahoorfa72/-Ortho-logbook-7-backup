@@ -23,7 +23,7 @@ export function pullApprovedSharedChanges(): Promise<boolean> {
   // "Sync paused" result to the user.
   if (pullingApprovedSnapshot) return pullingApprovedSnapshot;
 
-  let pullTask: Promise<boolean>;
+  let pullTask!: Promise<boolean>;
   pullTask = (async (): Promise<boolean> => {
     try {
       const status = await getSharedWorkspaceStatus();
