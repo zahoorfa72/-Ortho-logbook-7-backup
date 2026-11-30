@@ -16,31 +16,39 @@ import { setDriveSyncState, setDriveSyncRefreshHandler } from "@/src/utils/stora
 import { storage } from "@/src/utils/storage";
 import { restoreBackup } from "@/src/utils/storage/backup";
 
-let pullingApprovedSnapshot = false;
-export async function pullApprovedSharedChanges(): Promise<boolean> {
-  if (pullingApprovedSnapshot) return false;
-  pullingApprovedSnapshot = true;
-  try {
-    const status = await getSharedWorkspaceStatus();
-    if (!status?.connected) return false;
-    const activeUserId = String(await storage.secureGet("ortho_current_user", "") || "");
-    const result = await getApprovedSharedWorkspaceBackup(activeUserId);
-    if (!result.approvedEvents) return true;
-    const snapshotHash = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, result.backupText);
-    const previousHash = await storage.getItem<string>("ortho_shared_approved_snapshot_hash", "");
-    if (snapshotHash === previousHash) return true;
-    const backup = JSON.parse(result.backupText);
-    await restoreBackup(backup, { preserveLocalUsers: true });
-    await markSharedWorkspaceSnapshotApplied(backup);
-    await storage.setItem("ortho_shared_approved_snapshot_hash", snapshotHash);
-    if (result.warnings?.length) console.warn("[drive-shared] approval warnings:", result.warnings);
-    return true;
-  } catch (error) {
-    console.warn("[drive-shared] approved changes not pulled:", error instanceof Error ? error.message : String(error));
-    return false;
-  } finally {
-    pullingApprovedSnapshot = false;
-  }
+let pullingApprovedSnapshot: Promise<boolean> | null = null;
+export function pullApprovedSharedChanges(): Promise<boolean> {
+  // If the automatic foreground/60-second poll is already checking Drive,
+  // manual sync must wait for that same check instead of reporting a false
+  // "Sync paused" result to the user.
+  if (pullingApprovedSnapshot) return pullingApprovedSnapshot;
+
+  let pullTask: Promise<boolean>;
+  pullTask = (async (): Promise<boolean> => {
+    try {
+      const status = await getSharedWorkspaceStatus();
+      if (!status?.connected) return false;
+      const activeUserId = String(await storage.secureGet("ortho_current_user", "") || "");
+      const result = await getApprovedSharedWorkspaceBackup(activeUserId);
+      if (!result.approvedEvents) return true;
+      const snapshotHash = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, result.backupText);
+      const previousHash = await storage.getItem<string>("ortho_shared_approved_snapshot_hash", "");
+      if (snapshotHash === previousHash) return true;
+      const backup = JSON.parse(result.backupText);
+      await restoreBackup(backup, { preserveLocalUsers: true });
+      await markSharedWorkspaceSnapshotApplied(backup);
+      await storage.setItem("ortho_shared_approved_snapshot_hash", snapshotHash);
+      if (result.warnings?.length) console.warn("[drive-shared] approval warnings:", result.warnings);
+      return true;
+    } catch (error) {
+      console.warn("[drive-shared] approved changes not pulled:", error instanceof Error ? error.message : String(error));
+      return false;
+    } finally {
+      if (pullingApprovedSnapshot === pullTask) pullingApprovedSnapshot = null;
+    }
+  })();
+  pullingApprovedSnapshot = pullTask;
+  return pullTask;
 }
 const DEBOUNCE_MS = 7000;
 const ALL_SYNC_TABLES = [
