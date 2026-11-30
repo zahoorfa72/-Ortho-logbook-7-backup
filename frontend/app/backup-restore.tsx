@@ -250,8 +250,31 @@ export default function BackupRestoreScreen() {
 
   const refreshSharedWorkspace = async () => {
     const status = await getSharedWorkspaceStatus();
+    if (status && !status.connected) {
+      setSharedStatus(status);
+      setSharedRequests([]);
+      throw new Error(status.error || "The shared workspace is not reachable. Check Google Drive and retry.");
+    }
+    const requests = status?.connected ? await listSharedChangeRequests() : [];
     setSharedStatus(status);
-    setSharedRequests(status?.connected ? await listSharedChangeRequests() : []);
+    setSharedRequests(requests);
+    return requests;
+  };
+
+  const handleRefreshSharedRequests = async () => {
+    try {
+      setDriveLoading(true);
+      setDriveStatus("Refreshing change requests and admin decisions from Google Drive…");
+      const requests = await refreshSharedWorkspace();
+      Alert.alert("Requests refreshed", requests.length
+        ? requests.length + " request(s) found. Approved and rejected requests are marked with their current status."
+        : "No change requests were found in this workspace.");
+    } catch (error) {
+      Alert.alert("Refresh failed", error instanceof Error ? error.message : "Unable to refresh shared requests. Check Drive access and retry.");
+    } finally {
+      setDriveLoading(false);
+      setDriveStatus("");
+    }
   };
 
   const setupSharedWorkspace = async (create: boolean) => {
@@ -281,20 +304,40 @@ export default function BackupRestoreScreen() {
   const decideSharedRequest = async (requestId: string, decision: "approve" | "reject") => {
     try {
       setDriveLoading(true);
+      setDriveStatus(decision === "approve" ? "Saving admin approval…" : "Saving rejection…");
       await recordSharedChangeDecision(requestId, decision);
-      await refreshSharedWorkspace();
-      Alert.alert(decision === "approve" ? "Approved" : "Rejected", "The decision was saved to the shared Drive workspace.");
+      if (decision === "approve") {
+        // Apply the newly approved snapshot to the admin phone immediately;
+        // other phones receive it on their foreground/periodic Drive poll.
+        setDriveStatus("Applying approved changes to this phone…");
+        const applied = await pullApprovedSharedChanges();
+        await refreshSharedWorkspace();
+        Alert.alert(
+          applied ? "Approved and applied" : "Approved · sync pending",
+          applied
+            ? "The request is approved and its changes are now applied to this phone. Other connected phones will receive the approved changes on their next sync."
+            : "The approval is safely saved in Google Drive, but this phone could not apply it yet. Use Sync Approved Changes Now after checking Drive connection and pending requests."
+        );
+      } else {
+        await refreshSharedWorkspace();
+        Alert.alert("Rejected", "The rejection is saved in Google Drive and the request is marked rejected.");
+      }
     } catch (e) { Alert.alert("Decision failed", e instanceof Error ? e.message : String(e)); }
-    finally { setDriveLoading(false); }
+    finally { setDriveLoading(false); setDriveStatus(""); }
   };
 
   const pullSharedChanges = async () => {
     try {
       setDriveLoading(true);
+      setDriveStatus("Checking approved changes from Google Drive…");
       const ok = await pullApprovedSharedChanges();
       await refreshSharedWorkspace();
-      Alert.alert(ok ? "Shared sync checked" : "Sync paused", ok ? "Approved shared changes were checked." : "Check the Drive connection and any pending requests from this phone.");
-    } finally { setDriveLoading(false); }
+      Alert.alert(ok ? "Shared sync checked" : "Sync paused", ok
+        ? "Approved shared changes were checked and applied when available."
+        : "Check the Drive connection and any pending requests from this phone. Unapproved local changes are protected.");
+    } catch (error) {
+      Alert.alert("Shared sync failed", error instanceof Error ? error.message : String(error));
+    } finally { setDriveLoading(false); setDriveStatus(""); }
   };
 
   const isHalfYearArchiveNameForUi = (name: string) => /Ortho Logbook Backup - Archive [0-9]{4}-H[12]\.orbackup/i.test(name);
@@ -770,7 +813,7 @@ export default function BackupRestoreScreen() {
               <Pressable style={[styles.secondaryButton, { marginTop: spacing.sm }]} onPress={pullSharedChanges} disabled={driveLoading}>
                 <Text style={styles.secondaryText}>Sync Approved Changes Now</Text>
               </Pressable>
-              <Pressable style={[styles.secondaryButton, { marginTop: spacing.sm }]} onPress={refreshSharedWorkspace} disabled={driveLoading}>
+              <Pressable style={[styles.secondaryButton, { marginTop: spacing.sm }]} onPress={handleRefreshSharedRequests} disabled={driveLoading}>
                 <Text style={styles.secondaryText}>Refresh Requests</Text>
               </Pressable>
               {sharedStatus.isOwner ? (
