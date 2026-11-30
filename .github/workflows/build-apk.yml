@@ -119,8 +119,8 @@ jobs:
           from pathlib import Path
           p = Path("node_modules/@react-native/gradle-plugin/settings.gradle.kts")
           s = p.read_text()
-          marker = "pluginManagement {"
-          repo = 'pluginManagement {\n    repositories {\n        maven { url = uri("https://plugins.gradle.org/m2/") }'
+          marker = "repositories {"
+          repo = 'repositories {\n        maven { url = uri("https://plugins.gradle.org/m2/") }'
           if marker in s and "https://plugins.gradle.org/m2/" not in s:
               s = s.replace(marker, repo, 1)
               p.write_text(s)
