@@ -104,6 +104,30 @@ jobs:
           EXPO_NO_TELEMETRY: "1"
         run: npx expo prebuild --platform android --no-install --non-interactive --clean
 
+      - name: Stabilize React Native Gradle plugin resolution
+        run: |
+          set -euo pipefail
+          SETTINGS=node_modules/@react-native/gradle-plugin/settings.gradle.kts
+          if [ ! -f "$SETTINGS" ]; then
+            echo "::error::React Native Gradle plugin settings file is missing"
+            exit 1
+          fi
+          # Explicitly put the canonical Plugin Portal Maven endpoint first.
+          # This avoids relying on Gradle's shorthand repository alias when
+          # resolving the Foojay settings-plugin marker in CI.
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("node_modules/@react-native/gradle-plugin/settings.gradle.kts")
+          s = p.read_text()
+          marker = "pluginManagement {"
+          repo = 'pluginManagement {\n    repositories {\n        maven { url = uri("https://plugins.gradle.org/m2/") }'
+          if marker in s and "https://plugins.gradle.org/m2/" not in s:
+              s = s.replace(marker, repo, 1)
+              p.write_text(s)
+          if "https://plugins.gradle.org/m2/" not in p.read_text():
+              raise SystemExit("Could not configure explicit Gradle Plugin Portal repository")
+          PY
+
       - name: Force NDK version in gradle.properties
         run: |
           set -euo pipefail
@@ -170,7 +194,22 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: ./gradlew assembleRelease --stacktrace --no-daemon
+        run: |
+          set -euo pipefail
+          # Retry transient Plugin Portal/Maven resolution failures. Each retry
+          # refreshes Gradle metadata instead of reusing a failed cached lookup.
+          for attempt in 1 2 3; do
+            echo "Gradle release build attempt $attempt of 3"
+            if ./gradlew assembleRelease --stacktrace --no-daemon --refresh-dependencies; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              echo "Gradle dependency resolution/build failed; retrying after a clean refresh."
+              sleep $((attempt * 20))
+            fi
+          done
+          echo "::error::Android release build failed after three attempts."
+          exit 1
 
       - name: Remove signing material
         if: always()
