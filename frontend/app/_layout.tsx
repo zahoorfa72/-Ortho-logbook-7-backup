@@ -19,7 +19,13 @@ import { attemptDueLowStockReport, checkAndSendImmediateLowStockAlerts } from "@
 import { DriveSyncIndicator } from "@/src/utils/storage/drive-sync-status";
 import { installGlobalErrorCapture } from "@/src/utils/problem-report";
 
-LogBox.ignoreAllLogs(true);
+// Only ignore known noisy / non-actionable warnings. Real errors and unexpected
+// warnings must still surface so crashes and logic bugs are easier to diagnose.
+LogBox.ignoreLogs([
+  "Non-serializable values were found in the navigation state",
+  "SafeAreaView has been deprecated",
+  "Require cycle:",
+]);
 
 function LowStockAlertBootstrap() {
   const toast = useToast();
@@ -76,8 +82,9 @@ function DatabaseBootstrap({ children }: { children: React.ReactNode }) {
       repairDatabaseData();
       setError(null);
       setReady(true);
-    } catch (e:any) {
+    } catch (e: any) {
       setError(String(e?.message || e || "Local database could not be opened."));
+      setReady(false);
     }
   };
 
