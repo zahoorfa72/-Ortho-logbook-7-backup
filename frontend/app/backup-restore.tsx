@@ -312,6 +312,11 @@ export default function BackupRestoreScreen() {
         setDriveStatus("Applying approved changes to this phone…");
         const applied = await pullApprovedSharedChanges();
         await refreshSharedWorkspace();
+        // Reflect the verified decision immediately even if Drive's folder
+        // listing takes a moment to index the newly uploaded decision file.
+        setSharedRequests((current) => current.map((item) =>
+          item.requestId === requestId ? { ...item, status: "approved" } : item
+        ));
         Alert.alert(
           applied ? "Approved and applied" : "Approved · sync pending",
           applied
