@@ -3,13 +3,20 @@ import { QueryClient } from "@tanstack/react-query";
 /**
  * The app is local-first: queries and mutations use SQLite and must not be
  * paused by React Query's online/offline detector.
+ *
+ * Longer staleTime / gcTime reduces list re-renders and SQLite re-reads while
+ * the user stays on the same screen. Mutations still invalidate the affected
+ * keys so UI stays correct after writes.
  */
 export const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
       networkMode: "always",
       retry: false,
-      staleTime: 30_000,
+      staleTime: 60_000,
+      gcTime: 10 * 60_000,
+      refetchOnWindowFocus: false,
+      refetchOnReconnect: false,
     },
     mutations: {
       networkMode: "always",
