@@ -332,34 +332,21 @@ export function createPreviousHalfYearArchiveToGoogleDrive(onProgress?: (stage: 
 
 export async function listGoogleDriveBackups(): Promise<Array<{id:string;name:string;modifiedTime:string;size?:string}>> {
   const files = await findLatestBackupCandidates();
-  // Offer only complete snapshots that restoreGoogleDriveBackupById understands.
-  // Journals remain hidden implementation details; monthly snapshots must be
-  // selectable individually so users can recover one month without replacing
-  // unrelated months. Keep legacy full backups available for recovery.
-  const backups = files.filter((file: any) => {
-    if (!file?.id) return false;
-    const name = String(file.name || "");
-    // New UI lists six-month masters, not separate monthly archive files.
-    // Keep legacy all-time backups selectable for recovery.
-    return isMasterBackupName(name) ||
-      isHalfYearArchiveName(name) ||
-      name === "Ortho Logbook Backup - All Time.orbackup";
-  }).map((file: any) => ({
+  // The normal restore picker must expose only the newest complete, all-time
+  // master. H1/H2 archives are partial-period snapshots and older masters are
+  // recovery copies; showing them beside the current master made it too easy
+  // to restore stale clinic data on a new phone.
+  const backups = files.filter((file: any) =>
+    file?.id && isMasterBackupName(String(file.name || ""))
+  ).map((file: any) => ({
     id: String(file.id),
     name: String(file.name || "Ortho Logbook Backup"),
     modifiedTime: String(file.modifiedTime || ""),
     size: file.size == null ? undefined : String(file.size),
-  }));
-  return backups.sort((a, b) => {
-    // Prefer the rolling master, then show the newest dated snapshots first.
-    const rank = (name: string) => name === sixMonthMasterName() ? 0 :
-      isSixMonthMasterName(name) ? 1 :
-      name === BACKUP_NAME ? 2 :
-      name === "Ortho Logbook Backup - All Time.orbackup" ? 3 :
-      isHalfYearArchiveName(name) ? 4 : 5;
-    return rank(a.name) - rank(b.name) ||
-      Date.parse(b.modifiedTime || "") - Date.parse(a.modifiedTime || "");
-  });
+  })).sort((a, b) =>
+    Date.parse(b.modifiedTime || "") - Date.parse(a.modifiedTime || "")
+  );
+  return backups.length ? [backups[0]] : [];
 }
 
 export async function restoreGoogleDriveBackupById(fileId: string, onProgress?: (message: string) => void) {
@@ -3045,11 +3032,12 @@ export async function restoreLatestFromGoogleDrive(onProgress?: (stage: string) 
     String(item.name || "") === "Ortho Logbook Backup - All Time.orbackup" ||
     /^Ortho Logbook Backup - Month \d{4}-\d{2}\.orbackup$/.test(String(item.name || ""))
   );
-  candidates.sort((a: any, b: any) => {
-    const rank = (name: string) => name === sixMonthMasterName() ? 0 : isSixMonthMasterName(name) ? 1 : name === BACKUP_NAME ? 2 : /all time/i.test(name) ? 3 : 4;
-    return rank(String(a.name || "")) - rank(String(b.name || "")) ||
-      Date.parse(String(b.modifiedTime || "")) - Date.parse(String(a.modifiedTime || ""));
-  });
+  // The Drive modified time is the source of truth for which full master
+  // contains the newest uploaded update. Do not prefer a filename/period over
+  // a genuinely newer backup from the same Google account.
+  candidates.sort((a: any, b: any) =>
+    Date.parse(String(b.modifiedTime || "")) - Date.parse(String(a.modifiedTime || ""))
+  );
   if (!candidates.length) throw new Error("No rolling Ortho Logbook backup was found in Google Drive. Your phone data was not changed.");
   let file: any = null;
   let composed: any = null;
@@ -3065,15 +3053,16 @@ export async function restoreLatestFromGoogleDrive(onProgress?: (stage: string) 
       onProgress?.("Downloading " + String(candidate.name || "backup") + " from Google Drive…");
       parsed = await downloadDriveJsonValidated(candidate.id, onProgress);
     } catch (error: any) {
-      // Keep the real reason visible so a malformed legacy file can be
-      // diagnosed instead of every failure being reported as "not readable".
+      // Never silently fall back to an older file: that could make a successful
+      // restore appear to lose the newest clinic updates. Keep local data intact
+      // and report the newest file's actual validation/download error.
       const reason = String(error?.message || "unknown download/JSON error").slice(0, 180);
       rejectedFiles.push(String(candidate.name || "Unnamed backup") + " (unreadable: " + reason + ")");
-      continue;
+      break;
     }
     if (!parsed || parsed.app !== "Ortho Logbook" || !Array.isArray(parsed.patients) || !Array.isArray(parsed.inventory)) {
       rejectedFiles.push(String(candidate.name || "Unnamed backup") + " (incomplete format)");
-      continue;
+      break;
     }
     file = candidate;
     composed = parsed;
