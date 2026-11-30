@@ -331,6 +331,23 @@ export function createPreviousHalfYearArchiveToGoogleDrive(onProgress?: (stage: 
 
 
 export async function listGoogleDriveBackups(): Promise<Array<{id:string;name:string;modifiedTime:string;size?:string}>> {
+  // When this account is joined to a shared workspace, list that workspace's
+  // owner-controlled master rather than an unrelated personal backup elsewhere
+  // in Drive. Restore will compose its approved request/decision events.
+  const sharedStatus = await getSharedWorkspaceStatus();
+  if (sharedStatus && !sharedStatus.connected) {
+    throw new Error(sharedStatus.error || "The shared workspace is unavailable. Reconnect Drive before listing its latest backup.");
+  }
+  if (sharedStatus?.connected) {
+    const master = await findWorkspaceMasterFile(String(sharedStatus.folderId));
+    if (!master?.id) throw new Error("No complete master backup was found in the connected shared workspace.");
+    return [{
+      id: String(master.id),
+      name: String(master.name || "Ortho Logbook Backup"),
+      modifiedTime: String(master.modifiedTime || ""),
+      size: master.size == null ? undefined : String(master.size),
+    }];
+  }
   const files = await findLatestBackupCandidates();
   // The normal restore picker must expose only the newest complete, all-time
   // master. H1/H2 archives are partial-period snapshots and older masters are
@@ -368,16 +385,19 @@ export async function restoreGoogleDriveBackupById(fileId: string, onProgress?: 
       throw new Error(sharedStatus.error || "The shared workspace is unavailable. Restore was stopped rather than loading an incomplete baseline.");
     }
     if (sharedStatus?.connected) {
-      const activeLocalUserId = String(await storage.secureGet("ortho_current_user", "") || "");
-      const shared = await getApprovedSharedWorkspaceBackup(activeLocalUserId, onProgress);
-      return {
-        name: String(metadata.name || shared.name || "Shared workspace master"),
-        modifiedTime: String(shared.modifiedTime || metadata.modifiedTime || ""),
-        backupText: shared.backupText,
-        appliedIncrementals: 0,
-        appliedSharedChanges: shared.approvedEvents,
-        recoveryWarnings: shared.warnings,
-      };
+      const sharedMaster = await findWorkspaceMasterFile(String(sharedStatus.folderId));
+      if (sharedMaster?.id && String(sharedMaster.id) === String(fileId)) {
+        const activeLocalUserId = String(await storage.secureGet("ortho_current_user", "") || "");
+        const shared = await getApprovedSharedWorkspaceBackup(activeLocalUserId, onProgress);
+        return {
+          name: String(metadata.name || shared.name || "Shared workspace master"),
+          modifiedTime: String(shared.modifiedTime || metadata.modifiedTime || ""),
+          backupText: shared.backupText,
+          appliedIncrementals: 0,
+          appliedSharedChanges: shared.approvedEvents,
+          recoveryWarnings: shared.warnings,
+        };
+      }
     }
   }
   onProgress?.("Downloading selected backup from Google Drive…");
