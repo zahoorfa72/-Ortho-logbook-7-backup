@@ -337,7 +337,10 @@ export async function listGoogleDriveBackups(): Promise<Array<{id:string;name:st
   // recovery copies; showing them beside the current master made it too easy
   // to restore stale clinic data on a new phone.
   const backups = files.filter((file: any) =>
-    file?.id && isMasterBackupName(String(file.name || ""))
+    file?.id && (
+      isMasterBackupName(String(file.name || "")) ||
+      String(file.name || "") === "Ortho Logbook Backup - All Time.orbackup"
+    )
   ).map((file: any) => ({
     id: String(file.id),
     name: String(file.name || "Ortho Logbook Backup"),
