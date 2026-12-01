@@ -3778,8 +3778,8 @@ function summarizeSharedRequests(requests: any[], decisions: any[], workspaceId:
     })
     .sort((a, b) => Date.parse(b.requestedAt || "") - Date.parse(a.requestedAt || ""));
 }
-export async function listSharedChangeRequests(): Promise<any[]> {
-  const status = await getSharedWorkspaceStatus();
+export async function listSharedChangeRequests(statusOverride?: any): Promise<any[]> {
+  const status = statusOverride || await getSharedWorkspaceStatus();
   if (!status?.connected) throw new Error(status?.error || "Connect to the shared workspace first.");
   const { requests, decisions } = await loadSharedRequestAndDecisionFiles(String(status.folderId));
   return summarizeSharedRequests(requests, decisions, String(status.workspaceId));
