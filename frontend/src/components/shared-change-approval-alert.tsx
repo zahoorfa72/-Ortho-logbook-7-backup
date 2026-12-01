@@ -28,7 +28,7 @@ export function SharedChangeApprovalAlert() {
         if (mounted.current) setRequest(null);
         return;
       }
-      const requests = await listSharedChangeRequests();
+      const requests = await listSharedChangeRequests(status);
       const pending = requests.find((item: any) => item.status === "pending" && !item.error);
       if (!mounted.current) return;
       setRequest(pending || null);
