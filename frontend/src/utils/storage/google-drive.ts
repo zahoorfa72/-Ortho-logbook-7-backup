@@ -3692,9 +3692,20 @@ async function loadSharedRequestAndDecisionFiles(folderId: string): Promise<{ re
     listFilesInDriveFolder(folderId, "name contains 'Ortho Logbook Change Request'"),
     listFilesInDriveFolder(folderId, "name contains 'Ortho Logbook Decision'"),
   ]);
+  const requestItems = requestFiles.filter((f: any) => /\\.orrequest$/i.test(String(f.name || "")));
+  const decisionItems = decisionFiles.filter((f: any) => /\\.ordecision$/i.test(String(f.name || "")));
   const requests: any[] = [];
   const decisions: any[] = [];
-  for (const file of requestFiles.filter((f: any) => /\.orrequest$/i.test(String(f.name || "")))) {
+
+  // Download and validate small groups concurrently instead of serially. This
+  // reduces approval refresh latency without flooding Drive with every file at once.
+  const readInBatches = async (files: any[], worker: (file: any) => Promise<void>) => {
+    for (let offset = 0; offset < files.length; offset += 5) {
+      await Promise.all(files.slice(offset, offset + 5).map(worker));
+    }
+  };
+
+  await readInBatches(requestItems, async (file) => {
     try {
       const value = await downloadDriveJsonValidated(String(file.id));
       const fileOwner = normalizeDriveEmail(file?.owners?.[0]?.emailAddress);
@@ -3707,14 +3718,11 @@ async function loadSharedRequestAndDecisionFiles(folderId: string): Promise<{ re
         requests.push({ file, value: null, error: "Request rejected: Drive file ownership or last editor does not match the submitting Google account." });
       }
     } catch (error: any) {
-      requests.push({
-        file,
-        value: null,
-        error: "This request could not be read: " + String(error?.message || error),
-      });
+      requests.push({ file, value: null, error: "This request could not be read: " + String(error?.message || error) });
     }
-  }
-  for (const file of decisionFiles.filter((f: any) => /\.ordecision$/i.test(String(f.name || "")))) {
+  });
+
+  await readInBatches(decisionItems, async (file) => {
     try {
       const value = await downloadDriveJsonValidated(String(file.id));
       const fileOwner = normalizeDriveEmail(file?.owners?.[0]?.emailAddress);
@@ -3732,7 +3740,7 @@ async function loadSharedRequestAndDecisionFiles(folderId: string): Promise<{ re
     } catch (error) {
       console.warn("[shared-workspace] ignored unreadable decision file", error);
     }
-  }
+  });
   return { requests, decisions };
 }
 function summarizeSharedRequests(requests: any[], decisions: any[], workspaceId: string): any[] {
