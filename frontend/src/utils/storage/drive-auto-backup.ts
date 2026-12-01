@@ -165,7 +165,7 @@ async function runBackup(options: { verifyPatientPdfs?: boolean } = {}): Promise
   try {
     const localDelta = await exportIncrementalBackupData(batch);
     const actualChangedTables = Array.isArray(localDelta.changedTables)
-      ? localDelta.changedTables.filter((name: string) => batch.includes(String(name)))
+      ? Array.from(new Set(localDelta.changedTables.map(String)))
       : [];
     if (!actualChangedTables.length) {
       // No-op checks are safe to commit locally: there is no new payload to send,
@@ -184,7 +184,7 @@ async function runBackup(options: { verifyPatientPdfs?: boolean } = {}): Promise
       // Only the active Ortho Logbook admin may publish to the shared master.
       // A staff login using the same Google account must still submit an approval request.
       if (!sharedStatus.isOwner) {
-        const sharedTables = batch.filter((name) => name !== "users");
+        const sharedTables = actualChangedTables.filter((name) => name !== "users");
         if (sharedTables.length) {
           const requestResult = await submitSharedChangeRequest(sharedTables, (message) => {
             setDriveSyncState({ phase: "uploading", updates: batch.length, message });
@@ -223,7 +223,7 @@ async function runBackup(options: { verifyPatientPdfs?: boolean } = {}): Promise
         return { ...second, baselineCreated: !!first?.baselineCreated || !!second?.baselineCreated, skipped: !!first?.skipped && !!second?.skipped };
       }
     };
-    const result = await syncBatch(batch);
+    const result = await syncBatch(actualChangedTables);
     retryAttempt = 0;
     batch.forEach((name) => inFlightTables.delete(name));
     await persistPendingTables();
