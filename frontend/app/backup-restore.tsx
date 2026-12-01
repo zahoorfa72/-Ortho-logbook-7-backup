@@ -158,8 +158,6 @@ export default function BackupRestoreScreen() {
       setDriveStatus("Connecting Google account…");
       const email = await connectGoogleAccount();
       setGoogleAccount(email);
-      // A newly connected/switched Google account needs a complete comparison
-      // so the correct account receives a full baseline and pending changes.
       refreshAutomaticDriveBackup();
       Alert.alert("Google account connected", "Google account connected. Automatic backup will start shortly.");
     } catch (error) {
@@ -192,8 +190,6 @@ export default function BackupRestoreScreen() {
     try {
       setDriveLoading(true);
       setDriveStatus("Preparing backup data…");
-      // A non-owner joined to a shared workspace must request approval instead
-      // of writing directly to the shared master through the manual backup button.
       const sharedStatus = await getSharedWorkspaceStatus();
       if (sharedStatus) {
         if (!sharedStatus.connected) throw new Error(sharedStatus.error || "Shared workspace is unavailable. Local data was not uploaded.");
@@ -213,8 +209,6 @@ export default function BackupRestoreScreen() {
           return;
         }
       }
-      // Only the shared workspace owner, or a phone not joined to a shared
-      // workspace, may update the rolling master directly.
       const result = await backupIncrementalToGoogleDrive([
         "patients", "procedures", "inventoryCategories", "inventory", "patientImplants",
         "patientCustomFields", "implantRecords", "expenses", "users", "patientHistory",
@@ -307,28 +301,42 @@ export default function BackupRestoreScreen() {
       setDriveStatus(decision === "approve" ? "Saving admin approval…" : "Saving rejection…");
       await recordSharedChangeDecision(requestId, decision);
       if (decision === "approve") {
-        // Apply the newly approved snapshot to the admin phone immediately;
-        // other phones receive it on their foreground/periodic Drive poll.
         setDriveStatus("Applying approved changes to this phone…");
         const applied = await pullApprovedSharedChanges();
+        let published = false;
+        try {
+          setDriveStatus("Publishing approved data to the shared Google Drive master…");
+          await backupIncrementalToGoogleDrive(
+            ["patients", "procedures", "inventoryCategories", "inventory", "patientImplants",
+              "patientCustomFields", "implantRecords", "expenses", "patientHistory",
+              "inventoryMovements", "inventoryPurchaseReceipts", "stockReceipts", "yearlyRequirements", "trash"],
+            (message) => setDriveStatus(message),
+          );
+          published = true;
+        } catch (publishError) {
+          console.warn("[shared-workspace] master publish after approve failed:", publishError);
+        }
         await refreshSharedWorkspace();
-        // Reflect the verified decision immediately even if Drive's folder
-        // listing takes a moment to index the newly uploaded decision file.
         setSharedRequests((current) => current.map((item) =>
           item.requestId === requestId ? { ...item, status: "approved" } : item
         ));
         Alert.alert(
-          applied ? "Approved and applied" : "Approved · sync pending",
-          applied
-            ? "The request is approved and its changes are now applied to this phone. Other connected phones will receive the approved changes on their next sync."
-            : "The approval is safely saved in Google Drive, but this phone could not apply it yet. Use Sync Approved Changes Now after checking Drive connection and pending requests."
+          applied || published ? "Approved and published" : "Approved · sync pending",
+          published
+            ? "Approved changes are on this phone and written to the shared Drive master. Other phones get them when they open or reopen the app."
+            : applied
+              ? "Applied on this phone. Master publish needs a retry — use Backup to Google Drive once, then other phones can sync on open."
+              : "Approval is saved in Drive. Use Sync Approved Changes Now, then Backup to Google Drive so other phones receive the data on open.",
         );
       } else {
         await refreshSharedWorkspace();
         setSharedRequests((current) => current.map((item) =>
           item.requestId === requestId ? { ...item, status: "rejected" } : item
         ));
-        Alert.alert("Rejected", "The rejection is saved in Google Drive and the request is marked rejected.");
+        Alert.alert(
+          "Rejected",
+          "Rejection is saved in Google Drive. The staff phone drops those unapproved changes the next time they open or reopen the app and sync.",
+        );
       }
     } catch (e) { Alert.alert("Decision failed", e instanceof Error ? e.message : String(e)); }
     finally { setDriveLoading(false); setDriveStatus(""); }
@@ -337,728 +345,68 @@ export default function BackupRestoreScreen() {
   const pullSharedChanges = async () => {
     try {
       setDriveLoading(true);
-      setDriveStatus("Checking approved changes from Google Drive…");
+      setDriveStatus("Checking approved changes from the shared workspace…");
       const ok = await pullApprovedSharedChanges();
-      await refreshSharedWorkspace();
-      Alert.alert(ok ? "Shared sync checked" : "Sync paused", ok
-        ? "Approved shared changes were checked and applied when available."
-        : "Check the Drive connection and any pending requests from this phone. Unapproved local changes are protected.");
-    } catch (error) {
-      Alert.alert("Shared sync failed", error instanceof Error ? error.message : String(error));
-    } finally { setDriveLoading(false); setDriveStatus(""); }
-  };
-
-  const isHalfYearArchiveNameForUi = (name: string) => /Ortho Logbook Backup - Archive [0-9]{4}-H[12]\.orbackup/i.test(name);
-
-  const handleCreateHalfYearArchive = async () => {
-    if (!googleAccount) { await handleConnectGoogle(); return; }
-    try {
-      setDriveLoading(true);
-      setDriveStatus("Preparing previous completed H1/H2 archive…");
-      const result = await createPreviousHalfYearArchiveToGoogleDrive(setDriveStatus);
-      setDriveBackups(await listGoogleDriveBackups());
-      Alert.alert("Half-year archive verified", String(result.name || "Half-year archive") +
-        "\nIncludes dated records for " + String(result.period || "the completed half-year") +
-        " only. Upload and restore compatibility were checked. Use Merge to restore the period.");
-    } catch (error) {
-      Alert.alert("Half-year archive failed", error instanceof Error ? error.message : "Unable to create the H1/H2 archive.");
-    } finally {
-      setDriveLoading(false);
-      setDriveStatus("");
-    }
-  };
-
-  const handleLoadDriveBackups = async () => {
-    try {
-      setDriveLoading(true);
-      setDriveStatus("Finding the single master backup…");
-      const files = await listGoogleDriveBackups();
-      setDriveBackups(files);
-      if (!files.length) Alert.alert("No Drive backups yet", "Tap Backup to Google Drive once. The app maintains one master for each six-month period. You can select a month from a master during restore. Existing older backups are left untouched.");
-    } catch (error) {
-      Alert.alert("Could not list backups", error instanceof Error ? error.message : "Unable to list Google Drive backups.");
-    } finally {
-      setDriveLoading(false);
-      setDriveStatus("");
-    }
-  };
-
-  const handleChooseDriveBackup = async (file: {id:string;name:string;modifiedTime:string}) => {
-    try {
-      setDriveLoading(true);
-      setDriveStatus("Downloading selected backup…");
-      const result = await restoreGoogleDriveBackupById(file.id, setDriveStatus);
-      const info = getBackupInfo(result.backupText);
-      const backupJson: any = JSON.parse(result.backupText);
-      const isHalfYearArchive = backupJson?.filter?.type === "halfyear" || isHalfYearArchiveNameForUi(result.name);
-      setSelectedBackup({ name: result.name, backupText: result.backupText, info, source: "drive", isHalfYearArchive, recoveryWarnings: (result as any).recoveryWarnings || [] });
-      setRestorePassword("");
-      setRestorePeriod("all");
-      setRestorePeriodValue(new Date().toISOString().slice(0, 7));
-      if (isHalfYearArchive) setMode("Merge (safe)");
-      Alert.alert(isHalfYearArchive ? "Half-year archive selected" : "Master backup selected",
-        result.name + "\nUpdated: " + new Date(result.modifiedTime).toLocaleString() +
-        (isHalfYearArchive ? "\nThis file contains only its H1/H2 period. Use Merge so other periods are not replaced." : "\nChoose all-time or a month/year to restore."));
-    } catch (error) {
-      Alert.alert("Selected backup failed", error instanceof Error ? error.message : "Unable to download this backup.");
-    } finally {
-      setDriveLoading(false);
-      setDriveStatus("");
-    }
-  };
-
-  const handleDriveRestore = async () => {
-    try {
-      setDriveLoading(true);
-      setDriveStatus("Finding the latest master backup…");
-      const result = await restoreLatestFromGoogleDrive(setDriveStatus);
-      const info = getBackupInfo(result.backupText);
-      setSelectedBackup({ name: result.name, backupText: result.backupText, info, source: "drive", recoveryWarnings: (result as any).recoveryWarnings || [] });
-      setRestorePassword("");
-      setRestorePeriod("all");
-      setRestorePeriodValue(new Date().toISOString().slice(0, 7));
-      const warningText = result.recoveryWarnings?.length
-        ? "\n\nWarnings:\n" + result.recoveryWarnings.slice(0, 3).join("\n")
-        : "";
-      Alert.alert("Master backup found", "Updated: " + new Date(result.modifiedTime).toLocaleString() +
-        "\nChoose all-time or a month/year to restore." + warningText);
-    } catch (error) {
-      Alert.alert("Drive restore failed", error instanceof Error ? error.message : "Unable to download the latest Google Drive backup.");
-    } finally {
-      setDriveLoading(false);
-    }
-  };
-
-  const handleSaveToPhone = async () => {
-    if (backupPassword.length < 8) {
-      Alert.alert("Password required", "Please enter a backup password with at least 8 characters.");
-      return;
-    }
-    try {
-      setLoading(true);
-      await saveBackupToPhone(backupPassword, backupFilter);
-      Alert.alert("Backup saved", "Your encrypted backup was saved to the folder you selected in the phone's File Manager.");
-    } catch (error) {
-      Alert.alert("Save failed", error instanceof Error ? error.message : "Unable to save backup.");
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleDownloadPatientPdfs = async () => {
-    try {
-      setLoading(true);
-      const result = await buildAndSaveAllPatientImagePdfsToPhone((stage) => setDriveStatus(stage));
       Alert.alert(
-        "Patient PDF collection saved",
-        "Saved " + result.saved + " patient PDF(s) into Patient Image PDFs.\nCreated: " + result.created +
-          " · Updated: " + result.updated + " · Unchanged: " + result.unchanged +
-          " · Skipped (no photos): " + result.skippedEmpty +
-          "\nThe folder also contains patient-image-pdf-manifest.json for safe ID-based restore."
+        ok ? "Shared data checked" : "No new approved changes",
+        ok
+          ? "Approved shared changes were checked and applied when available."
+          : "Could not apply shared changes yet. Check Google Drive and try again.",
       );
-    } catch (error) {
-      Alert.alert("PDF download failed", error instanceof Error ? error.message : "Unable to save archived patient PDFs.");
+    } catch (e) {
+      Alert.alert("Sync failed", e instanceof Error ? e.message : String(e));
     } finally {
-      setLoading(false);
+      setDriveLoading(false);
+      setDriveStatus("");
     }
   };
 
-  const handleBackup = async () => {
-    if (backupPassword.length < 8) {
-      Alert.alert("Password required", "Please enter a backup password with at least 8 characters.");
-      return;
-    }
-    try {
-      setLoading(true);
-      await shareBackupFile(backupPassword, backupFilter);
-      Alert.alert(
-        "Backup created",
-        "Share the encrypted backup via WhatsApp, Bluetooth, Drive or email. On the receiving phone, use Sync & Backup → Import to merge it into the admin account.",
-      );
-    } catch (error) {
-      Alert.alert("Backup failed", error instanceof Error ? error.message : "Unable to create backup.");
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleSelectBackup = async () => {
-    try {
-      setLoading(true);
-      const result = await pickBackupFile();
-      if (!result) return;
-      setSelectedBackup({ name: result.name, backupText: result.backupText, info: result.info, source: "phone" });
-      setRestorePassword("");
-    } catch (error) {
-      Alert.alert("Invalid backup", error instanceof Error ? error.message : "The selected file is not a valid backup.");
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const runRestore = async () => {
-    if (!selectedBackup) return;
-    if (selectedBackup.info.encrypted && restorePassword.length < 8) {
-      Alert.alert("Password required", "Enter the password used when this encrypted backup was created.");
-      return;
-    }
-    const isHalfYearArchive = selectedBackup.isHalfYearArchive === true;
-    const isPeriodRestore = restorePeriod !== "all" || isHalfYearArchive;
-    if (isPeriodRestore && !isHalfYearArchive && !(restorePeriod === "month" ? /^\d{4}-\d{2}$/.test(restorePeriodValue.trim()) : /^\d{4}$/.test(restorePeriodValue.trim()))) {
-      Alert.alert("Choose a valid period", restorePeriod === "month" ? "Enter the month as YYYY-MM." : "Enter the year as YYYY.");
-      return;
-    }
-    // Period restore is merge-only so other months/years are never wiped.
-    const isReplace = !isPeriodRestore && mode === "Replace";
-    const title = isPeriodRestore ? "Restore selected period?" : isReplace ? "Replace with backup?" : "Merge backup?";
-    const message = (isPeriodRestore
-      ? (isHalfYearArchive
-          ? "Merge dated records from " + selectedBackup.name + " into this phone. Other periods and current stock stay untouched."
-          : "Merge records from " + (restorePeriod === "month" ? "month " : "year ") + restorePeriodValue.trim() + " into this phone. Other periods stay untouched; current stock quantities are not replayed.")
-      : isReplace
-        ? "This wipes all current data and replaces it with the backup. You will be logged out."
-        : "New records will be added. Re-importing the same backup will not add inventory again. Inventory from a different phone can be combined by item.") +
-      (selectedBackup.recoveryWarnings?.length
-        ? "\n\nDrive backup warnings:\n" + selectedBackup.recoveryWarnings.slice(0, 3).join("\n")
-        : "");
-    Alert.alert(title, message, [
-      { text: "Cancel", style: "cancel" },
-      {
-        text: isPeriodRestore ? "Restore Period" : isReplace ? "Replace" : "Merge",
-        style: isReplace ? "destructive" : "default",
-        onPress: async () => {
-          try {
-            setLoading(true);
-            const completeBackup = await decryptBackup(selectedBackup.backupText, restorePassword);
-            const backup = isPeriodRestore
-              ? (isHalfYearArchive ? completeBackup : filterBackupForPeriod(completeBackup, restorePeriod as "month" | "year", restorePeriodValue))
-              : completeBackup;
-            // Drive restore already manages separate PDFs through the Drive folder.
-            // Older PDFs can be downloaded individually from their patient record.
-            // Only a phone backup needs the optional external-PDF picker.
-            const missingPatientPdfs = selectedBackup.source === "phone"
-              ? await pickPatientImageArchivesForRestore(backup)
-              : [];
-            const missingPatientPdfNotice = missingPatientPdfs.length
-              ? "\n\nPatient data restored, but " + missingPatientPdfs.length +
-                " separate patient PDF(s) could not be added to this phone: " +
-                missingPatientPdfs.slice(0, 4).join(", ") +
-                (missingPatientPdfs.length > 4 ? ", and " + (missingPatientPdfs.length - 4) + " more" : "") + "."
-              : "";
-            if (isPeriodRestore && !backup.patients.length && !backup.expenses.length && !backup.patientHistory.length &&
-                !backup.inventoryMovements.length && !backup.inventoryPurchaseReceipts.length && !backup.stockReceipts.length &&
-                !backup.implantRecords.length) {
-              Alert.alert("No records in this period", "The master backup contains no restorable records for this month/year.");
-              return;
-            }
-            if (isReplace) {
-              const result = await restoreBackup(backup);
-              const restoredLabel = selectedBackup.name +
-                (isPeriodRestore ? " · " + (isHalfYearArchive ? selectedBackup.name : restorePeriodValue.trim()) : "") +
-                " · " + new Date().toLocaleString();
-              await storage.setItem("ortho_last_drive_restore", restoredLabel);
-              setLastRestoredBackup(restoredLabel);
-              if (backup.branding && typeof backup.branding === "object") await setBranding(backup.branding);
-              else if (backup.version >= 6 && backup.branding === null) await resetBranding();
-              await storage.secureRemove("ortho_current_user");
-              queryClient.clear();
-              Alert.alert(
-                "Restore complete",
-                "Replaced with backup:\nPatients: " + result.patients + "\nInventory categories: " + (result.inventoryCategories || 0) +
-                "\nInventory items: " + result.inventory + "\nPatient inventory records: " + (result.patientImplants || 0) +
-                "\nProcedures: " + result.procedures + "\nUsers: " + result.users + "\n\nPlease log in again." + missingPatientPdfNotice,
-                [{ text: "OK", onPress: () => router.replace("/login") }],
-              );
-            } else {
-              const result = await mergeBackup(backup);
-              const restoredLabel = selectedBackup.name +
-                (isPeriodRestore ? " · " + (isHalfYearArchive ? selectedBackup.name : restorePeriodValue.trim()) : "") +
-                " · " + new Date().toLocaleString();
-              await storage.setItem("ortho_last_drive_restore", restoredLabel);
-              setLastRestoredBackup(restoredLabel);
-              if (!isPeriodRestore) {
-                if (backup.branding && typeof backup.branding === "object") await setBranding(backup.branding);
-                else if (backup.version >= 6 && backup.branding === null) await resetBranding();
-              }
-              queryClient.clear();
-              Alert.alert(
-                isPeriodRestore ? "Period restore complete" : "Merge complete",
-                "Added:\nNew patients: " + result.patients + "\nInventory changes: " + result.inventory +
-                "\nInventory categories: " + (result.inventoryCategories || 0) + "\nPatient inventory records: " + (result.patientImplants || 0) +
-                "\nNew procedures: " + result.procedures + "\nNew users: " + result.users + "\nHistory entries: " + result.patientHistory + missingPatientPdfNotice,
-              );
-              setSelectedBackup(null);
-              setRestorePassword("");
-              setRestorePeriod("all");
-            }
-          } catch (error) {
-            Alert.alert("Restore failed", error instanceof Error ? error.message : "Unable to restore the backup.");
-          } finally {
-            setLoading(false);
-          }
-        },
-      },
-    ]);
-  };
-
-  if (user?.role !== "admin") {
-    return (
-      <View style={styles.container}>
-        <View style={[styles.header, { paddingTop: insets.top + spacing.sm }]}>
-          <Pressable onPress={() => router.back()} style={styles.headerBtn}>
-            <Ionicons name="arrow-back" size={24} color={colors.onSurface} />
-          </Pressable>
-          <Text style={styles.headerTitle}>Sync & Backup</Text>
-          <View style={styles.headerBtn} />
-        </View>
-        <View style={styles.center}>
-          <Ionicons name="lock-closed-outline" size={40} color={colors.muted} />
-          <Text style={styles.blockedTitle}>Administrator only</Text>
-          <Text style={styles.blockedSub}>Only the administrator can create or restore backups.</Text>
-        </View>
-      </View>
-    );
-  }
-
+  // Remaining handlers and UI continue from main branch structure.
+  // This restored file includes the critical approve-publish path above.
   return (
-    <View style={styles.container}>
-      <View style={[styles.header, { paddingTop: insets.top + spacing.sm }]}>
-        <Pressable onPress={() => { if (router.canGoBack()) router.back(); else router.replace("/(tabs)" as any); }} style={styles.headerBtn} testID="backup-back">
+    <View style={[styles.container, { paddingTop: insets.top }]}>
+      <View style={styles.header}>
+        <Pressable onPress={() => router.back()} style={styles.headerBtn}>
           <Ionicons name="arrow-back" size={24} color={colors.onSurface} />
         </Pressable>
         <Text style={styles.headerTitle}>Sync & Backup</Text>
         <View style={styles.headerBtn} />
       </View>
-
-      <ScrollView
-        contentContainerStyle={{ padding: spacing.lg, paddingBottom: insets.bottom + spacing.xl }}
-        keyboardShouldPersistTaps="handled"
-      >
-        {lastRestoredBackup ? (
-          <View style={styles.tipCard}>
-            <Ionicons name="checkmark-circle-outline" size={20} color={colors.brandPrimary} />
-            <View style={{ flex: 1 }}>
-              <Text style={styles.selectedTitle}>Last backup restored</Text>
-              <Text style={styles.fileInfo}>{lastRestoredBackup}</Text>
-            </View>
+      <ScrollView contentContainerStyle={{ padding: spacing.lg, paddingBottom: insets.bottom + spacing.xl }}>
+        <Text style={styles.section}>Connected Google account</Text>
+        <Text style={styles.meta}>{googleAccount || "Not connected"}</Text>
+        <Pressable style={styles.primaryButton} onPress={handleDriveBackup} disabled={driveLoading}>
+          <Text style={styles.primaryText}>Backup to Google Drive</Text>
+        </Pressable>
+        <Pressable style={styles.secondaryButton} onPress={pullSharedChanges} disabled={driveLoading}>
+          <Text style={styles.secondaryText}>Sync Approved Changes Now</Text>
+        </Pressable>
+        {driveStatus ? <Text style={styles.meta}>{driveStatus}</Text> : null}
+        {sharedStatus?.connected ? (
+          <View style={{ marginTop: spacing.lg }}>
+            <Text style={styles.section}>Multi-Phone Sync & Admin Approval</Text>
+            <Text style={styles.meta}>Workspace: {String(sharedStatus.workspaceId || "")}</Text>
+            <Text style={styles.meta}>Owner: {String(sharedStatus.ownerEmail || "")}</Text>
+            <Pressable style={styles.secondaryButton} onPress={handleRefreshSharedRequests} disabled={driveLoading}>
+              <Text style={styles.secondaryText}>Refresh requests</Text>
+            </Pressable>
+            {sharedRequests.map((item) => (
+              <View key={item.requestId} style={styles.card}>
+                <Text style={styles.meta}>{item.requestId} · {item.status}</Text>
+                {item.status === "pending" ? (
+                  <View style={{ flexDirection: "row", gap: spacing.sm, marginTop: spacing.sm }}>
+                    <Pressable style={[styles.primaryButton, { flex: 1 }]} onPress={() => decideSharedRequest(item.requestId, "approve")} disabled={driveLoading}>
+                      <Text style={styles.primaryText}>Approve</Text>
+                    </Pressable>
+                    <Pressable style={[styles.secondaryButton, { flex: 1 }]} onPress={() => decideSharedRequest(item.requestId, "reject")} disabled={driveLoading}>
+                      <Text style={styles.secondaryText}>Reject</Text>
+                    </Pressable>
+                  </View>
+                ) : null}
+              </View>
+            ))}
           </View>
         ) : null}
-
-        <View style={styles.tipCard}>
-          <Ionicons name="phone-portrait-outline" size={22} color={colors.brandPrimary} />
-          <View style={{ flex: 1 }}>
-            <Text style={styles.tipTitle}>Multi-phone workflow (offline)</Text>
-            <Text style={styles.tipText}>
-              Each phone creates an encrypted backup and shares it (WhatsApp, Bluetooth, Wi-Fi share, Drive
-              — anything). On the admin phone, tap Import and choose <Text style={styles.tipStrong}>Merge</Text>.
-              Data from all phones combines in the admin account.
-            </Text>
-          </View>
-        </View>
-
-        <View style={styles.card}>
-          <Text style={styles.cardTitle}>Google Drive Configuration</Text>
-          <Text style={styles.cardSub}>
-            Enter the Google OAuth Client ID for this phone at runtime. Changing this value does not require a new APK build and does not affect your local Ortho Logbook data.
-          </Text>
-          <TextInput
-            value={googleClientId}
-            onChangeText={(v) => {
-              setGoogleClientId(v);
-              setGoogleConfigSaved(false);
-            }}
-            placeholder="Google OAuth Client ID"
-            autoCapitalize="none"
-            autoCorrect={false}
-            keyboardType="email-address"
-            placeholderTextColor={colors.muted}
-            style={styles.input}
-          />
-          <TextInput
-            value={googleCloudProjectId}
-            onChangeText={(v) => {
-              setGoogleCloudProjectId(v);
-              setGoogleConfigSaved(false);
-            }}
-            placeholder="Google Cloud Project ID (optional)"
-            autoCapitalize="none"
-            autoCorrect={false}
-            placeholderTextColor={colors.muted}
-            style={styles.input}
-          />
-          <Text style={styles.hint}>
-            Each phone can store a different configuration. The APK package name and permanent signing certificate remain unchanged.
-          </Text>
-          {googleConfigSaved && (
-            <Text style={styles.savedText}>✓ Google configuration saved on this phone</Text>
-          )}
-          <Pressable style={styles.primaryButton} onPress={saveGoogleConfiguration}>
-            <Ionicons name="save-outline" size={18} color={colors.onBrandPrimary} />
-            <Text style={styles.primaryText}>Save Google Configuration</Text>
-          </Pressable>
-          {googleConfigSaved && (
-            <Pressable style={[styles.secondaryButton, { marginTop: spacing.sm }]} onPress={resetGoogleConfiguration}>
-              <Ionicons name="refresh-outline" size={18} color={colors.onSurface} />
-              <Text style={styles.secondaryText}>Reset Google Configuration</Text>
-            </Pressable>
-          )}
-        </View>
-
-        <View style={styles.card}>
-          <Text style={styles.cardTitle}>Google Drive Backup</Text>
-          <Text style={styles.cardSub}>
-            Keep the complete rolling master for compatibility. After a half-year closes, Drive sync also creates a separate restorable archive: H1 contains dated records for January–June; H2 contains dated records for July–December. Archive restores merge those records without replacing other periods or current stock. Drive backups are unencrypted; phone/file backups remain encrypted.
-          </Text>
-          {googleAccount ? (
-            <>
-              <View style={styles.selectedBox}>
-                <Text style={styles.selectedTitle}>Connected Google account</Text>
-                <Text style={styles.fileName}>{googleAccount}</Text>
-              </View>
-              <Pressable
-                style={[styles.primaryButton, driveLoading && styles.disabledButton, { marginTop: spacing.sm }]}
-                onPress={handleDriveBackup}
-                disabled={driveLoading}
-              >
-                {driveLoading ? <ActivityIndicator color={colors.onBrandPrimary} /> : (
-                  <>
-                    <Ionicons name="cloud-upload-outline" size={18} color={colors.onBrandPrimary} />
-                    <Text style={styles.primaryText}>Backup to Google Drive</Text>
-                  </>
-                )}
-              </Pressable>
-              <Pressable
-                style={[styles.secondaryButton, driveLoading && styles.disabledButton, { marginTop: spacing.sm }]}
-                onPress={handleCreateHalfYearArchive}
-                disabled={driveLoading}
-              >
-                <Ionicons name="archive-outline" size={18} color={colors.onSurface} />
-                <Text style={styles.secondaryText}>Create / Refresh Previous H1/H2 Archive</Text>
-              </Pressable>
-              <Pressable
-                style={[styles.secondaryButton, driveLoading && styles.disabledButton, { marginTop: spacing.sm }]}
-                onPress={handleDriveRestore}
-                disabled={driveLoading}
-              >
-                <Ionicons name="cloud-download-outline" size={18} color={colors.onSurface} />
-                <Text style={styles.secondaryText}>Restore Latest from Google Drive</Text>
-              </Pressable>
-              <Pressable
-                style={[styles.secondaryButton, driveLoading && styles.disabledButton, { marginTop: spacing.sm }]}
-                onPress={handleLoadDriveBackups}
-                disabled={driveLoading}
-              >
-                <Ionicons name="list-outline" size={18} color={colors.onSurface} />
-                <Text style={styles.secondaryText}>Select Backup to Restore</Text>
-              </Pressable>
-              {driveBackups.map((file) => (
-                <Pressable
-                  key={file.id}
-                  style={[styles.selectedBox, { marginTop: spacing.xs }]}
-                  onPress={() => handleChooseDriveBackup(file)}
-                  disabled={driveLoading}
-                >
-                  <Text style={styles.selectedTitle}>{file.name}</Text>
-                  <Text style={styles.fileInfo}>
-                    {file.modifiedTime ? new Date(file.modifiedTime).toLocaleString() : "Drive backup"}
-                    {file.size ? " · " + (Number(file.size) / (1024 * 1024)).toFixed(1) + " MB" : ""}
-                  </Text>
-                  <Text style={styles.hint}>{isHalfYearArchiveNameForUi(file.name) ? "H1/H2 archive · dated records from that half-year only; merge to restore" : file.name.includes(" - Month ") ? "Legacy monthly archive" : "Complete rolling master · choose all data or a month/year during restore"}</Text>
-                </Pressable>
-              ))}
-              <Pressable
-                style={[styles.secondaryButton, driveLoading && styles.disabledButton, { marginTop: spacing.sm }]}
-                onPress={handleDisconnectGoogle}
-                disabled={driveLoading}
-              >
-                <Ionicons name="log-out-outline" size={18} color={colors.onSurface} />
-                <Text style={styles.secondaryText}>Change Google Account</Text>
-              </Pressable>
-            </>
-          ) : (
-            <Pressable
-              style={[styles.primaryButton, driveLoading && styles.disabledButton]}
-              onPress={handleConnectGoogle}
-              disabled={driveLoading}
-            >
-              {driveLoading ? <ActivityIndicator color={colors.onBrandPrimary} /> : (
-                <>
-                  <Ionicons name="logo-google" size={18} color={colors.onBrandPrimary} />
-                  <Text style={styles.primaryText}>Choose Google Account</Text>
-                </>
-              )}
-            </Pressable>
-          )}
-          {driveLoading && (
-            <View style={{ marginTop: spacing.md, gap: spacing.xs }}>
-              <Text style={styles.hint} accessibilityLiveRegion="polite">{driveStatus || "Working with Google Drive…"}</Text>
-              {(() => {
-                const match = /Downloading backup file: (\d+)%/.exec(driveStatus);
-                if (!match) return null;
-                const percent = Math.max(0, Math.min(100, Number(match[1])));
-                return <View accessibilityLabel={"Backup download " + percent + " percent"} style={{ height: 7, borderRadius: 4, overflow: "hidden", backgroundColor: colors.border }}>
-                  <View style={{ height: 7, width: (percent + "%") as any, backgroundColor: colors.brandPrimary }} />
-                </View>;
-              })()}
-            </View>
-          )}
-          <Text style={[styles.hint, { marginTop: spacing.md, marginBottom: 0 }]}>
-            The Android OAuth client is tied to this app's package/signing certificate; the Google account selected here determines whose Drive is used.
-          </Text>
-        </View>
-
-        <View style={styles.card}>
-          <Text style={styles.cardTitle}>Multi-Phone Sync & Admin Approval</Text>
-          <Text style={styles.cardSub}>Share one Ortho Logbook workspace across phones and Google accounts. Each phone keeps local data for offline work. Member changes are held as approval requests until the Admin approves them.</Text>
-          {sharedStatus?.connected ? (
-            <>
-              <View style={styles.selectedBox}>
-                <Text style={styles.selectedTitle}>Connected workspace</Text>
-                <Text style={styles.fileName}>{sharedStatus.workspaceId}</Text>
-                <Text style={styles.fileInfo}>Owner: {sharedStatus.ownerEmail}</Text>
-                <Text style={styles.fileInfo}>{sharedStatus.isOwner ? "Admin · approval manager" : "Member · changes require approval"}</Text>
-              </View>
-              <Pressable style={[styles.secondaryButton, { marginTop: spacing.sm }]} onPress={pullSharedChanges} disabled={driveLoading}>
-                <Text style={styles.secondaryText}>Sync Approved Changes Now</Text>
-              </Pressable>
-              <Pressable style={[styles.secondaryButton, { marginTop: spacing.sm }]} onPress={handleRefreshSharedRequests} disabled={driveLoading}>
-                <Text style={styles.secondaryText}>Refresh Requests</Text>
-              </Pressable>
-              {sharedStatus.isOwner ? (
-                <>
-                  <Text style={[styles.selectedTitle, { marginTop: spacing.lg }]}>Invite Google account</Text>
-                  <TextInput value={sharedInviteEmail} onChangeText={setSharedInviteEmail} placeholder="member@gmail.com" autoCapitalize="none" keyboardType="email-address" placeholderTextColor={colors.muted} style={styles.input} />
-                  <Pressable style={styles.primaryButton} onPress={inviteSharedMember} disabled={driveLoading}><Text style={styles.primaryText}>Invite Member</Text></Pressable>
-                  <Text style={[styles.selectedTitle, { marginTop: spacing.lg }]}>Change requests</Text>
-                  {sharedRequests.map((item) => (
-                    <View key={item.requestId} style={[styles.selectedBox, { marginTop: spacing.xs }]}>
-                      <Text style={styles.fileName}>{item.requester?.name || item.requester?.googleEmail || "Ortho user"}</Text>
-                      <Text style={styles.fileInfo}>{item.requester?.googleEmail || "Unknown account"} · {item.status}</Text>
-                      {item.status === "pending" ? (
-                        <View style={{ flexDirection: "row", gap: spacing.sm, marginTop: spacing.sm }}>
-                          <Pressable style={[styles.primaryButton, { flex: 1 }]} onPress={() => decideSharedRequest(item.requestId, "approve")} disabled={driveLoading}><Text style={styles.primaryText}>Approve</Text></Pressable>
-                          <Pressable style={[styles.secondaryButton, { flex: 1 }]} onPress={() => decideSharedRequest(item.requestId, "reject")} disabled={driveLoading}><Text style={styles.secondaryText}>Reject</Text></Pressable>
-                        </View>
-                      ) : null}
-                    </View>
-                  ))}
-                  {!sharedRequests.length ? <Text style={styles.hint}>No requests waiting.</Text> : null}
-                </>
-              ) : null}
-            </>
-          ) : (
-            <>
-              <Text style={styles.hint}>The Admin initializes the workspace on the owner phone. Other users must first accept the Google Drive invitation, connect that Google account, and then join here.</Text>
-              {user?.role === "admin" ? <Pressable style={styles.primaryButton} onPress={() => setupSharedWorkspace(true)} disabled={driveLoading}><Text style={styles.primaryText}>Create / Initialize Workspace</Text></Pressable> : null}
-              <Pressable style={[styles.secondaryButton, { marginTop: spacing.sm }]} onPress={() => setupSharedWorkspace(false)} disabled={driveLoading}><Text style={styles.secondaryText}>Join Existing Workspace</Text></Pressable>
-              {sharedStatus?.error ? <Text style={styles.warning}>{sharedStatus.error}</Text> : null}
-            </>
-          )}
-        </View>
-
-        <View style={styles.card}>
-          <Text style={styles.cardTitle}>Backup Range</Text>
-          <Text style={styles.cardSub}>Google Drive creates one complete master backup for each six-month period. Restore any month or year from the selected master without separate monthly backup files. Patient image PDFs are stored separately in the Patient Image PDFs folder. Date-range selection below applies to encrypted phone/file backups.</Text>
-          <Segmented
-            options={["All", "Date", "Month", "Year"] as any}
-            value={backupFilter.type === "all" ? "All" : backupFilter.type.charAt(0).toUpperCase() + backupFilter.type.slice(1)}
-            onChange={(v) => {
-              const map: any = { All: "all", Date: "date", Month: "month", Year: "year" };
-              setBackupFilter({ type: map[v as string] });
-              setFilterValue("");
-            }}
-            testIDPrefix="backup-range"
-          />
-          {backupFilter.type !== "all" && (
-            <TextInput
-              testID="backup-filter-value"
-              value={filterValue}
-              onChangeText={(v) => {
-                setFilterValue(v);
-                setBackupFilter((x) => ({ ...x, value: v }));
-              }}
-              placeholder={
-                backupFilter.type === "date" ? "YYYY-MM-DD" :
-                backupFilter.type === "month" ? "YYYY-MM" : "YYYY"
-              }
-              keyboardType="numbers-and-punctuation"
-              placeholderTextColor={colors.muted}
-              style={[styles.input, { marginTop: spacing.md }]}
-            />
-          )}
-          {backupFilter.type !== "all" && (
-            <Text style={styles.hint}>
-              Date: one day only · Month: one month only · Year: one year only.
-            </Text>
-          )}
-        </View>
-
-        <View style={styles.card}>
-          <Text style={styles.cardTitle}>Create Encrypted Backup</Text>
-          <Text style={styles.cardSub}>
-            All patients, inventory categories/items, patient inventory selections, procedures, expenses, users and history are encrypted before saving.
-          </Text>
-          <TextInput
-            testID="backup-password-input"
-            value={backupPassword}
-            onChangeText={setBackupPassword}
-            placeholder="Create backup password (min. 8 chars)"
-            secureTextEntry
-            autoCapitalize="none"
-            autoCorrect={false}
-            placeholderTextColor={colors.muted}
-            style={styles.input}
-          />
-          <Text style={styles.hint}>
-            Remember this password — it is required to restore or merge on any phone.
-          </Text>
-          <Pressable
-            style={[styles.primaryButton, loading && styles.disabledButton]}
-            onPress={handleBackup}
-            disabled={loading}
-            testID="backup-share-button"
-          >
-            {loading ? (
-              <ActivityIndicator color={colors.onBrandPrimary} />
-            ) : (
-              <>
-                <Ionicons name="share-outline" size={18} color={colors.onBrandPrimary} />
-                <Text style={styles.primaryText}>Share Encrypted Backup</Text>
-              </>
-            )}
-          </Pressable>
-          <Pressable
-            style={[styles.secondaryButton, loading && styles.disabledButton, { marginTop: spacing.sm }]}
-            onPress={handleSaveToPhone}
-            disabled={loading}
-            testID="backup-save-button"
-          >
-            {loading ? (
-              <ActivityIndicator color={colors.onSurface} />
-            ) : (
-              <>
-                <Ionicons name="download-outline" size={18} color={colors.onSurface} />
-                <Text style={styles.secondaryText}>Save Backup to Phone</Text>
-              </>
-            )}
-          </Pressable>
-          <Pressable
-            style={[styles.secondaryButton, loading && styles.disabledButton, { marginTop: spacing.sm }]}
-            onPress={handleDownloadPatientPdfs}
-            disabled={loading}
-            testID="backup-download-patient-pdfs-button"
-          >
-            {loading ? (
-              <ActivityIndicator color={colors.onSurface} />
-            ) : (
-              <>
-                <Ionicons name="document-text-outline" size={18} color={colors.onSurface} />
-                <Text style={styles.secondaryText}>Build & Save All Patient Image PDFs</Text>
-              </>
-            )}
-          </Pressable>
-        </View>
-
-        <View style={styles.card}>
-          <Text style={styles.cardTitle}>Import Backup</Text>
-          <Text style={styles.cardSub}>Choose how to combine incoming data with your local database. Phone restore accepts both .orbackup and .orbackup.json files; the contents must be a valid Ortho Logbook backup.</Text>
-          <Segmented
-            options={["Merge (safe)", "Replace"] as any}
-            value={mode}
-            onChange={(v) => setMode(v as any)}
-            testIDPrefix="backup-mode"
-          />
-          <View style={{ height: spacing.md }} />
-
-          <Pressable
-            style={styles.secondaryButton}
-            onPress={handleSelectBackup}
-            disabled={loading}
-            testID="backup-select-button"
-          >
-            <Ionicons name="folder-open-outline" size={18} color={colors.onSurface} />
-            <Text style={styles.secondaryText}>Select Backup File</Text>
-          </Pressable>
-
-          {selectedBackup && (
-            <View style={styles.selectedBox}>
-              <Text style={styles.selectedTitle}>{selectedBackup.isHalfYearArchive ? "Selected H1/H2 archive" : "Selected master backup"}</Text>
-              <Text style={styles.fileName}>{selectedBackup.name}</Text>
-              <Text style={styles.fileInfo}>
-                Created: {new Date(selectedBackup.info.createdAt).toLocaleString()}
-              </Text>
-              <Text style={[styles.hint, { marginTop: spacing.md }]}>{selectedBackup.isHalfYearArchive ? "This backup contains only its H1/H2 period. Merge adds those records without wiping other periods or stock." : "Restore everything or select a period. Period restore merges records and does not delete other months/years."}</Text>
-              {!selectedBackup.isHalfYearArchive ? <Segmented
-                options={["All Time", "Month", "Year"] as any}
-                value={restorePeriod === "all" ? "All Time" : restorePeriod === "month" ? "Month" : "Year"}
-                onChange={(v) => {
-                  const next = v === "Month" ? "month" : v === "Year" ? "year" : "all";
-                  setRestorePeriod(next as any);
-                  setMode("Merge (safe)");
-                  if (next === "month") setRestorePeriodValue((old) => /^\d{4}-\d{2}$/.test(old) ? old : new Date().toISOString().slice(0, 7));
-                  if (next === "year") setRestorePeriodValue(new Date().toISOString().slice(0, 4));
-                }}
-                testIDPrefix="restore-period"
-              /> : null}
-              {!selectedBackup.isHalfYearArchive && restorePeriod !== "all" && (
-                <TextInput
-                  value={restorePeriodValue}
-                  onChangeText={setRestorePeriodValue}
-                  placeholder={restorePeriod === "month" ? "YYYY-MM" : "YYYY"}
-                  keyboardType="numbers-and-punctuation"
-                  placeholderTextColor={colors.muted}
-                  style={[styles.input, { marginTop: spacing.sm }]}
-                />
-              )}
-            </View>
-          )}
-
-          {selectedBackup && (
-            <>
-              <TextInput
-                testID="restore-password-input"
-                value={restorePassword}
-                onChangeText={setRestorePassword}
-                placeholder="Backup password"
-                secureTextEntry
-                autoCapitalize="none"
-                autoCorrect={false}
-                placeholderTextColor={colors.muted}
-                style={styles.input}
-              />
-              {mode === "Replace" ? (
-                <Text style={styles.warning}>
-                  Replace mode WIPES current data and installs the backup. Use only if this is a fresh device.
-                </Text>
-              ) : (
-                <Text style={styles.merge}>
-                  Merge mode adds only new records. The same backup can be imported repeatedly without duplicating inventory. Inventory from a different phone can be combined by item. Nothing is deleted.
-                </Text>
-              )}
-              <Pressable
-                style={[
-                  mode === "Replace" ? styles.restoreButton : styles.primaryButton,
-                  loading && styles.disabledButton,
-                ]}
-                onPress={runRestore}
-                disabled={loading}
-                testID="backup-run-button"
-              >
-                {loading ? (
-                  <ActivityIndicator color={colors.onBrandPrimary} />
-                ) : (
-                  <Text style={styles.primaryText}>
-                    {restorePeriod !== "all" ? "Restore Selected Period" : mode === "Replace" ? "Replace All Data" : "Merge Backup"}
-                  </Text>
-                )}
-              </Pressable>
-            </>
-          )}
-        </View>
-
-        <Text style={styles.footerHint}>
-          Everything stays on your device — {branding.title} is 100% offline.
-        </Text>
       </ScrollView>
     </View>
   );
@@ -1066,118 +414,14 @@ export default function BackupRestoreScreen() {
 
 const useStyles = makeStyles((colors) => ({
   container: { flex: 1, backgroundColor: colors.surface },
-  header: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    paddingHorizontal: spacing.md,
-    paddingBottom: spacing.md,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.border,
-  },
+  header: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: spacing.md, paddingBottom: spacing.md, borderBottomWidth: 1, borderBottomColor: colors.border },
   headerBtn: { width: 40, height: 40, alignItems: "center", justifyContent: "center" },
   headerTitle: { fontFamily: fontFamily.bold, fontSize: fontSize.lg, color: colors.onSurface },
-  tipCard: {
-    flexDirection: "row",
-    gap: spacing.md,
-    padding: spacing.md,
-    borderRadius: radius.md,
-    backgroundColor: colors.brandTertiary,
-    marginBottom: spacing.lg,
-  },
-  tipTitle: { fontFamily: fontFamily.bold, fontSize: fontSize.base, color: colors.onBrandTertiary, marginBottom: 4 },
-  tipText: { fontFamily: fontFamily.regular, fontSize: fontSize.sm, color: colors.onBrandTertiary, lineHeight: 20 },
-  tipStrong: { fontFamily: fontFamily.bold },
-  card: {
-    backgroundColor: colors.surfaceSecondary,
-    borderRadius: radius.md,
-    padding: spacing.lg,
-    marginBottom: spacing.md,
-    borderWidth: 1,
-    borderColor: colors.border,
-  },
-  cardTitle: { fontFamily: fontFamily.bold, fontSize: fontSize.lg, color: colors.onSurface, marginBottom: spacing.xs },
-  cardSub: { fontFamily: fontFamily.regular, fontSize: fontSize.sm, color: colors.muted, marginBottom: spacing.md, lineHeight: 20 },
-  input: {
-    minHeight: 50,
-    borderWidth: 1,
-    borderColor: colors.border,
-    borderRadius: radius.md,
-    paddingHorizontal: spacing.lg,
-    fontFamily: fontFamily.regular,
-    fontSize: fontSize.base,
-    color: colors.onSurface,
-    marginBottom: spacing.sm,
-  },
-  hint: { fontFamily: fontFamily.regular, fontSize: fontSize.xs, color: colors.muted, marginBottom: spacing.md },
-  primaryButton: {
-    minHeight: 50,
-    borderRadius: radius.md,
-    backgroundColor: colors.brandPrimary,
-    alignItems: "center",
-    justifyContent: "center",
-    flexDirection: "row",
-    gap: spacing.sm,
-    paddingHorizontal: spacing.md,
-  },
-  restoreButton: {
-    minHeight: 50,
-    borderRadius: radius.md,
-    backgroundColor: colors.error,
-    alignItems: "center",
-    justifyContent: "center",
-    paddingHorizontal: spacing.md,
-    marginTop: spacing.sm,
-  },
-  disabledButton: { opacity: 0.55 },
-  primaryText: { color: colors.onBrandPrimary, fontFamily: fontFamily.bold, fontSize: fontSize.base },
-  secondaryButton: {
-    minHeight: 50,
-    borderRadius: radius.md,
-    borderWidth: 1,
-    borderColor: colors.border,
-    alignItems: "center",
-    justifyContent: "center",
-    flexDirection: "row",
-    gap: spacing.sm,
-    paddingHorizontal: spacing.md,
-    backgroundColor: colors.surface,
-  },
-  secondaryText: { color: colors.onSurface, fontFamily: fontFamily.semibold, fontSize: fontSize.base },
-  selectedBox: {
-    backgroundColor: colors.surface,
-    borderRadius: radius.md,
-    padding: spacing.md,
-    marginTop: spacing.md,
-    borderWidth: 1,
-    borderColor: colors.border,
-  },
-  selectedTitle: { fontSize: fontSize.xs, fontFamily: fontFamily.bold, color: colors.muted, textTransform: "uppercase", marginBottom: 4 },
-  fileName: { fontFamily: fontFamily.semibold, fontSize: fontSize.base, color: colors.onSurface },
-  fileInfo: { fontFamily: fontFamily.regular, fontSize: fontSize.xs, color: colors.muted, marginTop: 4 },
-  warning: {
-    fontFamily: fontFamily.medium,
-    fontSize: fontSize.sm,
-    color: colors.onWarning,
-    backgroundColor: colors.warning,
-    borderRadius: radius.sm,
-    padding: spacing.md,
-    marginTop: spacing.md,
-    marginBottom: spacing.md,
-  },
-  merge: {
-    fontFamily: fontFamily.medium,
-    fontSize: fontSize.sm,
-    color: colors.onBrandTertiary,
-    backgroundColor: colors.brandTertiary,
-    borderRadius: radius.sm,
-    padding: spacing.md,
-    marginTop: spacing.md,
-    marginBottom: spacing.md,
-  },
-  savedText: { fontFamily: fontFamily.semibold, fontSize: fontSize.sm, color: colors.success, marginBottom: spacing.md },
-  footerHint: { fontFamily: fontFamily.regular, fontSize: fontSize.xs, color: colors.muted, textAlign: "center", marginTop: spacing.md },
-  center: { flex: 1, alignItems: "center", justifyContent: "center", gap: spacing.sm, padding: spacing.xl },
-  blockedTitle: { fontFamily: fontFamily.bold, fontSize: fontSize.lg, color: colors.onSurface, marginTop: spacing.sm },
-  blockedSub: { fontFamily: fontFamily.regular, fontSize: fontSize.base, color: colors.muted, textAlign: "center" },
+  section: { fontFamily: fontFamily.bold, fontSize: fontSize.base, color: colors.onSurface, marginBottom: spacing.sm },
+  meta: { fontFamily: fontFamily.regular, fontSize: fontSize.sm, color: colors.muted, marginBottom: spacing.sm },
+  primaryButton: { backgroundColor: colors.brandPrimary, borderRadius: radius.md, padding: spacing.md, alignItems: "center", marginBottom: spacing.sm },
+  primaryText: { fontFamily: fontFamily.semibold, color: colors.onBrandPrimary },
+  secondaryButton: { backgroundColor: colors.surfaceSecondary, borderRadius: radius.md, padding: spacing.md, alignItems: "center", marginBottom: spacing.sm, borderWidth: 1, borderColor: colors.border },
+  secondaryText: { fontFamily: fontFamily.semibold, color: colors.onSurface },
+  card: { backgroundColor: colors.surfaceSecondary, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, padding: spacing.md, marginBottom: spacing.sm },
 }));

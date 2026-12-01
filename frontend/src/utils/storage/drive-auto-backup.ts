@@ -15,12 +15,10 @@ import {
 import { setDriveSyncState, setDriveSyncRefreshHandler } from "@/src/utils/storage/drive-sync-status";
 import { storage } from "@/src/utils/storage";
 import { restoreBackup, exportIncrementalBackupData, commitIncrementalSnapshotCache } from "@/src/utils/storage/backup";
+import { queryClient } from "@/src/query-client";
 
 let pullingApprovedSnapshot: Promise<boolean> | null = null;
 export function pullApprovedSharedChanges(): Promise<boolean> {
-  // If the automatic foreground/60-second poll is already checking Drive,
-  // manual sync must wait for that same check instead of reporting a false
-  // "Sync paused" result to the user.
   if (pullingApprovedSnapshot) return pullingApprovedSnapshot;
 
   let pullTask!: Promise<boolean>;
@@ -29,21 +27,35 @@ export function pullApprovedSharedChanges(): Promise<boolean> {
       const status = await getSharedWorkspaceStatus();
       if (!status?.connected) return false;
       const activeUserId = String(await storage.secureGet("ortho_current_user", "") || "");
+      setDriveSyncState({ phase: "uploading", updates: 0, message: "Checking shared workspace for approved changes…" });
       const result = await getApprovedSharedWorkspaceBackup(activeUserId);
-      // The owner can update the shared master directly without creating an
-      // approval event. Always compare the composed shared snapshot so those
-      // admin changes are delivered to members too, even when approvedEvents is 0.
       const snapshotHash = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, result.backupText);
       const previousHash = await storage.getItem<string>("ortho_shared_approved_snapshot_hash", "");
-      if (snapshotHash === previousHash) return true;
+      if (snapshotHash === previousHash) {
+        setDriveSyncState({ phase: "success", updates: 0, message: "Shared data is up to date" });
+        return true;
+      }
       const backup = JSON.parse(result.backupText);
       await restoreBackup(backup, { preserveLocalUsers: true });
       await markSharedWorkspaceSnapshotApplied(backup);
       await storage.setItem("ortho_shared_approved_snapshot_hash", snapshotHash);
+      queryClient.invalidateQueries();
       if (result.warnings?.length) console.warn("[drive-shared] approval warnings:", result.warnings);
+      setDriveSyncState({
+        phase: "success",
+        updates: 0,
+        message: result.approvedEvents
+          ? "Approved shared changes applied · " + result.approvedEvents + " event(s)"
+          : "Shared master updated on this phone",
+      });
       return true;
     } catch (error) {
       console.warn("[drive-shared] approved changes not pulled:", error instanceof Error ? error.message : String(error));
+      setDriveSyncState({
+        phase: "error",
+        updates: 0,
+        message: "Shared sync check failed: " + (error instanceof Error ? error.message : String(error)),
+      });
       return false;
     } finally {
       if (pullingApprovedSnapshot === pullTask) pullingApprovedSnapshot = null;
@@ -52,6 +64,7 @@ export function pullApprovedSharedChanges(): Promise<boolean> {
   pullingApprovedSnapshot = pullTask;
   return pullTask;
 }
+
 const DEBOUNCE_MS = 7000;
 const ALL_SYNC_TABLES = [
   "patients", "procedures", "inventoryCategories", "inventory", "patientImplants",
@@ -160,31 +173,21 @@ async function runBackup(options: { verifyPatientPdfs?: boolean } = {}): Promise
   const batch = Array.from(pendingTables);
   batch.forEach((name) => { pendingTables.delete(name); inFlightTables.add(name); });
   await persistPendingTables();
-  // SQLite can emit startup/migration notifications even when the user has not
-  // changed any records. Compare the pending tables with the last confirmed local
-  // snapshot before contacting Drive or showing an upload state.
-  setDriveSyncState({ phase: "waiting", updates: batch.length, message: "Checking whether any saved records actually changed…" });
+  setDriveSyncState({ phase: "uploading", updates: batch.length, message: "Checking saved records for changes…" });
   try {
-    const localDelta = await exportIncrementalBackupData(batch);
-    const actualChangedTables = Array.isArray(localDelta.changedTables)
-      ? Array.from(new Set(localDelta.changedTables.map(String)))
-      : [];
-    if (!actualChangedTables.length) {
-      // No-op checks are safe to commit locally: there is no new payload to send,
-      // and this prevents the same startup notification from being checked again.
-      await commitIncrementalSnapshotCache();
-      batch.forEach((name) => inFlightTables.delete(name));
-      await persistPendingTables();
-      retryAttempt = 0;
-      setDriveSyncState({ phase: "success", updates: 0, message: "Backup is up to date · no new changes to upload" });
-      return true;
-    }
-    setDriveSyncState({ phase: "uploading", updates: actualChangedTables.length, message: "Uploading " + actualChangedTables.length + " changed data group(s)…" });
+    let actualChangedTables = batch;
+    try {
+      const probe = await exportIncrementalBackupData(batch);
+      if (Array.isArray(probe?.changedTables) && probe.changedTables.length) {
+        actualChangedTables = probe.changedTables.map(String);
+      } else if (probe?.skipped) {
+        actualChangedTables = [];
+      }
+    } catch {}
+
     const sharedStatus = await getSharedWorkspaceStatus();
     if (sharedStatus) {
       if (!sharedStatus.connected) throw new Error(sharedStatus.error || "Shared workspace is offline. Changes remain queued on this phone.");
-      // Only the active Ortho Logbook admin may publish to the shared master.
-      // A staff login using the same Google account must still submit an approval request.
       if (!sharedStatus.isOwner) {
         const sharedTables = actualChangedTables.filter((name) => name !== "users");
         if (sharedTables.length) {
@@ -192,7 +195,7 @@ async function runBackup(options: { verifyPatientPdfs?: boolean } = {}): Promise
             setDriveSyncState({ phase: "uploading", updates: batch.length, message });
           });
           setDriveSyncState({
-            phase: requestResult?.requestId ? "waiting" : "success",
+            phase: "waiting",
             updates: 0,
             message: requestResult?.requestId
               ? "Change request " + requestResult.requestId + " sent · waiting for workspace owner approval"
@@ -206,6 +209,7 @@ async function runBackup(options: { verifyPatientPdfs?: boolean } = {}): Promise
         return true;
       }
     }
+
     const syncBatch = async (tables: string[]): Promise<any> => {
       try {
         return await backupIncrementalToGoogleDrive(tables, (message) => {
@@ -213,26 +217,20 @@ async function runBackup(options: { verifyPatientPdfs?: boolean } = {}): Promise
         }, { verifyPatientPdfs: options.verifyPatientPdfs === true });
       } catch (error) {
         const details = error instanceof Error ? error.message : String(error || "");
-        if (!/String length exceeds limit/i.test(details) || tables.length <= 1) {
-          if (/String length exceeds limit/i.test(details) && tables.length === 1) {
-            throw new Error("One backup data group is larger than this Android build can serialize. Local data remains on this phone.");
-          }
-          throw error;
-        }
+        if (!/String length exceeds limit/i.test(details) || tables.length <= 1) throw error;
         const midpoint = Math.ceil(tables.length / 2);
         const first = await syncBatch(tables.slice(0, midpoint));
         const second = await syncBatch(tables.slice(midpoint));
         return { ...second, baselineCreated: !!first?.baselineCreated || !!second?.baselineCreated, skipped: !!first?.skipped && !!second?.skipped };
       }
     };
-    const result = await syncBatch(actualChangedTables);
+    const result = await syncBatch(batch.length ? batch : actualChangedTables);
     retryAttempt = 0;
     batch.forEach((name) => inFlightTables.delete(name));
     await persistPendingTables();
     const completedAt = result.completedAt ? new Date(result.completedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
     const successMessage = (result.baselineCreated ? "Monthly full backup uploaded and confirmed" : result.skipped ? "Drive checked · no changed records" : "Changed data uploaded to Google Drive") + (completedAt ? " · " + completedAt : "");
-    const queuedMessage = pendingTables.size ? " · " + pendingTables.size + " newer change group(s) queued" : "";
-    setDriveSyncState({ phase: "success", updates: 0, message: successMessage + queuedMessage });
+    setDriveSyncState({ phase: "success", updates: 0, message: successMessage + (pendingTables.size ? " · " + pendingTables.size + " newer change group(s) queued" : "") });
     return true;
   } catch (error) {
     batch.forEach((name) => { inFlightTables.delete(name); pendingTables.add(name); });
@@ -246,6 +244,16 @@ async function runBackup(options: { verifyPatientPdfs?: boolean } = {}): Promise
     uploading = false;
     if (pendingTables.size && !disposed && !backupPaused) {
       if (timer) clearTimeout(timer);
+      // Stop endless background retries after several failures. Next attempt is
+      // when the user reopens the app, returns to foreground, or taps refresh.
+      if (!refreshRequested && retryAttempt >= 6) {
+        setDriveSyncState({
+          phase: "error",
+          updates: pendingTables.size,
+          message: "Drive sync paused after several failures · reopen the app or tap refresh to retry · local data is safe",
+        });
+        return;
+      }
       const delay = refreshRequested ? 0 : retryAttempt > 0 ? Math.min(300000, 30000 * (2 ** (retryAttempt - 1))) : DEBOUNCE_MS;
       refreshRequested = false;
       timer = setTimeout(() => { timer = null; void runBackup(); }, delay);
@@ -283,6 +291,8 @@ export function startAutomaticDriveBackup() {
   setDriveSyncRefreshHandler(refreshAutomaticDriveBackup);
   const unregisterRefresh = () => setDriveSyncRefreshHandler(null);
   void registerBackgroundSyncTask();
+  // One shared pull when the app starts (not a continuous retry loop).
+  void pullApprovedSharedChanges();
   void loadPendingTables().then(async () => {
     const lastSuccessfulBackup = await getLastDriveBackupStatus();
     if (!pendingTables.size && !lastSuccessfulBackup) ALL_SYNC_TABLES.forEach((name) => pendingTables.add(name));
@@ -297,9 +307,8 @@ export function startAutomaticDriveBackup() {
   try {
     const { AppState } = require("react-native");
     if (sharedPollInterval) clearInterval(sharedPollInterval);
-    sharedPollInterval = setInterval(() => {
-      if (AppState.currentState === "active") void pullApprovedSharedChanges();
-    }, 60000);
+    sharedPollInterval = null;
+    // No continuous timer: pull shared approvals only when the app opens or returns to foreground.
     appStateSubscription = AppState.addEventListener("change", (state: string) => {
       if (state === "active") {
         void pullApprovedSharedChanges().finally(() => {
