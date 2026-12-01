@@ -17,6 +17,7 @@ import { ThemeProvider } from "@/src/theme";
 import { startAutomaticDriveBackup } from "@/src/utils/storage/drive-auto-backup";
 import { attemptDueLowStockReport, checkAndSendImmediateLowStockAlerts } from "@/src/utils/low-stock-auto-report";
 import { DriveSyncIndicator } from "@/src/utils/storage/drive-sync-status";
+import { SharedChangeApprovalAlert } from "@/src/components/shared-change-approval-alert";
 import { installGlobalErrorCapture } from "@/src/utils/problem-report";
 
 LogBox.ignoreAllLogs(true);
@@ -134,6 +135,7 @@ export default function RootLayout() {
                     <LowStockAlertBootstrap />
                     <StatusBar style="dark" />
                     <DriveSyncIndicator />
+                    <SharedChangeApprovalAlert />
 
                   <KeyboardAvoidingView
                     style={{ flex: 1 }}
