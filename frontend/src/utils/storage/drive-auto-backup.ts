@@ -30,7 +30,9 @@ export function pullApprovedSharedChanges(): Promise<boolean> {
       if (!status?.connected) return false;
       const activeUserId = String(await storage.secureGet("ortho_current_user", "") || "");
       const result = await getApprovedSharedWorkspaceBackup(activeUserId);
-      if (!result.approvedEvents) return true;
+      // The owner can update the shared master directly without creating an
+      // approval event. Always compare the composed shared snapshot so those
+      // admin changes are delivered to members too, even when approvedEvents is 0.
       const snapshotHash = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, result.backupText);
       const previousHash = await storage.getItem<string>("ortho_shared_approved_snapshot_hash", "");
       if (snapshotHash === previousHash) return true;
