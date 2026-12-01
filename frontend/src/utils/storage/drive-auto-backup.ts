@@ -180,7 +180,7 @@ async function runBackup(options: { verifyPatientPdfs?: boolean } = {}): Promise
       const probe = await exportIncrementalBackupData(batch);
       if (Array.isArray(probe?.changedTables) && probe.changedTables.length) {
         actualChangedTables = probe.changedTables.map(String);
-      } else if (probe?.skipped) {
+      } else if ((probe as { skipped?: boolean } | null)?.skipped) {
         actualChangedTables = [];
       }
     } catch {}
@@ -252,11 +252,11 @@ async function runBackup(options: { verifyPatientPdfs?: boolean } = {}): Promise
           updates: pendingTables.size,
           message: "Drive sync paused after several failures · reopen the app or tap refresh to retry · local data is safe",
         });
-        return;
+      } else {
+        const delay = refreshRequested ? 0 : retryAttempt > 0 ? Math.min(300000, 30000 * (2 ** (retryAttempt - 1))) : DEBOUNCE_MS;
+        refreshRequested = false;
+        timer = setTimeout(() => { timer = null; void runBackup(); }, delay);
       }
-      const delay = refreshRequested ? 0 : retryAttempt > 0 ? Math.min(300000, 30000 * (2 ** (retryAttempt - 1))) : DEBOUNCE_MS;
-      refreshRequested = false;
-      timer = setTimeout(() => { timer = null; void runBackup(); }, delay);
     }
   }
 }
