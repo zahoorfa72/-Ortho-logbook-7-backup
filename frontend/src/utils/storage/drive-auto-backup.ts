@@ -14,7 +14,7 @@ import {
 } from "@/src/utils/storage/google-drive";
 import { setDriveSyncState, setDriveSyncRefreshHandler } from "@/src/utils/storage/drive-sync-status";
 import { storage } from "@/src/utils/storage";
-import { restoreBackup } from "@/src/utils/storage/backup";
+import { restoreBackup, exportIncrementalBackupData, commitIncrementalSnapshotCache } from "@/src/utils/storage/backup";
 
 let pullingApprovedSnapshot: Promise<boolean> | null = null;
 export function pullApprovedSharedChanges(): Promise<boolean> {
@@ -158,8 +158,26 @@ async function runBackup(options: { verifyPatientPdfs?: boolean } = {}): Promise
   const batch = Array.from(pendingTables);
   batch.forEach((name) => { pendingTables.delete(name); inFlightTables.add(name); });
   await persistPendingTables();
-  setDriveSyncState({ phase: "uploading", updates: batch.length, message: "Checking saved records for changes…" });
+  // SQLite can emit startup/migration notifications even when the user has not
+  // changed any records. Compare the pending tables with the last confirmed local
+  // snapshot before contacting Drive or showing an upload state.
+  setDriveSyncState({ phase: "waiting", updates: batch.length, message: "Checking whether any saved records actually changed…" });
   try {
+    const localDelta = await exportIncrementalBackupData(batch);
+    const actualChangedTables = Array.isArray(localDelta.changedTables)
+      ? localDelta.changedTables.filter((name: string) => batch.includes(String(name)))
+      : [];
+    if (!actualChangedTables.length) {
+      // No-op checks are safe to commit locally: there is no new payload to send,
+      // and this prevents the same startup notification from being checked again.
+      await commitIncrementalSnapshotCache();
+      batch.forEach((name) => inFlightTables.delete(name));
+      await persistPendingTables();
+      retryAttempt = 0;
+      setDriveSyncState({ phase: "success", updates: 0, message: "Backup is up to date · no new changes to upload" });
+      return true;
+    }
+    setDriveSyncState({ phase: "uploading", updates: actualChangedTables.length, message: "Uploading " + actualChangedTables.length + " changed data group(s)…" });
     const sharedStatus = await getSharedWorkspaceStatus();
     if (sharedStatus) {
       if (!sharedStatus.connected) throw new Error(sharedStatus.error || "Shared workspace is offline. Changes remain queued on this phone.");
