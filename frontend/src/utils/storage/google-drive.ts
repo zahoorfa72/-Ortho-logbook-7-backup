@@ -3692,8 +3692,8 @@ async function loadSharedRequestAndDecisionFiles(folderId: string): Promise<{ re
     listFilesInDriveFolder(folderId, "name contains 'Ortho Logbook Change Request'"),
     listFilesInDriveFolder(folderId, "name contains 'Ortho Logbook Decision'"),
   ]);
-  const requestItems = requestFiles.filter((f: any) => /\\.orrequest$/i.test(String(f.name || "")));
-  const decisionItems = decisionFiles.filter((f: any) => /\\.ordecision$/i.test(String(f.name || "")));
+  const requestItems = requestFiles.filter((f: any) => /\.orrequest$/i.test(String(f.name || "")));
+  const decisionItems = decisionFiles.filter((f: any) => /\.ordecision$/i.test(String(f.name || "")));
   const requests: any[] = [];
   const decisions: any[] = [];
 
