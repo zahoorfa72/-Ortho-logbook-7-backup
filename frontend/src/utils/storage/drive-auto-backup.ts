@@ -29,10 +29,6 @@ export function pullApprovedSharedChanges(): Promise<boolean> {
       const activeUserId = String(await storage.secureGet("ortho_current_user", "") || "");
       setDriveSyncState({ phase: "uploading", updates: 0, message: "Checking shared workspace for approved changes…" });
       const result = await getApprovedSharedWorkspaceBackup(activeUserId);
-      // Owner can update the shared master directly. Always compare the composed
-      // shared snapshot so admin changes and approved member changes are delivered.
-      // After reject, the composed baseline excludes rejected deltas, so a pull
-      // replaces unapproved local clinic rows with the approved shared state.
       const snapshotHash = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, result.backupText);
       const previousHash = await storage.getItem<string>("ortho_shared_approved_snapshot_hash", "");
       if (snapshotHash === previousHash) {
@@ -179,7 +175,6 @@ async function runBackup(options: { verifyPatientPdfs?: boolean } = {}): Promise
   await persistPendingTables();
   setDriveSyncState({ phase: "uploading", updates: batch.length, message: "Checking saved records for changes…" });
   try {
-    // Detect real table changes before choosing shared vs direct path
     let actualChangedTables = batch;
     try {
       const probe = await exportIncrementalBackupData(batch);
@@ -249,6 +244,16 @@ async function runBackup(options: { verifyPatientPdfs?: boolean } = {}): Promise
     uploading = false;
     if (pendingTables.size && !disposed && !backupPaused) {
       if (timer) clearTimeout(timer);
+      // Stop endless background retries after several failures. Next attempt is
+      // when the user reopens the app, returns to foreground, or taps refresh.
+      if (!refreshRequested && retryAttempt >= 6) {
+        setDriveSyncState({
+          phase: "error",
+          updates: pendingTables.size,
+          message: "Drive sync paused after several failures · reopen the app or tap refresh to retry · local data is safe",
+        });
+        return;
+      }
       const delay = refreshRequested ? 0 : retryAttempt > 0 ? Math.min(300000, 30000 * (2 ** (retryAttempt - 1))) : DEBOUNCE_MS;
       refreshRequested = false;
       timer = setTimeout(() => { timer = null; void runBackup(); }, delay);
@@ -286,6 +291,8 @@ export function startAutomaticDriveBackup() {
   setDriveSyncRefreshHandler(refreshAutomaticDriveBackup);
   const unregisterRefresh = () => setDriveSyncRefreshHandler(null);
   void registerBackgroundSyncTask();
+  // One shared pull when the app starts (not a continuous retry loop).
+  void pullApprovedSharedChanges();
   void loadPendingTables().then(async () => {
     const lastSuccessfulBackup = await getLastDriveBackupStatus();
     if (!pendingTables.size && !lastSuccessfulBackup) ALL_SYNC_TABLES.forEach((name) => pendingTables.add(name));
@@ -300,10 +307,8 @@ export function startAutomaticDriveBackup() {
   try {
     const { AppState } = require("react-native");
     if (sharedPollInterval) clearInterval(sharedPollInterval);
-    // Poll shared approvals every 15s while app is active so approve/reject becomes live quickly.
-    sharedPollInterval = setInterval(() => {
-      if (AppState.currentState === "active") void pullApprovedSharedChanges();
-    }, 15000);
+    sharedPollInterval = null;
+    // No continuous timer: pull shared approvals only when the app opens or returns to foreground.
     appStateSubscription = AppState.addEventListener("change", (state: string) => {
       if (state === "active") {
         void pullApprovedSharedChanges().finally(() => {
