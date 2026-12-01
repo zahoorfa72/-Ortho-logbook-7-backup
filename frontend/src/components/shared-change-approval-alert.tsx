@@ -37,6 +37,8 @@ export function SharedChangeApprovalAlert() {
         if (forceReminder || !last || Date.now() - last >= REMINDER_INTERVAL) {
           await AsyncStorage.setItem(REMINDER_KEY, String(Date.now()));
           setHidden(false);
+        } else {
+          setHidden(true);
         }
       } else {
         await AsyncStorage.removeItem(REMINDER_KEY);
@@ -52,7 +54,7 @@ export function SharedChangeApprovalAlert() {
 
   useEffect(() => {
     mounted.current = true;
-    void checkRequests(true);
+    void checkRequests();
     const timer = setInterval(() => { void checkRequests(); }, 60_000);
     const subscription = AppState.addEventListener("change", state => {
       if (state === "active") void checkRequests();
@@ -91,7 +93,7 @@ export function SharedChangeApprovalAlert() {
       <View style={{ flexDirection: "row", alignItems: "center", gap: spacing.sm }}>
         <Ionicons name="notifications" size={22} color={colors.brandPrimary} />
         <Text style={{ flex: 1, color: colors.onBrandTertiary, fontFamily: fontFamily.bold, fontSize: fontSize.base }}>Change approval required</Text>
-        <Pressable accessibilityLabel="Remind me later" onPress={() => setHidden(true)} hitSlop={10}>
+        <Pressable accessibilityLabel="Remind me later" onPress={() => { setHidden(true); void AsyncStorage.setItem(REMINDER_KEY, String(Date.now())); }} hitSlop={10}>
           <Ionicons name="close" size={20} color={colors.onBrandTertiary} />
         </Pressable>
       </View>
