@@ -50,11 +50,16 @@ export function pullApprovedSharedChanges(): Promise<boolean> {
       });
       return true;
     } catch (error) {
-      console.warn("[drive-shared] approved changes not pulled:", error instanceof Error ? error.message : String(error));
+      const details = error instanceof Error ? error.message : String(error);
+      console.warn("[drive-shared] approved changes not pulled:", details);
+      // Incomplete master often means Drive is mid-upload after admin approve — soft message, local data safe.
+      const incomplete = /baseline is incomplete|incomplete/i.test(details);
       setDriveSyncState({
-        phase: "error",
+        phase: incomplete ? "waiting" : "error",
         updates: 0,
-        message: "Shared sync check failed: " + (error instanceof Error ? error.message : String(error)),
+        message: incomplete
+          ? "Shared master is still updating on Drive · open Sync & Backup → Sync Approved Changes in a moment"
+          : "Shared sync check failed: " + details,
       });
       return false;
     } finally {
@@ -244,8 +249,6 @@ async function runBackup(options: { verifyPatientPdfs?: boolean } = {}): Promise
     uploading = false;
     if (pendingTables.size && !disposed && !backupPaused) {
       if (timer) clearTimeout(timer);
-      // Stop endless background retries after several failures. Next attempt is
-      // when the user reopens the app, returns to foreground, or taps refresh.
       if (!refreshRequested && retryAttempt >= 6) {
         setDriveSyncState({
           phase: "error",
@@ -291,7 +294,6 @@ export function startAutomaticDriveBackup() {
   setDriveSyncRefreshHandler(refreshAutomaticDriveBackup);
   const unregisterRefresh = () => setDriveSyncRefreshHandler(null);
   void registerBackgroundSyncTask();
-  // One shared pull when the app starts (not a continuous retry loop).
   void pullApprovedSharedChanges();
   void loadPendingTables().then(async () => {
     const lastSuccessfulBackup = await getLastDriveBackupStatus();
@@ -308,7 +310,6 @@ export function startAutomaticDriveBackup() {
     const { AppState } = require("react-native");
     if (sharedPollInterval) clearInterval(sharedPollInterval);
     sharedPollInterval = null;
-    // No continuous timer: pull shared approvals only when the app opens or returns to foreground.
     appStateSubscription = AppState.addEventListener("change", (state: string) => {
       if (state === "active") {
         void pullApprovedSharedChanges().finally(() => {
