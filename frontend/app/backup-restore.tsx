@@ -260,7 +260,7 @@ export default function BackupRestoreScreen() {
   const handlePhoneBackup = async () => {
     try {
       setLoading(true);
-      const path = await saveBackupToPhone(backupPassword || undefined, backupFilter.type === "all" ? { type: "all" } : { type: backupFilter.type, value: filterValue });
+      const path = await saveBackupToPhone(backupPassword, backupFilter.type === "all" ? { type: "all" } : { type: backupFilter.type, value: filterValue });
       Alert.alert("Backup saved", "Saved to this phone: " + path);
     } catch (e) {
       Alert.alert("Backup failed", e instanceof Error ? e.message : String(e));
@@ -304,12 +304,13 @@ export default function BackupRestoreScreen() {
     if (!selectedBackup) return;
     try {
       setLoading(true);
-      let text = selectedBackup.backupText;
-      if (selectedBackup.info.encrypted) {
-        if (!restorePassword) { Alert.alert("Password required", "This backup is encrypted."); return; }
-        text = await decryptBackup(text, restorePassword);
+      if (selectedBackup.info.encrypted && !restorePassword) {
+        Alert.alert("Password required", "This backup is encrypted.");
+        return;
       }
-      const backup = typeof text === "string" ? JSON.parse(text) : text;
+      const backup = selectedBackup.info.encrypted
+        ? await decryptBackup(selectedBackup.backupText, restorePassword)
+        : JSON.parse(selectedBackup.backupText);
       if (mode === "Replace") await restoreBackup(backup, { preserveLocalUsers: true });
       else await mergeBackup(backup);
       queryClient.invalidateQueries();
