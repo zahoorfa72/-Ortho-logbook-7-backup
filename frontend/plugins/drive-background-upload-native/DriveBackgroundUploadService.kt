@@ -145,11 +145,12 @@ class DriveBackgroundUploadService : Service() {
     // startForegroundService(). Do this before Keystore encryption and file
     // validation, which can be slow on first use or older devices.
     ensureChannel()
-    startForeground(
-      NOTIFICATION_ID,
-      notification(0, "Starting Google Drive backup…"),
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC else 0,
-    )
+    val uploadNotification = notification(0, "Starting Google Drive backup…")
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+      startForeground(NOTIFICATION_ID, uploadNotification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+    } else {
+      startForeground(NOTIFICATION_ID, uploadNotification)
+    }
     val uri = Uri.parse(command.getStringExtra(EXTRA_FILE_URI) ?: "")
     file = File(uri.path ?: "")
     total = command.getLongExtra(EXTRA_TOTAL_BYTES, 0L)
@@ -200,11 +201,12 @@ class DriveBackgroundUploadService : Service() {
     // Start foreground execution before Keystore work so Android does not
     // time out the service during secure session persistence.
     ensureChannel()
-    startForeground(
-      NOTIFICATION_ID,
-      notification(0, "Downloading Ortho Logbook backup…"),
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC else 0,
-    )
+    val downloadNotification = notification(0, "Downloading Ortho Logbook backup…")
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+      startForeground(NOTIFICATION_ID, downloadNotification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+    } else {
+      startForeground(NOTIFICATION_ID, downloadNotification)
+    }
     val uri = Uri.parse(intent.getStringExtra(EXTRA_FILE_URI) ?: "")
     file = File(uri.path ?: "")
     file.parentFile?.mkdirs()
