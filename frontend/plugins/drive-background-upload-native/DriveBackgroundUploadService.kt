@@ -141,6 +141,15 @@ class DriveBackgroundUploadService : Service() {
     }
     uploadUrl = command.getStringExtra(EXTRA_URL)?.takeIf { it.isNotBlank() } ?: run { fail("Missing or unreadable Drive upload session URL. Reconnect Google Drive and retry."); stopSelf(startId); return START_NOT_STICKY }
     token = command.getStringExtra(EXTRA_TOKEN)?.takeIf { it.isNotBlank() } ?: run { fail("Missing or unreadable Google access token. Reconnect Google Drive and retry."); stopSelf(startId); return START_NOT_STICKY }
+    // Android requires a foreground service started promptly after
+    // startForegroundService(). Do this before Keystore encryption and file
+    // validation, which can be slow on first use or older devices.
+    ensureChannel()
+    startForeground(
+      NOTIFICATION_ID,
+      notification(0, "Starting Google Drive backup…"),
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC else 0,
+    )
     val uri = Uri.parse(command.getStringExtra(EXTRA_FILE_URI) ?: "")
     file = File(uri.path ?: "")
     total = command.getLongExtra(EXTRA_TOTAL_BYTES, 0L)
@@ -160,13 +169,6 @@ class DriveBackgroundUploadService : Service() {
       fail("Backup file is missing or its size changed before upload.")
       stopSelf(startId)
       return START_NOT_STICKY
-    }
-    ensureChannel()
-    val notification = notification(0, "Starting Google Drive backup…")
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-      startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-    } else {
-      startForeground(NOTIFICATION_ID, notification)
     }
     prefs.edit().putString("$taskId.status", "running").putInt("$taskId.progress", 0)
       .putLong("$taskId.uploadedBytes", 0L).apply()
@@ -195,6 +197,14 @@ class DriveBackgroundUploadService : Service() {
   private fun startBackgroundDownload(intent: Intent, startId: Int) {
     uploadUrl = intent.getStringExtra(EXTRA_URL)?.takeIf { it.isNotBlank() } ?: run { fail("Missing or unreadable Google Drive download URL. Reconnect Google Drive and retry."); stopSelf(startId); return }
     token = intent.getStringExtra(EXTRA_TOKEN)?.takeIf { it.isNotBlank() } ?: run { fail("Missing or unreadable Google access token. Reconnect Google Drive and retry."); stopSelf(startId); return }
+    // Start foreground execution before Keystore work so Android does not
+    // time out the service during secure session persistence.
+    ensureChannel()
+    startForeground(
+      NOTIFICATION_ID,
+      notification(0, "Downloading Ortho Logbook backup…"),
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC else 0,
+    )
     val uri = Uri.parse(intent.getStringExtra(EXTRA_FILE_URI) ?: "")
     file = File(uri.path ?: "")
     file.parentFile?.mkdirs()
@@ -211,13 +221,6 @@ class DriveBackgroundUploadService : Service() {
       fail("Could not securely save the Drive download session: " + (error.message ?: "unknown error"))
       stopSelf(startId)
       return
-    }
-    ensureChannel()
-    val notification = notification(0, "Downloading Ortho Logbook backup…")
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-      startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-    } else {
-      startForeground(NOTIFICATION_ID, notification)
     }
     Thread {
       try {
