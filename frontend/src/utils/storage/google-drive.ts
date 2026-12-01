@@ -811,6 +811,15 @@ async function uploadNativeBackground(
   };
   while (true) {
     const status = await nativeUploader.getStatus(taskId);
+    if (status?.status === "unknown") {
+      throw new Error("Android could not find the saved Google Drive upload task. The background service may have stopped before starting; your local data and existing Drive backups are unchanged. Retry once, and if it happens again reconnect Google Drive.");
+    }
+    if (status?.status === "queued") {
+      const queuedAt = Number(status?.queuedAt || 0);
+      if (queuedAt > 0 && Date.now() - queuedAt > 45000) {
+        throw new Error("Android did not start the Google Drive background upload within 45 seconds. The upload was not marked successful; your local data and existing Drive backups are unchanged. Check that battery restrictions are not stopping Ortho Logbook, then retry.");
+      }
+    }
     if (status?.status === "completed") {
       try { return status.result ? JSON.parse(status.result) : {}; } catch { return {}; }
     }
