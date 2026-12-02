@@ -1178,8 +1178,21 @@ export async function exportIncrementalBackupData(changedTables: string[], onPro
   "patientCustomFields","implantRecords","expenses","users","patientHistory",
   "inventoryMovements","inventoryPurchaseReceipts","stockReceipts","yearlyRequirements","trash","intelligenceRecords","intelligenceRevisions","knowledgeArticles","intelligenceSettings","branding","appSettings"
  ]);
- const requestedTables = Array.from(new Set(changedTables)).filter((name) => allowed.has(name));
- if (!requestedTables.length) throw new Error("There are no changed data tables to sync.");
+ const requestedSet = new Set(Array.from(new Set(changedTables)).filter((name) => allowed.has(name)));
+ if (!requestedSet.size) throw new Error("There are no changed data tables to sync.");
+
+ // Inventory quantities and received-stock history form one logical operation.
+ // DB listeners may mark only one side dirty, so diff every related table whenever
+ // any inventory/receipt table changes. This prevents stale stock balances and
+ // missing daily receiving entries in the shared backup.
+ const inventorySyncGroup = [
+  "inventoryCategories", "inventory", "inventoryMovements",
+  "inventoryPurchaseReceipts", "stockReceipts",
+ ];
+ if (inventorySyncGroup.some((name) => requestedSet.has(name))) {
+  for (const name of inventorySyncGroup) requestedSet.add(name);
+ }
+ const requestedTables = Array.from(requestedSet);
  const previous = await readDeltaCache();
  const canDiff = !!previous;
  // Patient photos are maintained as separate per-patient PDFs. Legacy photo
