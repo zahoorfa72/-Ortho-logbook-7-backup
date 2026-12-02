@@ -1,4 +1,5 @@
 import { GoogleSignin, statusCodes } from "@react-native-google-signin/google-signin";
+import * as Crypto from "expo-crypto";
 import { NativeModules, Platform } from "react-native";
 import * as FileSystem from "expo-file-system/legacy";
 import { exportUnencryptedBackup, exportUnencryptedBackupData, exportIncrementalBackup, exportIncrementalBackupData, prepareIncrementalSnapshotCacheFromBackupData, commitIncrementalSnapshotCache, pruneBackupPhotoAssets, type BackupFilter } from "@/src/utils/storage/backup";
@@ -3879,6 +3880,37 @@ export async function submitSharedChangeRequest(
       }
       delta.appSettings = safeSettings;
     }
+
+    // A DB listener can fire repeatedly for the same persisted rows (including
+    // after restore/reopen). Fingerprint only the actual delta, not its timestamp,
+    // so retries reuse the existing approval request instead of creating files.
+    const stableJson = (value: any): string => {
+      if (value === null || typeof value !== "object") return JSON.stringify(value);
+      if (Array.isArray(value)) return "[" + value.map(stableJson).join(",") + "]";
+      return "{" + Object.keys(value).sort().filter((key) => value[key] !== undefined)
+        .map((key) => JSON.stringify(key) + ":" + stableJson(value[key])).join(",") + "}";
+    };
+    const deltaFingerprint = await Crypto.digestStringAsync(
+      Crypto.CryptoDigestAlgorithm.SHA256,
+      stableJson({
+        changedTables: delta.changedTables,
+        deletedIds: delta.deletedIds,
+        fullTables: delta.fullTables,
+        tables: Object.fromEntries(actualTables.map((name: string) => [name, delta[name] ?? null])),
+      }),
+    );
+    const fingerprintKey = "ortho_shared_last_request_fingerprint:" + String(status.workspaceId) + ":" + String(localUser.id);
+    let previousRequest: any = null;
+    try { previousRequest = JSON.parse(await storage.getItem<string>(fingerprintKey, "null")); } catch {}
+    if (previousRequest?.fingerprint === deltaFingerprint && previousRequest?.requestId) {
+      const existingRequests = await listSharedChangeRequests(status);
+      const existing = existingRequests.find((item: any) => item.requestId === previousRequest.requestId);
+      if (existing && (existing.status === "pending" || existing.status === "approved")) {
+        await commitIncrementalSnapshotCache();
+        return { skipped: true, duplicate: true, requestId: previousRequest.requestId, message: "This exact change is already submitted for approval." };
+      }
+    }
+
     const requestId = makeSharedEventId();
     const request = {
       app: "Ortho Logbook Change Request",
@@ -3906,6 +3938,7 @@ export async function submitSharedChangeRequest(
       throw new Error("The uploaded change request failed verification. Local data was kept and the request was not acknowledged.");
     }
     await commitIncrementalSnapshotCache();
+    await storage.setItem(fingerprintKey, JSON.stringify({ fingerprint: deltaFingerprint, requestId }));
     return { skipped: false, requestId, fileName, submittedAt: request.requestedAt };
   }, onProgress);
 }
