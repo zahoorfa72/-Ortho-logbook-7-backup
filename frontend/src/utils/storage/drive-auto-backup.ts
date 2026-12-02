@@ -63,16 +63,20 @@ export function pullApprovedSharedChanges(): Promise<boolean> {
         await cleanupRejectedSharedChangeRequestFiles(result.rejectedRequestFileIds);
       }
       await storage.setItem("ortho_shared_approved_snapshot_hash", snapshotHash);
-      queryClient.invalidateQueries();
+      // Refresh both cached queries and currently visible screens after the
+      // SQLite restore. Some navigation stacks freeze inactive screens, so an
+      // explicit active refetch prevents stale lists after an approval.
+      await queryClient.invalidateQueries();
+      await queryClient.refetchQueries({ type: "active" });
       if (result.warnings?.length) console.warn("[drive-shared] approval warnings:", result.warnings);
       setDriveSyncState({
-        phase: "success",
+        phase: "watching",
         updates: 0,
         message: mustRemoveRejectedLocalEdits
-          ? "Declined changes removed · shared data restored"
+          ? "Declined changes removed · live sync is watching for updates"
           : result.approvedEvents
-            ? "Approved shared changes applied · " + result.approvedEvents + " event(s)"
-            : "Shared master updated on this phone",
+            ? "Approved changes applied · live sync is watching for updates"
+            : "Shared data is current · live sync is watching for updates",
       });
       return true;
       } finally {
@@ -122,9 +126,25 @@ async function checkSharedWorkspaceUpdates(allowBackground = false): Promise<voi
       signal.masterSignal,
     ].join("::");
     const previous = await storage.getItem<string>(SHARED_SYNC_SIGNAL_KEY, "");
-    if (revision === previous) return;
+    if (revision === previous) {
+      // The indicator is a live watcher, not a one-shot backup toast. Keep it
+      // visible so users can tell the app is still checking other devices.
+      setDriveSyncState({
+        phase: "watching",
+        updates: 0,
+        message: "Live sync active · checking for approved changes",
+      });
+      return;
+    }
     const applied = await pullApprovedSharedChanges();
-    if (applied) await storage.setItem(SHARED_SYNC_SIGNAL_KEY, revision);
+    if (applied) {
+      await storage.setItem(SHARED_SYNC_SIGNAL_KEY, revision);
+      setDriveSyncState({
+        phase: "watching",
+        updates: 0,
+        message: "Live sync active · shared data is up to date",
+      });
+    }
   } catch (error) {
     console.warn("[drive-shared] automatic update check failed:", error);
   } finally {
