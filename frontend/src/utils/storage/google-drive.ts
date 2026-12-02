@@ -2248,10 +2248,14 @@ async function downloadDriveJson(fileId: string, onProgress?: (message: string) 
     let lastLoaded = -1;
     let lastTotal = -1;
     let lastStatus = "";
+    let lastRetryCount = -1;
+    let lastError = "";
     let lastProgressAt = Date.now();
     while (true) {
       const status = await background.getStatus(taskId);
       const loaded = Math.max(0, Number(status?.downloadedBytes ?? status?.bytesDownloaded ?? status?.bytesWritten ?? status?.receivedBytes ?? status?.bytesReceived ?? status?.uploadedBytes ?? 0));
+      const retryCount = Number(status?.retryCount ?? 0);
+      const retryError = String(status?.lastError || "");
       const total = Math.max(0, Number(status?.totalBytes ?? status?.contentLength ?? status?.total ?? 0));
       const rawPercent = Number(status?.progress);
       const percent = Math.max(0, Math.min(100, Number.isFinite(rawPercent) && rawPercent > 0
@@ -2260,15 +2264,21 @@ async function downloadDriveJson(fileId: string, onProgress?: (message: string) 
       // Native download progress often advances bytes while integer percent
       // remains 0 (or is not supplied). Update the app whenever bytes/status
       // change, not only when the percent changes.
-      if (percent !== lastPercent || loaded !== lastLoaded || total !== lastTotal || currentStatus !== lastStatus) {
+      if (percent !== lastPercent || loaded !== lastLoaded || total !== lastTotal ||
+          currentStatus !== lastStatus || retryCount !== lastRetryCount || retryError !== lastError) {
         lastPercent = percent;
         lastLoaded = loaded;
         lastTotal = total;
         lastStatus = currentStatus;
-        lastProgressAt = Date.now();
+        lastRetryCount = retryCount;
+        lastError = retryError;
+        if (loaded > 0 || currentStatus === "completed") lastProgressAt = Date.now();
+        const retryLabel = currentStatus === "retrying"
+          ? " · retry " + retryCount + "/6" + (retryError ? ": " + retryError : "")
+          : (currentStatus ? " · " + currentStatus : "");
         onProgress?.(total > 0
-          ? "Downloading master backup: " + percent + "% (" + (loaded / 1048576).toFixed(1) + " / " + (total / 1048576).toFixed(1) + " MB)"
-          : "Downloading master backup: " + (loaded / 1048576).toFixed(1) + " MB received" + (currentStatus ? " · " + currentStatus : ""));
+          ? "Downloading master backup: " + percent + "% (" + (loaded / 1048576).toFixed(1) + " / " + (total / 1048576).toFixed(1) + " MB)" + retryLabel
+          : "Downloading master backup: " + (loaded / 1048576).toFixed(1) + " MB received" + retryLabel);
       } else if (Date.now() - lastProgressAt > 10 * 60 * 1000) {
         // Do not cancel a native foreground-service download just because Android
         // paused this JavaScript loop while the app was backgrounded. The native
