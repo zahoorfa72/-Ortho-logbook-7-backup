@@ -3793,6 +3793,45 @@ export async function listSharedChangeRequests(statusOverride?: any): Promise<an
   const { requests, decisions } = await loadSharedRequestAndDecisionFiles(String(status.folderId));
   return summarizeSharedRequests(requests, decisions, String(status.workspaceId));
 }
+
+// Lightweight Drive metadata polling. Content is downloaded only after a request,
+// decision, or trusted master actually changes.
+export async function getSharedWorkspaceChangeSignal(statusOverride?: any): Promise<{
+  connected: boolean;
+  workspaceId: string;
+  requestSignal: string;
+  decisionSignal: string;
+  masterSignal: string;
+}> {
+  const status = statusOverride || await getSharedWorkspaceStatus();
+  if (!status?.connected) {
+    return { connected: false, workspaceId: String(status?.workspaceId || ""), requestSignal: "", decisionSignal: "", masterSignal: "" };
+  }
+  const [requestFiles, decisionFiles, master] = await Promise.all([
+    listFilesInDriveFolder(String(status.folderId), "name contains 'Ortho Logbook Change Request'"),
+    listFilesInDriveFolder(String(status.folderId), "name contains 'Ortho Logbook Decision'"),
+    findWorkspaceMasterFile(String(status.folderId)),
+  ]);
+  const createSignal = (files: any[], extension: RegExp) => files
+    .filter((file: any) => file?.id && extension.test(String(file.name || "")))
+    .map((file: any) => [
+      String(file.id),
+      String(file.modifiedTime || ""),
+      String(file.size || ""),
+      String(file.name || ""),
+    ].join(":"))
+    .sort()
+    .join("|");
+  return {
+    connected: true,
+    workspaceId: String(status.workspaceId || ""),
+    requestSignal: createSignal(requestFiles, /\\.orrequest$/i),
+    decisionSignal: createSignal(decisionFiles, /\\.ordecision$/i),
+    masterSignal: master?.id
+      ? [String(master.id), String(master.modifiedTime || ""), String(master.size || ""), String(master.name || "")].join(":")
+      : "missing",
+  };
+}
 export async function submitSharedChangeRequest(
   changedTables: string[],
   onProgress?: (stage: string) => void,
@@ -3910,12 +3949,22 @@ export async function recordSharedChangeDecision(
 export async function getApprovedSharedWorkspaceBackup(
   activeLocalUserId = "",
   onProgress?: (stage: string) => void,
-): Promise<{ backupText: string; warnings: string[]; approvedEvents: number; name: string; modifiedTime: string }> {
+): Promise<{ backupText: string; warnings: string[]; approvedEvents: number; name: string; modifiedTime: string; rejectedRequestFileIds: string[] }> {
   const status = await getSharedWorkspaceStatus();
   if (!status?.connected) throw new Error(status?.error || "Connect to the shared workspace first.");
   const { requests, decisions } = await loadSharedRequestAndDecisionFiles(String(status.folderId));
   const summaries = summarizeSharedRequests(requests, decisions, String(status.workspaceId));
   const accountEmail = normalizeDriveEmail(getConnectedGoogleAccount());
+  const rejectedRequestFileIds = activeLocalUserId
+    ? summaries
+        .filter((item) =>
+          item.status === "rejected" &&
+          normalizeDriveEmail(item.requester?.googleEmail) === accountEmail &&
+          String(item.requester?.localUserId || "") === String(activeLocalUserId) &&
+          Boolean(item.fileId)
+        )
+        .map((item) => String(item.fileId))
+    : [];
   const ownPending = summaries.filter((item) =>
     item.status === "pending" &&
     normalizeDriveEmail(item.requester?.googleEmail) === accountEmail &&
@@ -4009,6 +4058,7 @@ export async function getApprovedSharedWorkspaceBackup(
     approvedEvents: approved.length,
     name: String(baselineFile.name || "Shared workspace master"),
     modifiedTime: String(baselineFile.modifiedTime || ""),
+    rejectedRequestFileIds,
   };
 }
 export async function markSharedWorkspaceSnapshotApplied(backup: any): Promise<void> {
@@ -4017,4 +4067,29 @@ export async function markSharedWorkspaceSnapshotApplied(backup: any): Promise<v
   }
   await prepareIncrementalSnapshotCacheFromBackupData("", backup);
   await commitIncrementalSnapshotCache();
+}
+
+// After the rejected baseline has safely replaced the submitting phone's local
+// edits, remove its now-decided request payload from Drive. The immutable
+// decision event is retained as the rejection tombstone for other devices.
+export async function cleanupRejectedSharedChangeRequestFiles(fileIds: string[]): Promise<void> {
+  const ids = Array.from(new Set((Array.isArray(fileIds) ? fileIds : [])
+    .map((value) => String(value || "").trim())
+    .filter((value) => value.length > 0 && value.length <= 256)));
+  for (const id of ids) {
+    try {
+      await driveRequest(
+        DRIVE_API + "/" + encodeURIComponent(id) + "?supportsAllDrives=true&fields=id,trashed",
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ trashed: true }),
+        },
+      );
+    } catch (error: any) {
+      // Some My Drive folder roles cannot trash a file created by another
+      // editor. The rejection event still prevents that delta being applied.
+      console.warn("[shared-workspace] rejected request cleanup deferred:", String(error?.message || error));
+    }
+  }
 }
