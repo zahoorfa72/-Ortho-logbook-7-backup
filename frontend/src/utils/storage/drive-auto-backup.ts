@@ -169,6 +169,7 @@ let refreshRequested = false;
 let backupPaused = false;
 let disposed = false;
 let initialized = false;
+let pendingTablesLoadPromise: Promise<void> | null = null;
 const pendingTables = new Set<string>();
 let pendingWriteQueue: Promise<void> = Promise.resolve();
 let retryAttempt = 0;
@@ -229,15 +230,31 @@ function persistPendingTables(): Promise<void> {
 
 async function loadPendingTables() {
   if (initialized) return;
-  initialized = true;
-  try {
-    const raw = await storage.getItem<string>(DIRTY_TABLES_KEY, "");
-    const parsed = typeof raw === "string" ? JSON.parse(raw) : [];
-    if (Array.isArray(parsed)) parsed.forEach((name) => {
-      if (typeof name === "string" && (Object.values(tableMap).includes(name) || name === "branding" || name === "appSettings" || name === "trash"))
-        pendingTables.add(name);
-    });
-  } catch {}
+
+  // Startup can request this load from the live-pull watcher and the backup
+  // scheduler at the same time. Every caller must await the same storage read;
+  // returning early after setting initialized could make a pull miss saved
+  // pending edits and restore the remote snapshot over them.
+  if (!pendingTablesLoadPromise) {
+    pendingTablesLoadPromise = (async () => {
+      try {
+        const raw = await storage.getItem<string>(DIRTY_TABLES_KEY, "");
+        const parsed = typeof raw === "string" ? JSON.parse(raw) : [];
+        if (Array.isArray(parsed)) parsed.forEach((name) => {
+          if (typeof name === "string" && (Object.values(tableMap).includes(name) || name === "branding" || name === "appSettings" || name === "trash"))
+            pendingTables.add(name);
+        });
+      } catch {
+        // Keep the previous fail-safe behavior: the live sync remains usable,
+        // while a failed local read is retried after the app is restarted.
+      } finally {
+        initialized = true;
+        pendingTablesLoadPromise = null;
+      }
+    })();
+  }
+
+  await pendingTablesLoadPromise;
 }
 
 function scheduleBackup(tableName?: string) {
