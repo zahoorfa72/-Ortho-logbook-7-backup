@@ -5,6 +5,7 @@ export type DriveSyncState =
   | { phase: "idle"; updates: number; message: string }
   | { phase: "waiting"; updates: number; message: string }
   | { phase: "uploading"; updates: number; message: string }
+  | { phase: "watching"; updates: 0; message: string }
   | { phase: "success"; updates: 0; message: string }
   | { phase: "error"; updates: number; message: string };
 
@@ -59,12 +60,12 @@ export function DriveSyncIndicator() {
   }, [state.phase, state.message]);
 
   if (state.phase === "idle") return null;
-  const active = state.phase === "waiting" || state.phase === "uploading";
+  const active = state.phase === "waiting" || state.phase === "uploading" || state.phase === "watching";
   const backgroundColor = state.phase === "error" ? "#FEE2E2" : state.phase === "success" ? "#DCFCE7" : "#DBEAFE";
   const color = state.phase === "error" ? "#991B1B" : state.phase === "success" ? "#166534" : "#1D4ED8";
   const label = state.phase === "waiting"
     ? "Changes waiting to sync"
-    : state.message || (state.phase === "success" ? "Backup uploaded" : "Uploading backup…");
+    : state.message || (state.phase === "watching" ? "Live sync is watching for changes" : state.phase === "success" ? "Backup uploaded" : "Uploading backup…");
 
   return (
     <Animated.View {...panResponder.panHandlers} style={{ position: "absolute", left: 0, top: 0, zIndex: 9999, elevation: 12, maxWidth: Math.min(state.phase === "error" ? 300 : 260, width - 16), flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 7, paddingVertical: 4, borderRadius: 14, backgroundColor, opacity: 0.94, transform: position.getTranslateTransform() }}>
