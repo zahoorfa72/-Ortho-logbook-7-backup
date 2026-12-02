@@ -235,7 +235,7 @@ async function runBackup(options: { verifyPatientPdfs?: boolean } = {}): Promise
     let actualChangedTables = batch;
     try {
       const probe = await exportIncrementalBackupData(batch);
-      if (Array.isArray(probe?.changedTables) && probe.changedTables.length) {
+      if (Array.isArray(probe?.changedTables)) {
         actualChangedTables = probe.changedTables.map(String);
       } else if ((probe as { skipped?: boolean } | null)?.skipped) {
         actualChangedTables = [];
