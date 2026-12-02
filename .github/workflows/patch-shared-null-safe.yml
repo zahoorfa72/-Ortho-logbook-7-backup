@@ -1,0 +1,116 @@
+name: Patch shared request null-safety
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: patch-shared-null-safe
+  cancel-in-progress: true
+
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Apply null-safe summarizeSharedRequests + listSharedChangeRequests
+        run: |
+          set -euo pipefail
+          FILE="frontend/src/utils/storage/google-drive.ts"
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("frontend/src/utils/storage/google-drive.ts")
+          g = p.read_text()
+          changed = False
+
+          old = """function summarizeSharedRequests(requests: any[], decisions: any[], workspaceId: string): any[] {
+  const decisionsByRequest = new Map<string, any[]>();
+  for (const item of decisions) {
+    if (String(item.value.workspaceId) !== workspaceId) continue;
+    const id = String(item.value.requestId);
+    const list = decisionsByRequest.get(id) || [];
+    list.push(item.value);
+    decisionsByRequest.set(id, list);
+  }
+  return requests
+    .filter((item) => item.value && String(item.value.workspaceId) === workspaceId)
+    .map((item) => {
+      const requestId = String(item.value.requestId);"""
+
+          new = """function summarizeSharedRequests(requests: any[], decisions: any[], workspaceId: string): any[] {
+  const decisionsByRequest = new Map<string, any[]>();
+  for (const item of decisions) {
+    // Failed downloads store value:null — never touch .workspaceId on them.
+    if (!item?.value || typeof item.value !== "object") continue;
+    if (String(item.value.workspaceId || "") !== String(workspaceId || "")) continue;
+    const id = String(item.value.requestId || "");
+    if (!id) continue;
+    const list = decisionsByRequest.get(id) || [];
+    list.push(item.value);
+    decisionsByRequest.set(id, list);
+  }
+  return requests
+    .filter((item) => item?.value && typeof item.value === "object" && String(item.value.workspaceId || "") === String(workspaceId || ""))
+    .map((item) => {
+      const requestId = String(item.value.requestId || item.file?.id || "unknown");"""
+
+          if old in g:
+              g = g.replace(old, new, 1)
+              changed = True
+              print("Patched summarizeSharedRequests")
+          elif "if (!item?.value || typeof item.value !== \"object\") continue" in g:
+              print("summarizeSharedRequests already null-safe")
+          else:
+              print("WARN: summarizeSharedRequests pattern not found")
+
+          old_list = """export async function listSharedChangeRequests(statusOverride?: any): Promise<any[]> {
+  const status = statusOverride || await getSharedWorkspaceStatus();
+  if (!status?.connected) throw new Error(status?.error || "Connect to the shared workspace first.");
+  const { requests, decisions } = await loadSharedRequestAndDecisionFiles(String(status.folderId));
+  return summarizeSharedRequests(requests, decisions, String(status.workspaceId));
+}"""
+
+          new_list = """export async function listSharedChangeRequests(statusOverride?: any): Promise<any[]> {
+  try {
+    const status = statusOverride || await getSharedWorkspaceStatus();
+    if (!status?.connected) return [];
+    const { requests, decisions } = await loadSharedRequestAndDecisionFiles(String(status.folderId));
+    return summarizeSharedRequests(requests, decisions, String(status.workspaceId || ""));
+  } catch (error) {
+    console.warn("[shared-workspace] listSharedChangeRequests failed:", error instanceof Error ? error.message : String(error));
+    return [];
+  }
+}"""
+
+          if old_list in g:
+              g = g.replace(old_list, new_list, 1)
+              changed = True
+              print("Patched listSharedChangeRequests")
+          elif "listSharedChangeRequests failed" in g:
+              print("listSharedChangeRequests already safe")
+          else:
+              print("WARN: listSharedChangeRequests pattern not found")
+
+          # Also harden getApproved path: wrap summarize usage is already through safe function
+          if changed:
+              p.write_text(g)
+              print("Wrote", len(g), "bytes")
+          else:
+              print("No file changes needed")
+          PY
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "$FILE"
+          if git diff --cached --quiet; then
+            echo "Nothing to commit"
+          else
+            git commit -m "fix: null-safe shared request list (stops Refresh/Sync crash)"
+            git push
+            echo "Pushed null-safe patch"
+          fi
