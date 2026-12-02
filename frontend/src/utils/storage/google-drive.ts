@@ -4102,11 +4102,23 @@ export async function getApprovedSharedWorkspaceBackup(
       warnings.push("Approved change request " + id + " contains an unsupported data table and was skipped.");
       continue;
     }
-    approved.push({ id, event });
+    // Keep the request's original submission time with the approved event.
+    // Approval order can differ from edit order: approving an older request last
+    // must not roll a row back over a newer edit that was submitted afterwards.
+    approved.push({
+      id,
+      event,
+      requestedAt: String(request.requestedAt || event.approvedAt || ""),
+    });
   }
-  approved.sort((a, b) =>
-    Date.parse(String(a.event.approvedAt || "")) - Date.parse(String(b.event.approvedAt || ""))
-  );
+  approved.sort((a, b) => {
+    const aSubmitted = Date.parse(a.requestedAt);
+    const bSubmitted = Date.parse(b.requestedAt);
+    if (Number.isFinite(aSubmitted) && Number.isFinite(bSubmitted) && aSubmitted !== bSubmitted) {
+      return aSubmitted - bSubmitted;
+    }
+    return Date.parse(String(a.event.approvedAt || "")) - Date.parse(String(b.event.approvedAt || ""));
+  });
   onProgress?.("Applying " + approved.length + " approved change event(s) to the local sync snapshot…");
   for (const item of approved) {
     applyIncrementalToMaster(baseline, item.event.delta, false);
