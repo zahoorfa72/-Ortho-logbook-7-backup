@@ -204,39 +204,27 @@ export default function BackupRestoreScreen() {
       setDriveStatus(decision === "approve" ? "Saving admin approval…" : "Saving rejection…");
       await recordSharedChangeDecision(requestId, decision);
       if (decision === "approve") {
-        setDriveStatus("Applying approved changes to this phone…");
+        setDriveStatus("Applying the approved change on this phone…");
         const applied = await pullApprovedSharedChanges();
-        let published = false;
-        try {
-          setDriveStatus("Publishing approved data to the shared Google Drive master…");
-          await backupIncrementalToGoogleDrive(
-            ["patients", "procedures", "inventoryCategories", "inventory", "patientImplants",
-              "patientCustomFields", "implantRecords", "expenses", "patientHistory",
-              "inventoryMovements", "inventoryPurchaseReceipts", "stockReceipts", "yearlyRequirements", "trash"],
-            (message) => setDriveStatus(message),
-          );
-          published = true;
-        } catch (publishError) {
-          console.warn("[shared-workspace] master publish after approve failed:", publishError);
-        }
         await refreshSharedWorkspace();
         setSharedRequests((current) => current.map((item) =>
           item.requestId === requestId ? { ...item, status: "approved" } : item
         ));
         Alert.alert(
-          applied || published ? "Approved and published" : "Approved · sync pending",
-          published
-            ? "Approved changes are on this phone and written to the shared Drive master. Other phones get them when they open or reopen the app."
-            : applied
-              ? "Applied on this phone. Use Backup to Google Drive once, then other phones can sync on open."
-              : "Approval is saved in Drive. Use Sync Approved Changes Now, then Backup to Google Drive.",
+          "Approval saved",
+          applied
+            ? "The approved change is applied here. Other connected phones check for it automatically while their apps are open."
+            : "The approval is safely saved in Google Drive. This phone will retry automatically after any local upload or pending request finishes.",
         );
       } else {
         await refreshSharedWorkspace();
         setSharedRequests((current) => current.map((item) =>
           item.requestId === requestId ? { ...item, status: "rejected" } : item
         ));
-        Alert.alert("Rejected", "Rejection is saved in Google Drive. Staff phone drops unapproved changes the next time they open the app and sync.");
+        Alert.alert(
+          "Declined",
+          "The change was not added to shared data. The submitting phone restores the approved data and removes its rejected request when it reconnects.",
+        );
       }
     } catch (e) { Alert.alert("Decision failed", e instanceof Error ? e.message : String(e)); }
     finally { setDriveLoading(false); setDriveStatus(""); }
