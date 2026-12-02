@@ -451,6 +451,18 @@ export async function archiveEligiblePatientImages(onProgress?: (stage: string) 
       const hasLocalPdf = !!localInfo?.exists && Number(localInfo?.size || 0) > 8;
       const remoteWasConfirmed = !!existing?.driveFileId &&
         String(existing.driveSourceStamp || "") === String(existing.sourceStamp || "");
+      // No local source images means there is nothing to rebuild. Persist the
+      // patient revision checked so every later backup does not repeat this
+      // same expensive image scan. Keep the verified Drive PDF and its stamps.
+      if (existing && String(existing.patientUpdatedAt || "") !== String(patient.updated_at || "")) {
+        archives[id] = {
+          ...existing,
+          patientUpdatedAt: String(patient.updated_at || ""),
+          patientName: name,
+          mrNo,
+        };
+        await writeArchives(archives);
+      }
       onProgress?.(remoteWasConfirmed
         ? "No local images to rebuild for " + name + "; the previously verified Google Drive PDF is preserved."
         : hasLocalPdf
