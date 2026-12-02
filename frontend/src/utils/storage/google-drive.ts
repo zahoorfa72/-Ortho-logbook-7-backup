@@ -3767,11 +3767,16 @@ async function loadSharedRequestAndDecisionFiles(folderId: string): Promise<{ re
       const fileOwner = normalizeDriveEmail(file?.owners?.[0]?.emailAddress);
       const fileEditor = normalizeDriveEmail(file?.lastModifyingUser?.emailAddress);
       const requesterEmail = normalizeDriveEmail(value?.requester?.googleEmail);
+      // Drive does not return an owners[] value for some shared-drive files.
+      // Require a matching creator/editor identity when available, but do not
+      // hide a legitimate request solely because Drive omits the owner field.
+      const verifiedSubmitter = Boolean(requesterEmail &&
+        ((fileEditor && fileEditor === requesterEmail) || (!fileEditor && fileOwner && fileOwner === requesterEmail)));
       if (value?.app === "Ortho Logbook Change Request" && value?.requestId && value?.workspaceId &&
-          fileOwner && fileEditor && requesterEmail && fileOwner === requesterEmail && fileEditor === requesterEmail) {
+          verifiedSubmitter) {
         requests.push({ file, value });
       } else {
-        requests.push({ file, value: null, error: "Request rejected: Drive file ownership or last editor does not match the submitting Google account." });
+        requests.push({ file, value: null, error: "Request rejected: Drive could not verify the submitting Google account." });
       }
     } catch (error: any) {
       requests.push({ file, value: null, error: "This request could not be read: " + String(error?.message || error) });
