@@ -48,14 +48,14 @@ export default function SettingsScreen() {
     );
   }
 
+  // One Sync & Backup entry only (same screen handled both "Pending Approvals" and "Sync & Backup").
   const rows: Row[] = [
     { icon: "color-palette-outline", label: "Branding", sub: "App title, logo, colours and text styling", to: "/branding", testID: "settings-branding" },
     { icon: "list-outline", label: "Procedures", sub: "Add, edit or remove procedure names", to: "/procedures", testID: "settings-procedures" },
     { icon: "options-outline", label: "Patient Fields", sub: "Create extra fields for the patient form", to: "/patient-fields", testID: "settings-patient-fields" },
     { icon: "keypad-outline", label: pinSet ? "Change Admin PIN" : "Set Admin PIN", sub: "Protect exports & settings", to: "/admin-pin", testID: "settings-pin" },
     { icon: "trash-outline", label: "Trash", sub: "Restore deleted app data within 30 days", to: "/trash", testID: "settings-trash" },
-    { icon: "notifications-outline", label: "Pending Change Approvals", sub: "Review staff requests and approve or decline them", to: "/backup-restore", testID: "settings-pending-approvals" },
-    { icon: "sync-outline", label: "Sync & Backup", sub: "Share data between phones (offline)", to: "/backup-restore", testID: "settings-sync" },
+    { icon: "sync-outline", label: "Sync & Backup", sub: "Google Drive, phone backup/restore, and staff change approvals", to: "/backup-restore", testID: "settings-sync" },
     { icon: "flask-outline", label: "Lab Test Reference Ranges", sub: "Add, edit or delete male/female ranges for offline OCR checks", to: "/lab-test-settings", testID: "settings-lab-test-ranges" },
     { icon: "mail-outline", label: "Automatic Low Stock Reports", sub: "Scheduled PDF delivery by email and WhatsApp", to: "/low-stock-reports", testID: "settings-low-stock-reports" },
     { icon: "people-outline", label: "User Management", sub: "Add or restrict doctors & staff", to: "/user-management", testID: "settings-users" },
@@ -73,77 +73,64 @@ export default function SettingsScreen() {
       </View>
       <ScrollView contentContainerStyle={{ padding: spacing.lg, paddingBottom: insets.bottom + spacing.xxl }}>
         <View style={[styles.row, { marginBottom: spacing.md }]}>
-          <View style={styles.rowIcon}><Ionicons name="flask-outline" size={22} color={colors.brandPrimary} /></View>
           <View style={{ flex: 1 }}>
-            <Text style={styles.rowLabel}>Offline Lab Report Reader</Text>
-            <Text style={styles.rowSub}>Read saved lab-report photos locally on this device. Patient details, report text and results are not uploaded. Only clearly identified test rows are checked; uncertain rows are for manual review. Always verify against the original report and clinician guidance.</Text>
+            <Text style={styles.rowLabel}>Lab scan OCR</Text>
+            <Text style={styles.rowSub}>Extract values from lab report photos (uses more battery)</Text>
           </View>
           <Switch
             value={labOcrEnabled}
-            onValueChange={async value => {
+            onValueChange={async (value) => {
               setLabOcrEnabled(value);
               try {
                 await AsyncStorage.setItem("ortho_lab_ocr_enabled", value ? "true" : "false"); triggerAutomaticDriveBackup("appSettings");
-                DeviceEventEmitter.emit("ortho_lab_ocr_enabled_changed", value);
+              } catch {
                 triggerAutomaticDriveBackup("appSettings");
-              } catch { setLabOcrEnabled(!value); toast("Could not save the lab reader setting.", "error"); }
+              }
+              DeviceEventEmitter.emit("ortho_lab_ocr_enabled_changed", value);
             }}
             trackColor={{ false: colors.border, true: colors.brandPrimary }}
-            thumbColor={labOcrEnabled ? colors.onBrandPrimary : colors.muted}
-            accessibilityLabel="Enable offline lab report reader"
+            thumbColor={colors.surface}
           />
         </View>
         <View style={[styles.row, { marginBottom: spacing.md }]}>
-          <View style={styles.rowIcon}><Ionicons name="warning-outline" size={22} color={colors.warning || colors.brandPrimary} /></View>
           <View style={{ flex: 1 }}>
-            <Text style={styles.rowLabel}>Show mild lab-result warnings</Text>
-            <Text style={styles.rowSub}>Yellow warnings are for small differences from the printed reference range. Turning this off hides warnings only; larger deviations remain flagged. Always verify the original report.</Text>
+            <Text style={styles.rowLabel}>Lab range warnings</Text>
+            <Text style={styles.rowSub}>Highlight out-of-range lab values on patient cards</Text>
           </View>
           <Switch
             value={labWarningsEnabled}
-            onValueChange={async value => {
+            onValueChange={async (value) => {
               setLabWarningsEnabled(value);
               try { await AsyncStorage.setItem("ortho_lab_warnings_enabled", value ? "true" : "false"); triggerAutomaticDriveBackup("appSettings"); }
-              catch { setLabWarningsEnabled(!value); toast("Could not save the lab warning setting.", "error"); }
+              catch { triggerAutomaticDriveBackup("appSettings"); }
+              DeviceEventEmitter.emit("ortho_lab_warnings_enabled_changed", value);
             }}
             trackColor={{ false: colors.border, true: colors.brandPrimary }}
-            thumbColor={labWarningsEnabled ? colors.onBrandPrimary : colors.muted}
-            accessibilityLabel="Show mild lab-result warnings"
+            thumbColor={colors.surface}
           />
         </View>
+
         <View style={styles.brandingHero}>
-          {branding.logoBase64 ? (
-            // eslint-disable-next-line @typescript-eslint/no-require-imports
-            <Text />
-          ) : null}
           <View style={styles.heroInner}>
             <Text style={styles.heroLabel}>Currently branded as</Text>
-            <Text style={styles.heroTitle} numberOfLines={1}>
-              {branding.title}
-            </Text>
+            <Text style={styles.heroTitle}>{branding?.appName || "Ortho Logbook"}</Text>
             <View style={styles.swatchRow}>
-              <View style={[styles.swatch, { backgroundColor: branding.primary }]} />
-              <View style={[styles.swatch, { backgroundColor: branding.secondary }]} />
-              <View style={[styles.swatch, { backgroundColor: branding.tertiary }]} />
+              <View style={[styles.swatch, { backgroundColor: colors.brandPrimary }]} />
+              <View style={[styles.swatch, { backgroundColor: colors.brandSecondary }]} />
+              <View style={[styles.swatch, { backgroundColor: colors.brandTertiary }]} />
             </View>
           </View>
         </View>
 
         {rows.map((r) => (
           <Pressable
-            key={r.to}
-            testID={r.testID}
+            key={r.testID}
             style={styles.row}
-            onPress={() => {
-              if (!r.to) {
-                toast("Coming soon", "info");
-                return;
-              }
-              router.push(r.to as any);
-            }}
+            onPress={() => router.push(r.to as any)}
+            testID={r.testID}
           >
             <View style={styles.rowIcon}>
-              <Ionicons name={r.icon as any} size={22} color={colors.brandPrimary} />
+              <Ionicons name={r.icon as any} size={20} color={colors.brandPrimary} />
             </View>
             <View style={{ flex: 1 }}>
               <Text style={styles.rowLabel}>{r.label}</Text>
