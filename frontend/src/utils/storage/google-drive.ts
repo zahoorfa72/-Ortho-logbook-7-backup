@@ -2251,6 +2251,7 @@ async function downloadDriveJson(fileId: string, onProgress?: (message: string) 
     let lastRetryCount = -1;
     let lastError = "";
     let lastProgressAt = Date.now();
+    const downloadStartedAt = Date.now();
     while (true) {
       const status = await background.getStatus(taskId);
       const loaded = Math.max(0, Number(status?.downloadedBytes ?? status?.bytesDownloaded ?? status?.bytesWritten ?? status?.receivedBytes ?? status?.bytesReceived ?? status?.uploadedBytes ?? 0));
@@ -2272,7 +2273,7 @@ async function downloadDriveJson(fileId: string, onProgress?: (message: string) 
         lastStatus = currentStatus;
         lastRetryCount = retryCount;
         lastError = retryError;
-        if (loaded > 0 || currentStatus === "completed") lastProgressAt = Date.now();
+        if (loaded > 0 || currentStatus === "completed" || currentStatus === "retrying") lastProgressAt = Date.now();
         const retryLabel = currentStatus === "retrying"
           ? " · retry " + retryCount + "/6" + (retryError ? ": " + retryError : "")
           : (currentStatus ? " · " + currentStatus : "");
@@ -2309,7 +2310,24 @@ async function downloadDriveJson(fileId: string, onProgress?: (message: string) 
         }
         return await FileSystem.readAsStringAsync(targetUri);
       }
-      if (status?.status === "error") throw new Error(String(status?.error || "Background Google Drive download failed."));
+      if (status?.status === "error") {
+        throw new Error(String(status?.error || status?.lastError || "Background Google Drive download failed."));
+      }
+      // The native service can be killed/recreated by Android without updating
+      // its task record. Never leave restore polling an "unknown/running" task
+      // forever: fail visibly and let the shared-sync poll retry from cached bytes.
+      const now = Date.now();
+      if (currentStatus === "unknown" && now - downloadStartedAt > 30000) {
+        throw new Error("Android did not start the Google Drive download service. Reopen the app and retry; your local records were not changed.");
+      }
+      if (now - lastProgressAt > 150000) {
+        throw new Error("Google Drive download made no progress for 2.5 minutes" +
+          (retryError ? ": " + retryError : ". Check the connection and retry.") +
+          " Any partial download is retained; your local records were not changed.");
+      }
+      if (now - downloadStartedAt > 12 * 60 * 1000) {
+        throw new Error("Google Drive master download exceeded 12 minutes. Retry on a stable connection; your local records were not changed.");
+      }
       await new Promise<void>(resolve => setTimeout(resolve, 700));
     }
   }
