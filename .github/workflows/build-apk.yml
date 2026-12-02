@@ -49,8 +49,6 @@ jobs:
           SDKMAN="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           yes | "$SDKMAN" --licenses >/dev/null 2>&1 || true
 
-          # GitHub-hosted runners occasionally receive a truncated NDK ZIP.
-          # Retry cleanly and remove partial SDK downloads before each retry.
           installed=false
           for attempt in 1 2 3; do
             echo "Installing NDK/CMake (attempt $attempt of 3)"
@@ -93,6 +91,72 @@ jobs:
             yarn install --ignore-scripts
           fi
 
+      - name: Patch shared request null-safety (stops Refresh/Sync crash)
+        run: |
+          set -euo pipefail
+          python3 <<'PY'
+          from pathlib import Path
+          p = Path("frontend/src/utils/storage/google-drive.ts")
+          g = p.read_text()
+          original = g
+          unsafe = "if (String(item.value.workspaceId) !== workspaceId) continue;"
+          safe = (
+              "if (!item?.value || typeof item.value !== \"object\") continue;\n"
+              "    if (String(item.value.workspaceId || \"\") !== String(workspaceId || \"\")) continue;\n"
+              "    if (!String(item.value.requestId || \"\")) continue;"
+          )
+          if unsafe in g:
+              g = g.replace(unsafe, safe, 1)
+              print("patched decision null-check")
+          else:
+              print("decision null-check already applied or missing")
+          if "item.value?.requestId || item.file?.id" not in g:
+              g = g.replace(
+                  "const requestId = String(item.value.requestId);",
+                  "const requestId = String(item.value?.requestId || item.file?.id || \"unknown\");",
+                  1,
+              )
+              print("patched requestId")
+          marker = (
+              "export async function listSharedChangeRequests(statusOverride?: any): Promise<any[]> {\n"
+              "  const status = statusOverride || await getSharedWorkspaceStatus();\n"
+              "  if (!status?.connected) throw new Error(status?.error || \"Connect to the shared workspace first.\");\n"
+              "  const { requests, decisions } = await loadSharedRequestAndDecisionFiles(String(status.folderId));\n"
+              "  return summarizeSharedRequests(requests, decisions, String(status.workspaceId));\n"
+              "}"
+          )
+          replacement = (
+              "export async function listSharedChangeRequests(statusOverride?: any): Promise<any[]> {\n"
+              "  try {\n"
+              "    const status = statusOverride || await getSharedWorkspaceStatus();\n"
+              "    if (!status?.connected) return [];\n"
+              "    const { requests, decisions } = await loadSharedRequestAndDecisionFiles(String(status.folderId));\n"
+              "    return summarizeSharedRequests(requests, decisions, String(status.workspaceId || \"\"));\n"
+              "  } catch (error) {\n"
+              "    console.warn(\"[shared-workspace] listSharedChangeRequests failed:\", error instanceof Error ? error.message : String(error));\n"
+              "    return [];\n"
+              "  }\n"
+              "}"
+          )
+          if marker in g:
+              g = g.replace(marker, replacement, 1)
+              print("patched full listSharedChangeRequests")
+          elif "listSharedChangeRequests failed" in g:
+              print("list already safe")
+          else:
+              print("WARN list pattern not exact; applying minimal throw->return")
+              g = g.replace(
+                  "if (!status?.connected) throw new Error(status?.error || \"Connect to the shared workspace first.\");",
+                  "if (!status?.connected) return [];",
+                  1,
+              )
+          if g != original:
+              p.write_text(g)
+              print("wrote", len(g))
+          else:
+              print("no changes")
+          PY
+
       - name: TypeScript validation
         working-directory: frontend
         run: npx tsc --noEmit
@@ -112,9 +176,6 @@ jobs:
             echo "::error::React Native Gradle plugin settings file is missing"
             exit 1
           fi
-          # Explicitly put the canonical Plugin Portal Maven endpoint first.
-          # This avoids relying on Gradle's shorthand repository alias when
-          # resolving the Foojay settings-plugin marker in CI.
           python3 - <<'PY'
           from pathlib import Path
           p = Path("node_modules/@react-native/gradle-plugin/settings.gradle.kts")
@@ -196,8 +257,6 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          # Retry transient Plugin Portal/Maven resolution failures. Each retry
-          # refreshes Gradle metadata instead of reusing a failed cached lookup.
           for attempt in 1 2 3; do
             echo "Gradle release build attempt $attempt of 3"
             if ./gradlew assembleRelease --stacktrace --no-daemon --refresh-dependencies; then
