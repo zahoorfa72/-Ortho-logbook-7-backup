@@ -43,7 +43,7 @@ export function pullApprovedSharedChanges(): Promise<boolean> {
       if (!status?.connected) return false;
       const activeUserId = String(await storage.secureGet("ortho_current_user", "") || "");
       setDriveSyncState({ phase: "waiting", updates: 0, message: "Checking for approved shared changes…" });
-      const result = await getApprovedSharedWorkspaceBackup(activeUserId, (stage) => {
+      const result = await getApprovedSharedWorkspaceBackup(activeUserId, (stage: string) => {
         setDriveSyncState({ phase: "waiting", updates: 0, message: stage });
       });
       const snapshotHash = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, result.backupText);
@@ -102,12 +102,10 @@ export function pullApprovedSharedChanges(): Promise<boolean> {
 }
 
 const SHARED_SYNC_SIGNAL_KEY = "ortho_shared_sync_signal_v1";
-const SHARED_SYNC_POLL_MS = 20_000; // quiet watch; background task also runs ~15 min
+const SHARED_SYNC_POLL_MS = 20_000;
 let sharedPollRunning = false;
 
 async function checkSharedWorkspaceUpdates(allowBackground = false): Promise<void> {
-  // Allow background when OS background task runs, or when an upload/download is already in flight,
-  // so transfers can finish after the user leaves the app.
   const appActive = AppState.currentState === "active";
   const workInFlight = uploading || applyingApprovedSnapshot || pendingTables.size > 0 || inFlightTables.size > 0;
   if (disposed || sharedPollRunning || (!allowBackground && !appActive && !workInFlight)) return;
@@ -124,7 +122,6 @@ async function checkSharedWorkspaceUpdates(allowBackground = false): Promise<voi
     ].join("::");
     const previous = await storage.getItem<string>(SHARED_SYNC_SIGNAL_KEY, "");
     if (revision === previous) {
-      // Same Drive revision — do not re-download or re-upload. Quiet watch only.
       if (pendingTables.size === 0 && !uploading && !applyingApprovedSnapshot) {
         setDriveSyncState({
           phase: "watching",
@@ -303,7 +300,7 @@ async function runBackup(options: { verifyPatientPdfs?: boolean } = {}): Promise
       if (!sharedStatus.isOwner) {
         const sharedTables = actualChangedTables.filter((name) => name !== "users");
         if (sharedTables.length) {
-          const requestResult = await submitSharedChangeRequest(sharedTables, (message) => {
+          const requestResult = await submitSharedChangeRequest(sharedTables, (message: string) => {
             setDriveSyncState({ phase: "uploading", updates: batch.length, message });
           });
           setDriveSyncState({
@@ -324,7 +321,7 @@ async function runBackup(options: { verifyPatientPdfs?: boolean } = {}): Promise
 
     const syncBatch = async (tables: string[]): Promise<any> => {
       try {
-        return await backupIncrementalToGoogleDrive(tables, (message) => {
+        return await backupIncrementalToGoogleDrive(tables, (message: string) => {
           setDriveSyncState({ phase: "uploading", updates: batch.length, message });
         }, { verifyPatientPdfs: options.verifyPatientPdfs === true });
       } catch (error) {
@@ -343,9 +340,8 @@ async function runBackup(options: { verifyPatientPdfs?: boolean } = {}): Promise
     const completedAt = result.completedAt ? new Date(result.completedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
     const successMessage = (result.baselineCreated ? "Monthly full backup uploaded and confirmed" : result.skipped ? "Drive checked · no changed records" : "Changed data uploaded to Google Drive") + (completedAt ? " · " + completedAt : "");
     if (pendingTables.size) {
-      setDriveSyncState({ phase: "success", updates: pendingTables.size, message: successMessage + " · " + pendingTables.size + " newer change group(s) queued" });
+      setDriveSyncState({ phase: "waiting", updates: pendingTables.size, message: successMessage + " · " + pendingTables.size + " newer change group(s) queued" });
     } else {
-      // Finished — do not schedule another upload until a real local edit arrives.
       retryAttempt = 0;
       setDriveSyncState({ phase: "success", updates: 0, message: successMessage + " · waiting for new edits only" });
     }
@@ -435,7 +431,6 @@ export function startAutomaticDriveBackup() {
         void checkSharedWorkspaceUpdates();
         if (pendingTables.size) scheduleBackup();
       } else if (state === "background" || state === "inactive") {
-        // Finish any in-flight or queued transfer while the app is backgrounded.
         void checkSharedWorkspaceUpdates(true);
         if ((pendingTables.size || inFlightTables.size) && !uploading) {
           scheduleBackup();
