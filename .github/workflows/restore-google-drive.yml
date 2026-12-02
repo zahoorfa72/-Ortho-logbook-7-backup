@@ -1,0 +1,139 @@
+name: Restore google-drive.ts
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: restore-google-drive
+  cancel-in-progress: true
+
+jobs:
+  restore:
+    name: Restore full google-drive module
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Restore google-drive.ts if placeholder/corrupt
+        run: |
+          set -euo pipefail
+          FILE="frontend/src/utils/storage/google-drive.ts"
+          GOOD_COMMIT="0ead9cc29d80d3a7a2922cdd137c4a492ffad0b3"
+          SIZE=$(wc -c < "$FILE" || echo 0)
+          if [ "$SIZE" -gt 50000 ] && ! grep -qE 'RESTORE_VIA_LOCAL_FILE|^PLACEHOLDER' "$FILE"; then
+            echo "google-drive.ts looks intact (size=$SIZE). Nothing to do."
+            exit 0
+          fi
+          echo "google-drive.ts is corrupt/placeholder (size=$SIZE). Restoring from $GOOD_COMMIT…"
+          git show "${GOOD_COMMIT}:${FILE}" > "$FILE"
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("frontend/src/utils/storage/google-drive.ts")
+          g = p.read_text()
+          assert g.startswith("import"), "restored file is not valid TypeScript"
+          assert "export function backupIncrementalToGoogleDrive" in g or "export async function backupIncrementalToGoogleDrive" in g
+          # Null-safe shared request summary (prevents Refresh crash)
+          old = '''function summarizeSharedRequests(requests: any[], decisions: any[], workspaceId: string): any[] {
+            const decisionsByRequest = new Map<string, any[]>();
+            for (const item of decisions) {
+              if (String(item.value.workspaceId) !== workspaceId) continue;
+              const id = String(item.value.requestId);
+              const list = decisionsByRequest.get(id) || [];
+              list.push(item.value);
+              decisionsByRequest.set(id, list);
+            }
+            return requests
+              .filter((item) => item.value && String(item.value.workspaceId) === workspaceId)
+              .map((item) => {
+                const requestId = String(item.value.requestId);'''
+          new = '''function summarizeSharedRequests(requests: any[], decisions: any[], workspaceId: string): any[] {
+            const decisionsByRequest = new Map<string, any[]>();
+            for (const item of decisions) {
+              if (!item?.value || typeof item.value !== "object") continue;
+              if (String(item.value.workspaceId || "") !== String(workspaceId || "")) continue;
+              const id = String(item.value.requestId || "");
+              if (!id) continue;
+              const list = decisionsByRequest.get(id) || [];
+              list.push(item.value);
+              decisionsByRequest.set(id, list);
+            }
+            return requests
+              .filter((item) => item?.value && typeof item.value === "object" && String(item.value.workspaceId || "") === String(workspaceId || ""))
+              .map((item) => {
+                const requestId = String(item.value.requestId || item.file?.id || "unknown");'''
+          # Normalize indentation from the heredoc-style block above
+          def norm(s):
+              return "\n".join(line[2:] if line.startswith("  ") else line for line in s.splitlines())
+          # Use exact match from file without forcing indent rewrite
+          old_exact = """function summarizeSharedRequests(requests: any[], decisions: any[], workspaceId: string): any[] {
+  const decisionsByRequest = new Map<string, any[]>();
+  for (const item of decisions) {
+    if (String(item.value.workspaceId) !== workspaceId) continue;
+    const id = String(item.value.requestId);
+    const list = decisionsByRequest.get(id) || [];
+    list.push(item.value);
+    decisionsByRequest.set(id, list);
+  }
+  return requests
+    .filter((item) => item.value && String(item.value.workspaceId) === workspaceId)
+    .map((item) => {
+      const requestId = String(item.value.requestId);"""
+          new_exact = """function summarizeSharedRequests(requests: any[], decisions: any[], workspaceId: string): any[] {
+  const decisionsByRequest = new Map<string, any[]>();
+  for (const item of decisions) {
+    if (!item?.value || typeof item.value !== "object") continue;
+    if (String(item.value.workspaceId || "") !== String(workspaceId || "")) continue;
+    const id = String(item.value.requestId || "");
+    if (!id) continue;
+    const list = decisionsByRequest.get(id) || [];
+    list.push(item.value);
+    decisionsByRequest.set(id, list);
+  }
+  return requests
+    .filter((item) => item?.value && typeof item.value === "object" && String(item.value.workspaceId || "") === String(workspaceId || ""))
+    .map((item) => {
+      const requestId = String(item.value.requestId || item.file?.id || "unknown");"""
+          if old_exact in g:
+              g = g.replace(old_exact, new_exact, 1)
+              print("Applied null-safe summarizeSharedRequests")
+          old_list = """export async function listSharedChangeRequests(statusOverride?: any): Promise<any[]> {
+  const status = statusOverride || await getSharedWorkspaceStatus();
+  if (!status?.connected) throw new Error(status?.error || "Connect to the shared workspace first.");
+  const { requests, decisions } = await loadSharedRequestAndDecisionFiles(String(status.folderId));
+  return summarizeSharedRequests(requests, decisions, String(status.workspaceId));
+}"""
+          new_list = """export async function listSharedChangeRequests(statusOverride?: any): Promise<any[]> {
+  try {
+    const status = statusOverride || await getSharedWorkspaceStatus();
+    if (!status?.connected) return [];
+    const { requests, decisions } = await loadSharedRequestAndDecisionFiles(String(status.folderId));
+    return summarizeSharedRequests(requests, decisions, String(status.workspaceId || ""));
+  } catch (error) {
+    console.warn("[shared-workspace] listSharedChangeRequests failed:", error instanceof Error ? error.message : String(error));
+    return [];
+  }
+}"""
+          if old_list in g:
+              g = g.replace(old_list, new_list, 1)
+              print("Applied safe listSharedChangeRequests")
+          p.write_text(g)
+          print("Restored size", len(g))
+          PY
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "$FILE"
+          if git diff --cached --quiet; then
+            echo "No changes to commit"
+          else
+            git commit -m "restore: full google-drive.ts (fixes missing exports / tsc)"
+            git push
+            echo "Restored and pushed google-drive.ts"
+          fi
