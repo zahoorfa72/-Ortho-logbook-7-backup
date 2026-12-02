@@ -3736,7 +3736,14 @@ export async function inviteSharedWorkspaceMember(emailAddress: string): Promise
     );
   });
 }
+const sharedRequestLoadInFlight = new Map<string, Promise<{ requests: any[]; decisions: any[] }>>();
+
 async function loadSharedRequestAndDecisionFiles(folderId: string): Promise<{ requests: any[]; decisions: any[] }> {
+  // Refresh and automatic sync can be triggered together. Share one read so
+  // multiple screens/pollers do not download the same complete approval history.
+  const existing = sharedRequestLoadInFlight.get(folderId);
+  if (existing) return existing;
+  const task = (async () => {
   const [requestFiles, decisionFiles] = await Promise.all([
     listFilesInDriveFolder(folderId, "name contains 'Ortho Logbook Change Request'"),
     listFilesInDriveFolder(folderId, "name contains 'Ortho Logbook Decision'"),
@@ -3749,8 +3756,8 @@ async function loadSharedRequestAndDecisionFiles(folderId: string): Promise<{ re
   // Download and validate small groups concurrently instead of serially. This
   // reduces approval refresh latency without flooding Drive with every file at once.
   const readInBatches = async (files: any[], worker: (file: any) => Promise<void>) => {
-    for (let offset = 0; offset < files.length; offset += 5) {
-      await Promise.all(files.slice(offset, offset + 5).map(worker));
+    for (let offset = 0; offset < files.length; offset += 2) {
+      await Promise.all(files.slice(offset, offset + 2).map(worker));
     }
   };
 
@@ -3791,6 +3798,13 @@ async function loadSharedRequestAndDecisionFiles(folderId: string): Promise<{ re
     }
   });
   return { requests, decisions };
+  })();
+  sharedRequestLoadInFlight.set(folderId, task);
+  try {
+    return await task;
+  } finally {
+    if (sharedRequestLoadInFlight.get(folderId) === task) sharedRequestLoadInFlight.delete(folderId);
+  }
 }
 function summarizeSharedRequests(requests: any[], decisions: any[], workspaceId: string): any[] {
   const decisionsByRequest = new Map<string, any[]>();
