@@ -245,13 +245,16 @@ class DriveBackgroundUploadService : Service() {
     var lastError: Exception? = null
     // Large medical backups may be downloading over unstable mobile data.
     // Keep retrying for longer and retain all bytes already written.
-    while (failures < 30) {
+    while (failures < 6) {
+      prefs.edit().putString("$taskId.status", "running").putInt("$taskId.retryCount", failures).apply();
       val existingBytes = if (file.isFile) file.length().coerceAtLeast(0L) else 0L
       val connection = URL(uploadUrl).openConnection() as HttpURLConnection
       try {
         connection.requestMethod = "GET"
-        connection.connectTimeout = 30000
-        connection.readTimeout = 180000
+        connection.connectTimeout = 20000
+        // A dead connection must become a visible retry/error, not leave the
+        // restore screen reporting 0 MB for several minutes.
+        connection.readTimeout = 45000
         connection.setRequestProperty("Authorization", "Bearer " + token)
         if (existingBytes > 0L) connection.setRequestProperty("Range", "bytes=" + existingBytes + "-")
         val code = connection.responseCode
@@ -323,15 +326,18 @@ class DriveBackgroundUploadService : Service() {
         val message = error.message ?: ""
         if (message.contains("authorization failed") || message.contains("HTTP 401") || message.contains("HTTP 403")) throw error
         failures += 1
-        if (failures >= 30) break
-        val delay = minOf(2000L * (1L shl (failures - 1).coerceIn(0, 4)), 60000L)
-        updateNotification(prefs.getInt("$taskId.progress", 0), "Connection interrupted; resuming backup download (" + failures + "/30)…")
+        prefs.edit().putString("$taskId.status", "retrying")
+          .putInt("$taskId.retryCount", failures)
+          .putString("$taskId.lastError", message.take(240)).apply()
+        if (failures >= 6) break
+        val delay = minOf(2000L * (1L shl (failures - 1).coerceIn(0, 4)), 30000L)
+        updateNotification(prefs.getInt("$taskId.progress", 0), "Connection interrupted; retrying backup download (" + failures + "/6)…")
         try { Thread.sleep(delay) } catch (_: InterruptedException) { Thread.currentThread().interrupt(); throw IllegalStateException("Background backup download was interrupted.") }
       } finally {
         connection.disconnect()
       }
     }
-    throw IllegalStateException("Background backup download paused after 30 retries: " + (lastError?.message ?: "network unavailable") + ". Your partial file is kept; retrying will continue from the saved bytes.")
+    throw IllegalStateException("Google Drive download stopped after 6 connection attempts: " + (lastError?.message ?: "network unavailable") + ". Your partial file is kept; retry when the connection is stable.")
   }
 
   private fun uploadResumable(): JSONObject {
