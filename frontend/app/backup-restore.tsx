@@ -15,7 +15,6 @@ import { fontFamily, fontSize, makeStyles, radius, spacing, useTheme } from "@/s
 import { backupIncrementalToGoogleDrive, createPreviousHalfYearArchiveToGoogleDrive, connectGoogleAccount, disconnectGoogleAccount, getConnectedGoogleAccount, restoreLatestFromGoogleDrive, listGoogleDriveBackups, restoreGoogleDriveBackupById, getSharedWorkspaceStatus, submitSharedChangeRequest, initializeOrJoinSharedWorkspace, inviteSharedWorkspaceMember, listSharedChangeRequests, recordSharedChangeDecision } from "@/src/utils/storage/google-drive";
 import { pullApprovedSharedChanges, refreshAutomaticDriveBackup, triggerAutomaticDriveBackup } from "@/src/utils/storage/drive-auto-backup";
 
- // Selective restore reads from the single complete Drive master snapshot.
  function filterBackupForPeriod(backup: any, type: "month" | "year", value: string) {
    const prefix = value.trim();
    const valid = type === "month" ? /^\d{4}-\d{2}$/.test(prefix) : /^\d{4}$/.test(prefix);
@@ -205,16 +204,38 @@ export default function BackupRestoreScreen() {
       await recordSharedChangeDecision(requestId, decision);
       if (decision === "approve") {
         setDriveStatus("Applying the approved change on this phone…");
-        const applied = await pullApprovedSharedChanges();
+        let applied = false;
+        try {
+          applied = await pullApprovedSharedChanges();
+        } catch (pullError) {
+          console.warn("[shared] pull after approve:", pullError);
+        }
+        let published = false;
+        try {
+          setDriveStatus("Publishing complete shared Master to Google Drive…");
+          await backupIncrementalToGoogleDrive(
+            ["patients", "procedures", "inventoryCategories", "inventory", "patientImplants",
+              "patientCustomFields", "implantRecords", "expenses", "patientHistory",
+              "inventoryMovements", "inventoryPurchaseReceipts", "stockReceipts", "yearlyRequirements", "trash",
+              "branding", "appSettings"],
+            (message) => setDriveStatus(message),
+          );
+          published = true;
+        } catch (publishError) {
+          console.warn("[shared] master publish after approve:", publishError);
+        }
         await refreshSharedWorkspace();
         setSharedRequests((current) => current.map((item) =>
           item.requestId === requestId ? { ...item, status: "approved" } : item
         ));
+        queryClient.invalidateQueries();
         Alert.alert(
-          "Approval saved",
-          applied
-            ? "The approved change is applied here. Other connected phones check for it automatically while their apps are open."
-            : "The approval is safely saved in Google Drive. This phone will retry automatically after any local upload or pending request finishes.",
+          applied || published ? "Approved and published" : "Approval saved",
+          published
+            ? "Shared Master is updated on Google Drive. Other phones get the change when they open the app or tap Sync Approved Changes Now."
+            : applied
+              ? "Applied on this phone. Tap Backup to Google Drive once so other phones can receive the change."
+              : "Approval is on Drive. Tap Backup to Google Drive on this admin phone, then Sync Approved Changes on other phones.",
         );
       } else {
         await refreshSharedWorkspace();
@@ -248,7 +269,7 @@ export default function BackupRestoreScreen() {
   const handlePhoneBackup = async () => {
     try {
       setLoading(true);
-      const path = await saveBackupToPhone(backupPassword, backupFilter.type === "all" ? { type: "all" } : { type: backupFilter.type, value: filterValue });
+      const path = await saveBackupToPhone(backupPassword || "", backupFilter.type === "all" ? { type: "all" as const } : { type: backupFilter.type as "month" | "year", value: filterValue || "" });
       Alert.alert("Backup saved", "Saved to this phone: " + path);
     } catch (e) {
       Alert.alert("Backup failed", e instanceof Error ? e.message : String(e));
@@ -296,9 +317,12 @@ export default function BackupRestoreScreen() {
         Alert.alert("Password required", "This backup is encrypted.");
         return;
       }
-      const backup = selectedBackup.info.encrypted
-        ? await decryptBackup(selectedBackup.backupText, restorePassword)
-        : JSON.parse(selectedBackup.backupText);
+      let backup: any;
+      if (selectedBackup.info.encrypted) {
+        backup = await decryptBackup(selectedBackup.backupText, restorePassword || "");
+      } else {
+        backup = JSON.parse(selectedBackup.backupText);
+      }
       if (mode === "Replace") await restoreBackup(backup, { preserveLocalUsers: true });
       else await mergeBackup(backup);
       queryClient.invalidateQueries();
