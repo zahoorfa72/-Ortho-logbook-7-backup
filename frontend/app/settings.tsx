@@ -113,7 +113,7 @@ export default function SettingsScreen() {
         <View style={styles.brandingHero}>
           <View style={styles.heroInner}>
             <Text style={styles.heroLabel}>Currently branded as</Text>
-            <Text style={styles.heroTitle}>{branding?.appName || "Ortho Logbook"}</Text>
+            <Text style={styles.heroTitle}>{branding?.title || "Ortho Logbook"}</Text>
             <View style={styles.swatchRow}>
               <View style={[styles.swatch, { backgroundColor: colors.brandPrimary }]} />
               <View style={[styles.swatch, { backgroundColor: colors.brandSecondary }]} />
