@@ -167,23 +167,38 @@ export default function BackupRestoreScreen() {
   };
 
   const refreshSharedWorkspace = async () => {
-    const status = await getSharedWorkspaceStatus();
-    if (status && !status.connected) {
+    try {
+      setDriveLoading(true);
+      setDriveStatus("Loading change requests…");
+      const status = await getSharedWorkspaceStatus();
+      if (!status || !status.connected) {
+        setSharedStatus(status);
+        setSharedRequests([]);
+        setDriveStatus("");
+        Alert.alert(
+          "Workspace not connected",
+          status?.error || "Connect Google and open the shared workspace before refreshing requests.",
+        );
+        return [];
+      }
+      const requests = await listSharedChangeRequests(status);
       setSharedStatus(status);
+      setSharedRequests(Array.isArray(requests) ? requests : []);
+      setDriveStatus(requests.length ? requests.length + " request(s) loaded" : "No change requests on Drive");
+      return requests;
+    } catch (e) {
+      console.warn("[shared] refreshSharedWorkspace:", e);
       setSharedRequests([]);
-      throw new Error(status.error || "The shared workspace is not reachable.");
+      Alert.alert("Could not refresh requests", e instanceof Error ? e.message : String(e));
+      return [];
+    } finally {
+      setDriveLoading(false);
     }
-    const requests = status?.connected ? await listSharedChangeRequests() : [];
-    setSharedStatus(status);
-    setSharedRequests(requests);
-    return requests;
   };
 
   const decideSharedRequest = async (requestId: string, decision: "approve" | "reject") => {
     try {
       setDriveLoading(true);
-      // Capture request payload BEFORE writing the decision so admin can apply
-      // staff data without downloading the full Master (large clinics stall).
       let pendingDelta: any = null;
       try {
         const pending = await listSharedChangeRequests();
@@ -206,7 +221,6 @@ export default function BackupRestoreScreen() {
             console.warn("[shared] local delta apply after approve:", deltaError);
           }
         }
-        // Skip full Master re-download (2.5 min stall). Publish local+delta instead.
         let published = false;
         try {
           setDriveStatus("Publishing shared Master to Google Drive…");
@@ -398,21 +412,31 @@ export default function BackupRestoreScreen() {
             <Pressable style={styles.secondaryButton} onPress={() => void refreshSharedWorkspace()} disabled={driveLoading}>
               <Text style={styles.secondaryText}>Refresh requests</Text>
             </Pressable>
-            {sharedRequests.map((item) => (
-              <View key={item.requestId} style={styles.card}>
-                <Text style={styles.meta}>{item.requestId} · {item.status}</Text>
-                {item.status === "pending" ? (
-                  <View style={{ flexDirection: "row", gap: spacing.sm, marginTop: spacing.sm }}>
-                    <Pressable style={[styles.primaryButton, { flex: 1 }]} onPress={() => decideSharedRequest(item.requestId, "approve")} disabled={driveLoading}>
-                      <Text style={styles.primaryText}>Approve</Text>
-                    </Pressable>
-                    <Pressable style={[styles.secondaryButton, { flex: 1 }]} onPress={() => decideSharedRequest(item.requestId, "reject")} disabled={driveLoading}>
-                      <Text style={styles.secondaryText}>Reject</Text>
-                    </Pressable>
-                  </View>
-                ) : null}
-              </View>
-            ))}
+            {!sharedRequests.length ? (
+              <Text style={styles.meta}>No pending or recent requests. Staff must save a patient while online so a change request is uploaded.</Text>
+            ) : null}
+            {sharedRequests.map((item, index) => {
+              const id = String(item?.requestId || item?.fileId || "req-" + index);
+              const status = String(item?.status || "unknown");
+              const tables = Array.isArray(item?.tables) ? item.tables.join(", ") : "";
+              return (
+                <View key={id + "-" + status} style={styles.card}>
+                  <Text style={styles.meta}>{id} · {status}</Text>
+                  {tables ? <Text style={styles.meta}>Tables: {tables}</Text> : null}
+                  {item?.error ? <Text style={styles.meta}>Note: {String(item.error)}</Text> : null}
+                  {status === "pending" ? (
+                    <View style={{ flexDirection: "row", gap: spacing.sm, marginTop: spacing.sm }}>
+                      <Pressable style={[styles.primaryButton, { flex: 1 }]} onPress={() => decideSharedRequest(id, "approve")} disabled={driveLoading}>
+                        <Text style={styles.primaryText}>Approve</Text>
+                      </Pressable>
+                      <Pressable style={[styles.secondaryButton, { flex: 1 }]} onPress={() => decideSharedRequest(id, "reject")} disabled={driveLoading}>
+                        <Text style={styles.secondaryText}>Reject</Text>
+                      </Pressable>
+                    </View>
+                  ) : null}
+                </View>
+              );
+            })}
           </View>
         ) : null}
 
