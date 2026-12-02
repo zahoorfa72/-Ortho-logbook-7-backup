@@ -1,63 +1,69 @@
 import { Image } from "expo-image";
 import { router } from "expo-router";
 import { useEffect, useState } from "react";
-import { ActivityIndicator, Alert, KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { Alert, Pressable, Text, View } from "react-native";
+import Ionicons from "@react-native-vector-icons/ionicons";
+import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useAuth } from "@/src/auth/AuthContext";
-import { PrimaryButton } from "@/src/components/primary-button";
-import { Field } from "@/src/components/field";
+import { Field } from "@/src/components/Field";
+import { PrimaryButton } from "@/src/components/PrimaryButton";
+import { useToast } from "@/src/components/toast";
 import { fontFamily, fontSize, makeStyles, radius, spacing, useTheme } from "@/src/theme";
-import { storage } from "@/src/utils/storage";
-import { decryptBackup, getBackupInfo, restoreBackup } from "@/src/utils/storage/backup";
-import { setAutomaticDriveBackupPaused } from "@/src/utils/storage/drive-auto-backup";
+import { db, initializeDatabase } from "@/src/db/database";
+import { decryptBackup, getBackupInfo, mergeBackup, restoreBackup } from "@/src/utils/storage/backup";
 import { listGoogleDriveBackups, restoreGoogleDriveBackupById, connectGoogleAccount } from "@/src/utils/storage/google-drive";
 import { queryClient } from "@/src/query-client";
+import { storage } from "@/src/utils/storage";
+import { setAutomaticDriveBackupPaused } from "@/src/utils/storage/drive-auto-backup";
 
-export default function LoginScreen() {
-  const { colors, branding } = useTheme();
+function googleDriveRestoreErrorMessage(error: unknown): string {
+  const err = error as any;
+  const parts = [err?.message, err?.cause?.message, err?.nativeError?.message, err?.toString?.()]
+    .filter((value) => typeof value === "string" && value.trim())
+    .map((value) => String(value).trim());
+  const detail = Array.from(new Set(parts)).join("\n\n").slice(0, 1800);
+  if (/out.?of.?memory|cannot allocate|failed to allocate|memory allocation|heap limit/i.test(detail)) {
+    return "Google Drive restore ran out of Android app memory while processing this backup. Your existing local records should remain untouched if restore did not complete. The current single-file backup format must be changed to staged/chunked restore for very large datasets; retrying the same file may fail again.\n\nTechnical detail: " + (detail || "Android memory allocation failed.");
+  }
+  return detail || "No detailed error was provided by Android. Check the connection and try again; do not delete your existing backup files.";
+}
+
+export default function Login() {
   const styles = useStyles();
+  const { colors, branding } = useTheme();
   const insets = useSafeAreaInsets();
-  const { login, users, hasUsers, loading: authLoading } = useAuth();
+  const { login } = useAuth();
+  const toast = useToast();
+
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [adminExists, setAdminExists] = useState(true);
+  const [driveRestoreLoading, setDriveRestoreLoading] = useState(false);
   const [driveRestoreMessage, setDriveRestoreMessage] = useState("");
-
-  useEffect(() => {
-    if (!hasUsers) return;
-    // Prefill last used email when available.
-    void storage.getItem<string>("ortho_last_login_email", "").then((value) => {
-      if (typeof value === "string" && value) setEmail(value);
-    }).catch(() => undefined);
-  }, [hasUsers]);
-
-  const onLogin = async () => {
-    try {
-      setBusy(true);
-      await login(email.trim(), password);
-      await storage.setItem("ortho_last_login_email", email.trim());
-      router.replace("/(tabs)");
-    } catch (error) {
-      Alert.alert("Login failed", error instanceof Error ? error.message : "Unable to sign in.");
-    } finally {
-      setBusy(false);
-    }
-  };
+  const [lastRestoredBackup, setLastRestoredBackup] = useState("");
 
   const restoreFromGoogleDrive = async () => {
+    let waitingForRestoreChoice = false;
+    setAutomaticDriveBackupPaused(true);
     try {
-      setBusy(true);
-      setAutomaticDriveBackupPaused(true);
-      setDriveRestoreMessage("Connecting Google…");
+      setDriveRestoreLoading(true);
+      setDriveRestoreMessage("Connecting to Google Drive…");
       await connectGoogleAccount();
-      setDriveRestoreMessage("Finding clinic backups…");
-      const backups = await listGoogleDriveBackups();
-      if (!backups.length) throw new Error("No Ortho Logbook backup was found on Google Drive.");
-      const recommended = backups[0];
-      const choices = backups.slice(0, 5);
+      setDriveRestoreMessage("Finding your six-month master backup…");
+      const availableBackups = await listGoogleDriveBackups();
+      if (!availableBackups.length) throw new Error("No complete Ortho Logbook master backup was found in Google Drive. Your local data was not changed.");
+      const choices = availableBackups.slice(0, 1);
+      const recommended = choices[0];
       const selectedBackup = await new Promise<typeof recommended | null>((resolve) => {
-        const finish = (value: typeof recommended | null) => resolve(value);
+        let settled = false;
+        const finish = (value: typeof recommended | null) => {
+          if (settled) return;
+          settled = true;
+          resolve(value);
+        };
         Alert.alert(
           "Choose a backup to restore",
           "Recommended: " + recommended.name + "\nModified: " + new Date(recommended.modifiedTime).toLocaleString() +
@@ -85,27 +91,30 @@ export default function LoginScreen() {
         "Latest backup: " + remote.name + "\nModified: " + new Date(remote.modifiedTime).toLocaleString() +
           "\n\nChoose Merge to add missing records without replacing this phone's current records, or Replace only if you intentionally want the backup to replace the current clinic data. Patient image PDFs referenced by the backup are downloaded and verified before import.",
         [
+          { text: "Cancel", style: "cancel", onPress: () => setAutomaticDriveBackupPaused(false) },
           {
-            text: "Cancel",
-            style: "cancel",
-            onPress: () => setAutomaticDriveBackupPaused(false),
-          },
-          {
-            text: "Merge",
+            text: "Merge (recommended)",
             onPress: async () => {
               try {
-                setDriveRestoreMessage("Importing backup…");
-                const backup = JSON.parse(remote.backupText);
-                const { mergeBackup } = await import("@/src/utils/storage/backup");
-                await mergeBackup(backup);
-                queryClient.invalidateQueries();
-                await storage.setItem("ortho_last_drive_restore", remote.name);
-                Alert.alert("Restore complete", "Clinic data was merged onto this phone.");
-              } catch (error) {
-                Alert.alert("Restore failed", error instanceof Error ? error.message : String(error));
+                setDriveRestoreLoading(true);
+                setDriveRestoreMessage("Merging records, settings and patient PDFs…");
+                const backup = await decryptBackup(remote.backupText, "");
+                const result = await mergeBackup(backup);
+                const restoredLabel = remote.name + " · " + new Date(remote.modifiedTime).toLocaleString();
+                await storage.setItem("ortho_last_drive_restore", restoredLabel);
+                setLastRestoredBackup(restoredLabel);
+                queryClient.clear();
+                initializeDatabase();
+                setAdminExists(Number(db.getFirstSync<any>("SELECT COUNT(*) AS n FROM users WHERE role='admin' AND disabled=0")?.n || 0) > 0);
+                Alert.alert("Merge complete", "Backup merged without intentionally replacing existing records.\nPatients added: " + result.patients +
+                  "\nInventory items added: " + result.inventory + "\nUsers added: " + result.users +
+                  "\n\nExisting records were kept where IDs already matched. Log in with your existing account.");
+              } catch (error: any) {
+                Alert.alert("Google Drive merge failed", googleDriveRestoreErrorMessage(error));
               } finally {
-                setAutomaticDriveBackupPaused(false);
+                setDriveRestoreLoading(false);
                 setDriveRestoreMessage("");
+                setAutomaticDriveBackupPaused(false);
               }
             },
           },
@@ -114,78 +123,233 @@ export default function LoginScreen() {
             style: "destructive",
             onPress: async () => {
               try {
-                setDriveRestoreMessage("Importing backup…");
-                const backup = JSON.parse(remote.backupText);
-                await restoreBackup(backup, { preserveLocalUsers: true });
-                queryClient.invalidateQueries();
-                await storage.setItem("ortho_last_drive_restore", remote.name);
-                Alert.alert("Restore complete", "Clinic data was restored onto this phone.");
-              } catch (error) {
-                Alert.alert("Restore failed", error instanceof Error ? error.message : String(error));
+                setDriveRestoreLoading(true);
+                setDriveRestoreMessage("Restoring patients, settings and patient PDFs…");
+                const backup = await decryptBackup(remote.backupText, "");
+                const result = await restoreBackup(backup);
+                const restoredLabel = remote.name + " · " + new Date(remote.modifiedTime).toLocaleString();
+                await storage.setItem("ortho_last_drive_restore", restoredLabel);
+                setLastRestoredBackup(restoredLabel);
+                await storage.secureRemove("ortho_current_user");
+                queryClient.clear();
+                initializeDatabase();
+                setAdminExists(Number(db.getFirstSync<any>("SELECT COUNT(*) AS n FROM users WHERE role='admin' AND disabled=0")?.n || 0) > 0);
+                Alert.alert("Replace restore complete", "Clinic backup restored.\nPatients: " + result.patients +
+                  "\nInventory items: " + result.inventory + "\nUsers: " + result.users +
+                  "\n\nNow log in with an account from the backup.");
+              } catch (error: any) {
+                Alert.alert("Google Drive restore failed", googleDriveRestoreErrorMessage(error));
               } finally {
-                setAutomaticDriveBackupPaused(false);
+                setDriveRestoreLoading(false);
                 setDriveRestoreMessage("");
+                setAutomaticDriveBackupPaused(false);
               }
             },
           },
         ],
+        { cancelable: false },
       );
-    } catch (error) {
-      setAutomaticDriveBackupPaused(false);
-      Alert.alert("Drive restore failed", error instanceof Error ? error.message : String(error));
+      waitingForRestoreChoice = true;
+    } catch (error: any) {
+      Alert.alert("Google Drive restore failed", googleDriveRestoreErrorMessage(error));
     } finally {
-      setBusy(false);
+      if (!waitingForRestoreChoice) setAutomaticDriveBackupPaused(false);
+      setDriveRestoreLoading(false);
       setDriveRestoreMessage("");
     }
   };
 
-  if (authLoading) {
-    return (
-      <View style={[styles.container, styles.center]}>
-        <ActivityIndicator color={colors.brandPrimary} />
-      </View>
-    );
-  }
+  useEffect(() => {
+    void storage.getItem<string>("ortho_last_drive_restore", "").then((value) => {
+      if (typeof value === "string") setLastRestoredBackup(value);
+    }).catch(() => undefined);
+  }, []);
+
+  useEffect(() => {
+    try {
+      initializeDatabase();
+      const row = db.getFirstSync<any>("SELECT COUNT(*) AS n FROM users WHERE role='admin' AND disabled=0");
+      setAdminExists(Number(row?.n || 0) > 0);
+    } catch {
+      setAdminExists(false);
+    }
+  }, []);
+
+  const onSubmit = async () => {
+    if (!email.trim() || !password) {
+      toast("Please enter your email and password.", "error");
+      return;
+    }
+    setLoading(true);
+    try {
+      await login(email, password);
+      router.replace("/(tabs)");
+    } catch (e: any) {
+      toast(e?.message || "Login failed.", "error");
+    } finally {
+      setLoading(false);
+    }
+  };
 
   return (
-    <KeyboardAvoidingView style={styles.container} behavior={Platform.OS === "ios" ? "padding" : undefined}>
-      <ScrollView contentContainerStyle={{ padding: spacing.lg, paddingTop: insets.top + spacing.xl, paddingBottom: insets.bottom + spacing.xl }} keyboardShouldPersistTaps="handled">
-        <View style={styles.hero}>
-          {branding?.logoUri ? (
-            <Image source={{ uri: branding.logoUri }} style={styles.logo} contentFit="contain" />
-          ) : null}
-          <Text style={styles.title}>{branding?.title || "Ortho Logbook"}</Text>
-          <Text style={styles.subtitle}>Sign in to continue</Text>
+    <View style={styles.container}>
+      <KeyboardAwareScrollView
+        contentContainerStyle={[
+          styles.scroll,
+          { paddingTop: insets.top + spacing.xxl, paddingBottom: insets.bottom + spacing.xl },
+        ]}
+        bottomOffset={24}
+        keyboardShouldPersistTaps="handled"
+      >
+        <View style={styles.logoWrap}>
+          {branding.logoBase64 ? (
+            <Image source={{ uri: branding.logoBase64 }} style={styles.logoImg} contentFit="cover" />
+          ) : (
+            <Ionicons name="medkit" size={40} color={colors.onBrandPrimary} />
+          )}
+        </View>
+        <Text style={styles.title}>{branding.title}</Text>
+        <Text style={styles.subtitle}>Sign in to access patient records</Text>
+
+        <View style={styles.form}>
+          <Field
+            label="Email"
+            testID="login-email-input"
+            value={email}
+            onChangeText={setEmail}
+            placeholder="you@hospital.com"
+            autoCapitalize="none"
+            keyboardType="email-address"
+            autoComplete="email"
+          />
+          <Field
+            label="Password"
+            testID="login-password-input"
+            value={password}
+            onChangeText={setPassword}
+            placeholder="Your password"
+            secureTextEntry
+          />
+          <PrimaryButton
+            title="Log In"
+            testID="login-submit-button"
+            onPress={onSubmit}
+            loading={loading}
+          />
+          <Pressable testID="forgot-password-button" onPress={() => router.push("/forgot-password")} style={{alignItems:"center",paddingTop:16}}>
+            <Text style={{fontFamily:fontFamily.bold,fontSize:fontSize.sm,color:colors.brandPrimary}}>Forgot password?</Text>
+          </Pressable>
         </View>
 
-        <Field label="Email" value={email} onChangeText={setEmail} autoCapitalize="none" keyboardType="email-address" />
-        <Field label="Password" value={password} onChangeText={setPassword} secureTextEntry />
+        <View style={styles.footer}>
+          {adminExists ? (
+            <Text style={styles.footerText}>Ask your administrator for an account.</Text>
+          ) : (
+            <>
+              <Text style={styles.footerText}>First-time setup?</Text>
+              <Pressable testID="go-to-signup-button" onPress={() => router.push("/signup")}>
+                <Text style={styles.link}>Create admin account</Text>
+              </Pressable>
+            </>
+          )}
+        </View>
 
-        <PrimaryButton title={busy ? "Signing in…" : "Sign in"} onPress={onLogin} disabled={busy || !email.trim() || !password} />
-
-        <Pressable style={styles.linkBtn} onPress={restoreFromGoogleDrive} disabled={busy}>
-          <Text style={styles.linkText}>Restore clinic data from Google Drive</Text>
-        </Pressable>
-        {driveRestoreMessage ? <Text style={styles.meta}>{driveRestoreMessage}</Text> : null}
-
-        {!hasUsers ? (
-          <Pressable style={styles.linkBtn} onPress={() => router.push("/setup")}>
-            <Text style={styles.linkText}>First-time setup</Text>
-          </Pressable>
+        {!adminExists ? (
+          <View style={styles.divider}>
+            <View style={styles.dividerLine} />
+            <Text style={styles.dividerText}>OR</Text>
+            <View style={styles.dividerLine} />
+          </View>
         ) : null}
-      </ScrollView>
-    </KeyboardAvoidingView>
+
+        <Pressable
+          testID="restore-google-drive-login-button"
+          onPress={restoreFromGoogleDrive}
+          disabled={driveRestoreLoading}
+          style={[styles.joinBtn, { backgroundColor: colors.brandPrimary, marginTop: spacing.md, opacity: driveRestoreLoading ? 0.65 : 1 }]}
+        >
+          <Ionicons name="cloud-download-outline" size={18} color={colors.onBrandPrimary} />
+          <Text style={[styles.joinText, { color: colors.onBrandPrimary }]}>
+            {driveRestoreLoading ? (driveRestoreMessage || "Restoring from Google Drive…") : "Restore directly from Google Drive"}
+          </Text>
+        </Pressable>
+
+        {lastRestoredBackup ? (
+          <Text style={{ color: colors.muted, fontSize: fontSize.xs, textAlign: "center", marginTop: spacing.sm }}>
+            Last Drive backup restored: {lastRestoredBackup}
+          </Text>
+        ) : null}
+
+        <Pressable
+          testID="join-clinic-button"
+          onPress={() => router.push("/join-clinic")}
+          style={styles.joinBtn}
+        >
+          <Ionicons name="people-outline" size={18} color={colors.brandPrimary} />
+          <Text style={styles.joinText}>Joining a clinic? Load admin's backup</Text>
+        </Pressable>
+      </KeyboardAwareScrollView>
+    </View>
   );
 }
 
 const useStyles = makeStyles((colors) => ({
   container: { flex: 1, backgroundColor: colors.surface },
-  center: { alignItems: "center", justifyContent: "center" },
-  hero: { alignItems: "center", marginBottom: spacing.xl },
-  logo: { width: 88, height: 88, marginBottom: spacing.md },
-  title: { fontFamily: fontFamily.bold, fontSize: fontSize.xl, color: colors.onSurface },
-  subtitle: { fontFamily: fontFamily.regular, fontSize: fontSize.sm, color: colors.muted, marginTop: spacing.xs },
-  linkBtn: { marginTop: spacing.lg, alignItems: "center" },
-  linkText: { fontFamily: fontFamily.semibold, color: colors.brandPrimary },
-  meta: { fontFamily: fontFamily.regular, fontSize: fontSize.sm, color: colors.muted, textAlign: "center", marginTop: spacing.sm },
+  scroll: { flexGrow: 1, paddingHorizontal: spacing.xl, justifyContent: "center" },
+  logoWrap: {
+    width: 76,
+    height: 76,
+    borderRadius: radius.lg,
+    backgroundColor: colors.brandPrimary,
+    alignItems: "center",
+    justifyContent: "center",
+    alignSelf: "center",
+    marginBottom: spacing.lg,
+    overflow: "hidden",
+  },
+  logoImg: { width: "100%", height: "100%" },
+  title: {
+    fontFamily: fontFamily.bold,
+    fontSize: fontSize.xxl,
+    color: colors.onSurface,
+    textAlign: "center",
+  },
+  subtitle: {
+    fontFamily: fontFamily.regular,
+    fontSize: fontSize.base,
+    color: colors.muted,
+    textAlign: "center",
+    marginTop: spacing.xs,
+    marginBottom: spacing.xxl,
+  },
+  form: { marginBottom: spacing.lg },
+  footer: {
+    flexDirection: "row",
+    justifyContent: "center",
+    gap: spacing.xs,
+    marginTop: spacing.md,
+  },
+  footerText: { fontFamily: fontFamily.regular, fontSize: fontSize.base, color: colors.muted },
+  link: { fontFamily: fontFamily.bold, fontSize: fontSize.base, color: colors.brandPrimary },
+  divider: { flexDirection: "row", alignItems: "center", gap: spacing.md, marginTop: spacing.lg },
+  dividerLine: { flex: 1, height: 1, backgroundColor: colors.border },
+  dividerText: {
+    fontFamily: fontFamily.semibold,
+    fontSize: fontSize.xs,
+    color: colors.muted,
+    letterSpacing: 1,
+  },
+  joinBtn: {
+    flexDirection: "row",
+    gap: spacing.sm,
+    alignItems: "center",
+    justifyContent: "center",
+    marginTop: spacing.md,
+    paddingVertical: spacing.md,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.brandPrimary,
+    backgroundColor: colors.surface,
+  },
+  joinText: { fontFamily: fontFamily.bold, fontSize: fontSize.base, color: colors.brandPrimary },
 }));
