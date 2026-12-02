@@ -3825,8 +3825,8 @@ export async function getSharedWorkspaceChangeSignal(statusOverride?: any): Prom
   return {
     connected: true,
     workspaceId: String(status.workspaceId || ""),
-    requestSignal: createSignal(requestFiles, /\\.orrequest$/i),
-    decisionSignal: createSignal(decisionFiles, /\\.ordecision$/i),
+    requestSignal: createSignal(requestFiles, /\.orrequest$/i),
+    decisionSignal: createSignal(decisionFiles, /\.ordecision$/i),
     masterSignal: master?.id
       ? [String(master.id), String(master.modifiedTime || ""), String(master.size || ""), String(master.name || "")].join(":")
       : "missing",
