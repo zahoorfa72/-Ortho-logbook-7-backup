@@ -29,8 +29,6 @@ export function pullApprovedSharedChanges(): Promise<boolean> {
   pullTask = (async (): Promise<boolean> => {
     try {
       await loadPendingTables();
-      // Never replace local rows while this phone still has unsent edits or an
-      // upload/request in flight. The next foreground poll retries automatically.
       if (uploading || applyingApprovedSnapshot || pendingTables.size > 0 || inFlightTables.size > 0) {
         setDriveSyncState({
           phase: "waiting",
@@ -56,18 +54,12 @@ export function pullApprovedSharedChanges(): Promise<boolean> {
         return true;
       }
       const backup = JSON.parse(result.backupText);
-      // Restore only after the full owner-controlled snapshot has been validated.
-      // A rejected request forces this restore even when the approved master hash
-      // is unchanged, so the requester's unapproved rows are actually discarded.
       await restoreBackup(backup, { preserveLocalUsers: true });
       await markSharedWorkspaceSnapshotApplied(backup);
       if (mustRemoveRejectedLocalEdits) {
         await cleanupRejectedSharedChangeRequestFiles(result.rejectedRequestFileIds);
       }
       await storage.setItem("ortho_shared_approved_snapshot_hash", snapshotHash);
-      // Refresh both cached queries and currently visible screens after the
-      // SQLite restore. Some navigation stacks freeze inactive screens, so an
-      // explicit active refetch prevents stale lists after an approval.
       await queryClient.invalidateQueries();
       await queryClient.refetchQueries({ type: "active" });
       if (result.warnings?.length) console.warn("[drive-shared] approval warnings:", result.warnings);
@@ -83,8 +75,6 @@ export function pullApprovedSharedChanges(): Promise<boolean> {
       return true;
       } finally {
         applyingApprovedSnapshot = false;
-        // SQLite change notifications caused by the restore are compared with
-        // the newly committed snapshot cache. Genuine edits remain in the queue.
         if (pendingTables.size && !disposed && !backupPaused) scheduleBackup();
       }
     } catch (error) {
@@ -92,13 +82,14 @@ export function pullApprovedSharedChanges(): Promise<boolean> {
       console.warn("[drive-shared] approved changes not pulled:", details);
       const waiting = /waiting for approval|finishing this phone/i.test(details);
       const incomplete = /baseline is incomplete|incomplete/i.test(details);
+      const stalled = /no progress for|timed out|download made no progress/i.test(details);
       setDriveSyncState({
-        phase: waiting || incomplete ? "waiting" : "error",
+        phase: waiting || incomplete || stalled ? "waiting" : "error",
         updates: 0,
         message: waiting
           ? "Your change request is waiting for admin review · local data is protected"
-          : incomplete
-            ? "Shared master is still updating on Drive · automatic retry is active"
+          : incomplete || stalled
+            ? "Syncing on mobile data · keep the app open · automatic retry is active"
             : "Shared sync check failed: " + details,
       });
       return false;
@@ -129,8 +120,6 @@ async function checkSharedWorkspaceUpdates(allowBackground = false): Promise<voi
     ].join("::");
     const previous = await storage.getItem<string>(SHARED_SYNC_SIGNAL_KEY, "");
     if (revision === previous) {
-      // The indicator is a live watcher, not a one-shot backup toast. Keep it
-      // visible so users can tell the app is still checking other devices.
       setDriveSyncState({
         phase: "watching",
         updates: 0,
@@ -230,11 +219,6 @@ function persistPendingTables(): Promise<void> {
 
 async function loadPendingTables() {
   if (initialized) return;
-
-  // Startup can request this load from the live-pull watcher and the backup
-  // scheduler at the same time. Every caller must await the same storage read;
-  // returning early after setting initialized could make a pull miss saved
-  // pending edits and restore the remote snapshot over them.
   if (!pendingTablesLoadPromise) {
     pendingTablesLoadPromise = (async () => {
       try {
@@ -245,15 +229,12 @@ async function loadPendingTables() {
             pendingTables.add(name);
         });
       } catch {
-        // Keep the previous fail-safe behavior: the live sync remains usable,
-        // while a failed local read is retried after the app is restarted.
       } finally {
         initialized = true;
         pendingTablesLoadPromise = null;
       }
     })();
   }
-
   await pendingTablesLoadPromise;
 }
 
@@ -291,8 +272,6 @@ async function runBackup(options: { verifyPatientPdfs?: boolean } = {}): Promise
         actualChangedTables = [];
       }
     } catch (probeError) {
-      // Never turn a failed diff into a full-table approval request. Retain the
-      // queued tables and retry; otherwise retries can create duplicate Drive files.
       throw new Error(
         "Could not verify whether local records changed: " +
         String((probeError as any)?.message || probeError)
@@ -364,7 +343,14 @@ async function runBackup(options: { verifyPatientPdfs?: boolean } = {}): Promise
     await persistPendingTables();
     const details = error instanceof Error ? error.message : String(error || "Unknown error");
     console.warn("[drive-auto-backup] sync failed:", details);
-    setDriveSyncState({ phase: "error", updates: pendingTables.size, message: "Drive sync failed: " + details + " · local data remains on this phone" });
+    const stalled = /no progress for|timed out|download made no progress/i.test(details);
+    setDriveSyncState({
+      phase: stalled ? "waiting" : "error",
+      updates: pendingTables.size,
+      message: stalled
+        ? "Drive still transferring on mobile data · keep the app open · local data is safe"
+        : "Drive sync failed: " + details + " · local data remains on this phone",
+    });
     return false;
   } finally {
     uploading = false;
@@ -397,7 +383,7 @@ export function refreshAutomaticDriveBackup() {
   void checkSharedWorkspaceUpdates();
   void loadPendingTables().then(async () => {
     if (!pendingTables.size) {
-      setDriveSyncState({ phase: "success", updates: 0, message: "Backup is up to date · checking other devices automatically" });
+      setDriveSyncState({ phase: "success", updates: 0, message: "Backup is up to date · checking other devices" });
       return;
     }
     retryAttempt = 0;
@@ -433,8 +419,9 @@ export function startAutomaticDriveBackup() {
     sharedPollInterval = setInterval(() => { void checkSharedWorkspaceUpdates(); }, SHARED_SYNC_POLL_MS);
     appStateSubscription = AppState.addEventListener("change", (state: string) => {
       if (state === "active") {
-        void checkSharedWorkspaceUpdates();
-        if (pendingTables.size) scheduleBackup();
+        void checkSharedWorkspaceUpdates().finally(() => {
+          if (pendingTables.size) scheduleBackup();
+        });
       }
     });
   } catch {}
