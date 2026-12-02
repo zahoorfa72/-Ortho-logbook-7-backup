@@ -28,7 +28,7 @@ export function SharedChangeApprovalAlert() {
   const requestRef = useRef<any>(null);
 
   const checkRequests = useCallback(async (forceReminder = false) => {
-    if (!user || user.role !== "admin" || checking.current || AppState.currentState !== "active") return;
+    if (!user || String(user.role || "").toLowerCase() !== "admin" || checking.current || AppState.currentState !== "active") return;
     checking.current = true;
     try {
       const status = await getSharedWorkspaceStatus();
@@ -124,7 +124,7 @@ export function SharedChangeApprovalAlert() {
     }
   };
 
-  if (!request || hidden || user?.role !== "admin") return null;
+  if (!request || hidden || String(user?.role || "").toLowerCase() !== "admin") return null;
   const requester = String(request.requester?.name || request.requester?.localUserEmail || "A staff member");
   const tables = Array.isArray(request.tables) ? request.tables.join(", ") : "Clinic data";
   const reminderKey = REMINDER_KEY + ":" + String(request.requestId);
