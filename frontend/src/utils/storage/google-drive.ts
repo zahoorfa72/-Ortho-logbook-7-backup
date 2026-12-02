@@ -1856,7 +1856,20 @@ function mergeRowsByRecency(currentRows: any[], incomingRows: any[], table: stri
     }
     const currentTime = Date.parse(String(current.updated_at || current.created_at || current.deleted_at || current.date || ""));
     const incomingTime = Date.parse(String(row.updated_at || row.created_at || row.deleted_at || row.date || ""));
-    if (Number.isFinite(incomingTime) && (!Number.isFinite(currentTime) || incomingTime > currentTime)) {
+    const currentHasTime = Number.isFinite(currentTime);
+    const incomingHasTime = Number.isFinite(incomingTime);
+
+    // A full-table snapshot must still be able to update rows whose schema has
+    // no updated_at field (notably inventory), or whose created_at is unchanged
+    // by an edit (received-stock rows). Previously equal/absent timestamps made
+    // the old value win forever, hiding approved quantity and receipt changes.
+    // Preserve a demonstrably newer current row; otherwise accept the incoming
+    // approved snapshot, including equal timestamps where content may have changed.
+    if (
+      (currentHasTime && incomingHasTime && incomingTime >= currentTime) ||
+      (incomingHasTime && !currentHasTime) ||
+      (!incomingHasTime && !currentHasTime)
+    ) {
       rows.set(key, row);
     }
   }
