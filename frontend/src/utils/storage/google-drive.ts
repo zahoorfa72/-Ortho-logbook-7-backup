@@ -3051,61 +3051,53 @@ async function backupIncrementalToGoogleDriveUnlocked(changedTables: string[], o
     }
   }
   const allChanges = legacyJournal ? mergeIncrementalPayloads(legacyJournal, delta) : delta;
-  applyIncrementalToMaster(master, allChanges, allChanges._rowDelta !== true);
-  if (!hasCompleteMasterSnapshot(master)) {
-    throw new Error("The incremental update did not produce a complete master backup. The previous Drive master was not overwritten.");
+  // Keep the large, verified master immutable during routine sync. Validate the
+  // journal by applying it to an in-memory copy, then upload only the compact
+  // incremental payload. The restore path already replays this journal after
+  // the matching master baseline.
+  allChanges._baselineKey = baselineKey;
+  allChanges.incremental = true;
+  allChanges.app = "Ortho Logbook";
+  allChanges.createdAt = new Date().toISOString();
+  allChanges.filter = { type: "all" };
+  const validationMaster = JSON.parse(JSON.stringify(master));
+  applyIncrementalToMaster(validationMaster, allChanges, allChanges._rowDelta !== true);
+  if (!hasCompleteMasterSnapshot(validationMaster)) {
+    throw new Error("The incremental update did not produce a complete backup when merged with the master. No Drive file was changed.");
   }
-  pruneBackupPhotoAssets(master);
-  master.version = Math.max(Number(master.version || 0), 8);
-  master.app = "Ortho Logbook";
-  master.createdAt = new Date().toISOString();
-  master.filter = { type: "all" };
-  delete master.incremental; delete master.changedTables; delete master._rowDelta;
-  delete master.deletedIds; delete master.fullTables; delete master._baselineKey; delete master._updateCount;
-
-  let masterResult: any;
-  let stagedUri: string | null = null;
-  try {
-    if (canStreamIncremental) {
-      if (!FileSystem.cacheDirectory) throw new Error("Device cache storage is unavailable for the master update.");
-      stagedUri = FileSystem.cacheDirectory + "ortho-master-update-" + Date.now() + ".json";
-      await writeBackupObjectToFile(stagedUri, master, onProgress);
-      const info = await FileSystem.getInfoAsync(stagedUri);
-      if (!info.exists || typeof info.size !== "number" || info.size <= 0) {
-        throw new Error("The updated master file is missing or empty.");
-      }
-      masterResult = await uploadStagedJsonFile(stagedUri, info.size, String(base.id), onProgress, String(base.name || currentMonthName));
-      await verifyStreamedDriveFile(String(masterResult.id), String(base.name || currentMonthName), info.size);
-    } else {
-      const masterText = JSON.stringify(master);
-      masterResult = await uploadContent(masterText, String(base.id), onProgress, String(base.name || currentMonthName));
-      const verified = await downloadDriveJsonValidated(String(base.id), onProgress);
-      if (!hasCompleteMasterSnapshot(verified)) {
-        throw new Error("The updated six-month master is missing one or more required tables or settings.");
-      }
-    }
-  } finally {
-    if (stagedUri) { try { await FileSystem.deleteAsync(stagedUri, { idempotent: true }); } catch {} }
+  const journalText = JSON.stringify(allChanges);
+  if (!journalText || journalText.length < 2) {
+    throw new Error("The incremental change journal is empty. The existing master and journal were not changed.");
   }
-  if (!masterResult?.id || String(masterResult.id) !== String(base.id)) {
-    throw new Error("Google Drive did not confirm updating the same six-month master file.");
+  onProgress?.("Uploading only the new changes (not the full master backup)…");
+  const journalResult = await uploadContent(
+    journalText,
+    journalFile?.id ? String(journalFile.id) : undefined,
+    onProgress,
+    JOURNAL_NAME,
+  );
+  if (!journalResult?.id) {
+    throw new Error("Google Drive did not confirm the change journal upload. Local changes remain queued for retry.");
   }
-  await commitIncrementalSnapshotCache(String(masterResult.id) + ":" + String(masterResult.modifiedTime || ""));
+  const verifiedJournal = await downloadDriveJsonValidated(String(journalResult.id), onProgress);
+  if (!verifiedJournal || verifiedJournal.app !== "Ortho Logbook" ||
+      verifiedJournal.incremental !== true ||
+      String(verifiedJournal._baselineKey || "") !== baselineKey ||
+      !Array.isArray(verifiedJournal.changedTables)) {
+    throw new Error("The uploaded change journal could not be verified against the current master. Local changes remain queued for retry.");
+  }
+  // Cache only advances after the journal has been downloaded and validated.
+  // Keep the baseline key tied to the unchanged master so restore can replay it.
+  await commitIncrementalSnapshotCache(baselineKey);
   await markBackupTaken();
   const completedAt = new Date().toISOString();
   await storage.secureSet(LAST_DRIVE_BACKUP_KEY, completedAt);
   await storage.secureSet(LAST_DRIVE_CONTENT_HASH_KEY + ":" + String(base.name || currentMonthName),
-    "master-updated-" + String(masterResult.modifiedTime || Date.now()));
-  if (journalFile?.id) {
-    try {
-      await driveRequest(DRIVE_API + "/" + encodeURIComponent(String(journalFile.id)) + "?supportsAllDrives=true", { method: "DELETE" });
-    } catch (error) {
-      console.warn("[drive-backup] old journal cleanup deferred after verified master update", error);
-    }
-  }
+    "journal-updated-" + String(journalResult.modifiedTime || Date.now()));
   return {
-    ...masterResult, skipped: false, completedAt, name: String(base.name || currentMonthName),
-    accountEmail: getConnectedGoogleAccount(), consolidatedIntoMaster: true, snapshotFailures: [],
+    ...journalResult, skipped: false, completedAt, name: JOURNAL_NAME,
+    accountEmail: getConnectedGoogleAccount(), journalOnly: true, baselineName: String(base.name || currentMonthName),
+    snapshotFailures: [],
   };
 }
 
