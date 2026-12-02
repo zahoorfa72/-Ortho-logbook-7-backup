@@ -57,9 +57,10 @@ export function SharedChangeApprovalAlert() {
         }
         return;
       }
-      lastSignal.current = nextSignal;
-
       const requests = await listSharedChangeRequests(status);
+      // A failed list/download must be retried on the next poll. Only persist
+      // the observed Drive signal after request contents were read successfully.
+      lastSignal.current = nextSignal;
       const pending = requests.find((item: any) => item.status === "pending" && !item.error);
       if (!mounted.current) return;
       requestRef.current = pending || null;
