@@ -2,6 +2,7 @@ import * as SQLite from "expo-sqlite";
 import * as BackgroundTask from "expo-background-task";
 import * as TaskManager from "expo-task-manager";
 import * as Crypto from "expo-crypto";
+import { AppState } from "react-native";
 import {
   backupIncrementalToGoogleDrive,
   getLastDriveBackupStatus,
@@ -98,8 +99,8 @@ const SHARED_SYNC_SIGNAL_KEY = "ortho_shared_sync_signal_v1";
 const SHARED_SYNC_POLL_MS = 10_000;
 let sharedPollRunning = false;
 
-async function checkSharedWorkspaceUpdates(): Promise<void> {
-  if (disposed || sharedPollRunning) return;
+async function checkSharedWorkspaceUpdates(allowBackground = false): Promise<void> {
+  if (disposed || sharedPollRunning || (!allowBackground && AppState.currentState !== "active")) return;
   sharedPollRunning = true;
   try {
     await loadPendingTables();
@@ -150,6 +151,7 @@ TaskManager.defineTask(BACKGROUND_SYNC_TASK, async ({ error }) => {
     return BackgroundTask.BackgroundTaskResult.Failed;
   }
   try {
+    await checkSharedWorkspaceUpdates(true);
     await loadPendingTables();
     if (!pendingTables.size) return BackgroundTask.BackgroundTaskResult.Success;
     const completed = await runBackup();
@@ -372,7 +374,6 @@ export function startAutomaticDriveBackup() {
   });
   let appStateSubscription: { remove: () => void } | null = null;
   try {
-    const { AppState } = require("react-native");
     if (sharedPollInterval) clearInterval(sharedPollInterval);
     sharedPollInterval = setInterval(() => { void checkSharedWorkspaceUpdates(); }, SHARED_SYNC_POLL_MS);
     appStateSubscription = AppState.addEventListener("change", (state: string) => {
