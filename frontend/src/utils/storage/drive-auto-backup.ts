@@ -89,7 +89,7 @@ export function pullApprovedSharedChanges(): Promise<boolean> {
         message: waiting
           ? "Your change request is waiting for admin review · local data is protected"
           : incomplete || stalled
-            ? "Syncing on mobile data · keep the app open · automatic retry is active"
+            ? "Syncing on mobile data · keep the app open or in background · automatic retry is active"
             : "Shared sync check failed: " + details,
       });
       return false;
@@ -102,11 +102,15 @@ export function pullApprovedSharedChanges(): Promise<boolean> {
 }
 
 const SHARED_SYNC_SIGNAL_KEY = "ortho_shared_sync_signal_v1";
-const SHARED_SYNC_POLL_MS = 10_000;
+const SHARED_SYNC_POLL_MS = 20_000; // quiet watch; background task also runs ~15 min
 let sharedPollRunning = false;
 
 async function checkSharedWorkspaceUpdates(allowBackground = false): Promise<void> {
-  if (disposed || sharedPollRunning || (!allowBackground && AppState.currentState !== "active")) return;
+  // Allow background when OS background task runs, or when an upload/download is already in flight,
+  // so transfers can finish after the user leaves the app.
+  const appActive = AppState.currentState === "active";
+  const workInFlight = uploading || applyingApprovedSnapshot || pendingTables.size > 0 || inFlightTables.size > 0;
+  if (disposed || sharedPollRunning || (!allowBackground && !appActive && !workInFlight)) return;
   sharedPollRunning = true;
   try {
     await loadPendingTables();
@@ -120,11 +124,14 @@ async function checkSharedWorkspaceUpdates(allowBackground = false): Promise<voi
     ].join("::");
     const previous = await storage.getItem<string>(SHARED_SYNC_SIGNAL_KEY, "");
     if (revision === previous) {
-      setDriveSyncState({
-        phase: "watching",
-        updates: 0,
-        message: "Live sync active · checking for approved changes",
-      });
+      // Same Drive revision — do not re-download or re-upload. Quiet watch only.
+      if (pendingTables.size === 0 && !uploading && !applyingApprovedSnapshot) {
+        setDriveSyncState({
+          phase: "watching",
+          updates: 0,
+          message: "Live sync idle · will transfer only when something changes",
+        });
+      }
       return;
     }
     const applied = await pullApprovedSharedChanges();
@@ -335,7 +342,13 @@ async function runBackup(options: { verifyPatientPdfs?: boolean } = {}): Promise
     await persistPendingTables();
     const completedAt = result.completedAt ? new Date(result.completedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
     const successMessage = (result.baselineCreated ? "Monthly full backup uploaded and confirmed" : result.skipped ? "Drive checked · no changed records" : "Changed data uploaded to Google Drive") + (completedAt ? " · " + completedAt : "");
-    setDriveSyncState({ phase: "success", updates: 0, message: successMessage + (pendingTables.size ? " · " + pendingTables.size + " newer change group(s) queued" : "") });
+    if (pendingTables.size) {
+      setDriveSyncState({ phase: "success", updates: pendingTables.size, message: successMessage + " · " + pendingTables.size + " newer change group(s) queued" });
+    } else {
+      // Finished — do not schedule another upload until a real local edit arrives.
+      retryAttempt = 0;
+      setDriveSyncState({ phase: "success", updates: 0, message: successMessage + " · waiting for new edits only" });
+    }
     return true;
   } catch (error) {
     batch.forEach((name) => { inFlightTables.delete(name); pendingTables.add(name); });
@@ -348,7 +361,7 @@ async function runBackup(options: { verifyPatientPdfs?: boolean } = {}): Promise
       phase: stalled ? "waiting" : "error",
       updates: pendingTables.size,
       message: stalled
-        ? "Drive still transferring on mobile data · keep the app open · local data is safe"
+        ? "Drive still transferring · will continue in background · local data is safe"
         : "Drive sync failed: " + details + " · local data remains on this phone",
     });
     return false;
@@ -419,9 +432,14 @@ export function startAutomaticDriveBackup() {
     sharedPollInterval = setInterval(() => { void checkSharedWorkspaceUpdates(); }, SHARED_SYNC_POLL_MS);
     appStateSubscription = AppState.addEventListener("change", (state: string) => {
       if (state === "active") {
-        void checkSharedWorkspaceUpdates().finally(() => {
-          if (pendingTables.size) scheduleBackup();
-        });
+        void checkSharedWorkspaceUpdates();
+        if (pendingTables.size) scheduleBackup();
+      } else if (state === "background" || state === "inactive") {
+        // Finish any in-flight or queued transfer while the app is backgrounded.
+        void checkSharedWorkspaceUpdates(true);
+        if ((pendingTables.size || inFlightTables.size) && !uploading) {
+          scheduleBackup();
+        }
       }
     });
   } catch {}
