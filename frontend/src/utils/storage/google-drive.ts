@@ -3901,7 +3901,7 @@ export async function submitSharedChangeRequest(
     );
     const fingerprintKey = "ortho_shared_last_request_fingerprint:" + String(status.workspaceId) + ":" + String(localUser.id);
     let previousRequest: any = null;
-    try { previousRequest = JSON.parse(await storage.getItem<string>(fingerprintKey, "null")); } catch {}
+    try { previousRequest = JSON.parse((await storage.getItem<string>(fingerprintKey, "null")) ?? "null"); } catch {}
     if (previousRequest?.fingerprint === deltaFingerprint && previousRequest?.requestId) {
       const existingRequests = await listSharedChangeRequests(status);
       const existing = existingRequests.find((item: any) => item.requestId === previousRequest.requestId);
