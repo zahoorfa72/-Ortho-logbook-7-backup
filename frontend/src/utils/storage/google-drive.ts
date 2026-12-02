@@ -1826,13 +1826,19 @@ function syncRowIdentity(table: string, row: any): string {
 function syncRowKey(table: string, row: any): string {
   if (table === "yearlyRequirements") return "yearly:" + syncRowIdentity(table, row);
   if (table === "intelligenceSettings") return "module:" + syncRowIdentity(table, row);
-  if (table !== "inventory") return row?.id != null ? "id:" + String(row.id) : "row:" + JSON.stringify(row);
+
+  // SQLite primary keys are the stable identity for persisted rows. Inventory
+  // receipt fields (bill image/date/category/size) can be edited; using those
+  // mutable fields as the key caused one edited item to remain as an old row
+  // while a second row was appended during shared-sync composition.
+  if (row?.id != null) return "id:" + String(row.id);
+
+  if (table !== "inventory") return "row:" + JSON.stringify(row);
   const bill = String(row?.bill_image || "").trim();
   const date = String(row?.added_date || "").trim();
   if (bill && date) return "inventory-receipt:" + [
     row?.name, row?.category, row?.size, date, bill,
   ].map((v) => String(v || "").trim().toLowerCase()).join("|");
-  if (row?.id != null) return "id:" + String(row.id);
   return "inventory-row:" + [
     row?.name, row?.category, row?.size, row?.added_date, row?.batch_id,
   ].map((v) => String(v || "").trim().toLowerCase()).join("|");
