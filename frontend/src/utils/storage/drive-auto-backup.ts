@@ -271,7 +271,14 @@ async function runBackup(options: { verifyPatientPdfs?: boolean } = {}): Promise
       } else if ((probe as { skipped?: boolean } | null)?.skipped) {
         actualChangedTables = [];
       }
-    } catch {}
+    } catch (probeError) {
+      // Never turn a failed diff into a full-table approval request. Retain the
+      // queued tables and retry; otherwise retries can create duplicate Drive files.
+      throw new Error(
+        "Could not verify whether local records changed: " +
+        String((probeError as any)?.message || probeError)
+      );
+    }
 
     if (!actualChangedTables.length) {
       retryAttempt = 0;
