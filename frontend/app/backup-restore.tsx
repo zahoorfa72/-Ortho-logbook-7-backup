@@ -182,34 +182,34 @@ export default function BackupRestoreScreen() {
   const decideSharedRequest = async (requestId: string, decision: "approve" | "reject") => {
     try {
       setDriveLoading(true);
+      // Capture request payload BEFORE writing the decision so admin can apply
+      // staff data without downloading the full Master (large clinics stall).
+      let pendingDelta: any = null;
+      try {
+        const pending = await listSharedChangeRequests();
+        const row = pending.find((item: any) => String(item.requestId) === String(requestId));
+        pendingDelta = row?.request?.delta || row?.delta || null;
+      } catch {}
+
       setDriveStatus(decision === "approve" ? "Saving admin approval…" : "Saving rejection…");
       await recordSharedChangeDecision(requestId, decision);
+
       if (decision === "approve") {
-        setDriveStatus("Applying the approved change on this phone…");
         let applied = false;
-        try {
-          applied = await pullApprovedSharedChanges();
-        } catch (pullError) {
-          console.warn("[shared] pull after approve:", pullError);
-        }
-        if (!applied) {
+        if (pendingDelta && typeof pendingDelta === "object") {
           try {
-            const pending = await listSharedChangeRequests();
-            const row = pending.find((item: any) => String(item.requestId) === String(requestId));
-            const delta = row?.request?.delta || row?.delta;
-            if (delta && typeof delta === "object") {
-              setDriveStatus("Applying approved request data on this phone…");
-              await mergeBackup(delta);
-              queryClient.invalidateQueries();
-              applied = true;
-            }
+            setDriveStatus("Applying staff changes on this phone…");
+            await mergeBackup(pendingDelta);
+            queryClient.invalidateQueries();
+            applied = true;
           } catch (deltaError) {
             console.warn("[shared] local delta apply after approve:", deltaError);
           }
         }
+        // Skip full Master re-download (2.5 min stall). Publish local+delta instead.
         let published = false;
         try {
-          setDriveStatus("Publishing complete shared Master to Google Drive…");
+          setDriveStatus("Publishing shared Master to Google Drive…");
           await backupIncrementalToGoogleDrive(
             ["patients", "procedures", "inventoryCategories", "inventory", "patientImplants",
               "patientCustomFields", "implantRecords", "expenses", "patientHistory",
@@ -227,12 +227,14 @@ export default function BackupRestoreScreen() {
         ));
         queryClient.invalidateQueries();
         Alert.alert(
-          applied || published ? "Approved and published" : "Approval saved",
-          published
-            ? "Shared Master updated. Other phones get changes when they open the app or tap Sync Approved Changes Now."
+          applied || published ? "Approved" : "Approval saved",
+          applied && published
+            ? "Staff changes are on this phone and the shared Master was published. Other phones update when they open the app or tap Sync Approved Changes Now."
             : applied
-              ? "Applied on this phone. Tap Backup to Google Drive so other phones can receive it."
-              : "Approval on Drive. Tap Backup to Google Drive here, then Sync Approved Changes on other phones.",
+              ? "Staff changes are on this phone. Publish failed — use Wi‑Fi and tap Backup to Google Drive."
+              : published
+                ? "Master published. If patients are still missing here, the request had no patient delta; ask staff to save again."
+                : "Approval is on Drive. Check the network, then Approve once more.",
         );
       } else {
         await refreshSharedWorkspace();
