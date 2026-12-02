@@ -45,7 +45,9 @@ export function pullApprovedSharedChanges(): Promise<boolean> {
       if (!status?.connected) return false;
       const activeUserId = String(await storage.secureGet("ortho_current_user", "") || "");
       setDriveSyncState({ phase: "waiting", updates: 0, message: "Checking for approved shared changes…" });
-      const result = await getApprovedSharedWorkspaceBackup(activeUserId);
+      const result = await getApprovedSharedWorkspaceBackup(activeUserId, (stage) => {
+        setDriveSyncState({ phase: "waiting", updates: 0, message: stage });
+      });
       const snapshotHash = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, result.backupText);
       const previousHash = await storage.getItem<string>("ortho_shared_approved_snapshot_hash", "");
       const mustRemoveRejectedLocalEdits = result.rejectedRequestFileIds.length > 0;
