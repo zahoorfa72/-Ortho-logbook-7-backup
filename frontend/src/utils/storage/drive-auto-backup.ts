@@ -21,6 +21,7 @@ import { restoreBackup, exportIncrementalBackupData, commitIncrementalSnapshotCa
 import { queryClient } from "@/src/query-client";
 
 let pullingApprovedSnapshot: Promise<boolean> | null = null;
+let applyingApprovedSnapshot = false;
 export function pullApprovedSharedChanges(): Promise<boolean> {
   if (pullingApprovedSnapshot) return pullingApprovedSnapshot;
 
@@ -30,7 +31,7 @@ export function pullApprovedSharedChanges(): Promise<boolean> {
       await loadPendingTables();
       // Never replace local rows while this phone still has unsent edits or an
       // upload/request in flight. The next foreground poll retries automatically.
-      if (uploading || pendingTables.size > 0 || inFlightTables.size > 0) {
+      if (uploading || applyingApprovedSnapshot || pendingTables.size > 0 || inFlightTables.size > 0) {
         setDriveSyncState({
           phase: "waiting",
           updates: pendingTables.size,
@@ -38,6 +39,8 @@ export function pullApprovedSharedChanges(): Promise<boolean> {
         });
         return false;
       }
+      applyingApprovedSnapshot = true;
+      try {
       const status = await getSharedWorkspaceStatus();
       if (!status?.connected) return false;
       const activeUserId = String(await storage.secureGet("ortho_current_user", "") || "");
@@ -72,6 +75,12 @@ export function pullApprovedSharedChanges(): Promise<boolean> {
             : "Shared master updated on this phone",
       });
       return true;
+      } finally {
+        applyingApprovedSnapshot = false;
+        // SQLite change notifications caused by the restore are compared with
+        // the newly committed snapshot cache. Genuine edits remain in the queue.
+        if (pendingTables.size && !disposed && !backupPaused) scheduleBackup();
+      }
     } catch (error) {
       const details = error instanceof Error ? error.message : String(error);
       console.warn("[drive-shared] approved changes not pulled:", details);
@@ -213,14 +222,14 @@ function scheduleBackup(tableName?: string) {
   if (disposed) return;
   if (tableName) { pendingTables.add(tableName); retryAttempt = 0; }
   void persistPendingTables();
-  if (!pendingTables.size || uploading || backupPaused) return;
+  if (!pendingTables.size || uploading || applyingApprovedSnapshot || backupPaused) return;
   if (timer) clearTimeout(timer);
   setDriveSyncState({ phase: "waiting", updates: pendingTables.size, message: "Checking whether saved data changed…" });
   timer = setTimeout(() => { timer = null; void runBackup(); }, DEBOUNCE_MS);
 }
 
 async function runBackup(options: { verifyPatientPdfs?: boolean } = {}): Promise<boolean> {
-  if (disposed || uploading || backupPaused) return false;
+  if (disposed || uploading || applyingApprovedSnapshot || backupPaused) return false;
   await loadPendingTables();
   if (!pendingTables.size) return true;
   if (!getConnectedGoogleAccount()) await restoreGoogleAccountSilently();
