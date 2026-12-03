@@ -687,7 +687,7 @@ async function createBackupData(filter: BackupFilter = { type: "all" }, onProgre
    }
  }
 
- const trashSourceRows = include("trash") ? (() => {
+ const trashSourceRows = include("trash") ? await (async () => {
    const all = await getAllSyncPaged<any>("SELECT id,kind,title,deleted_at,expires_at,deleted_by FROM deleted_records ORDER BY deleted_at DESC, id ASC", [], 50);
    if (filter.type === "all") return all;
    if (filter.type === "halfyear") { const bounds = halfYearMonthBounds(filter.value); return all.filter((row:any) => String(row.deleted_at || "").slice(0,7) >= bounds.start && String(row.deleted_at || "").slice(0,7) <= bounds.end); }
