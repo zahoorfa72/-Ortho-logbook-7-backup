@@ -54,6 +54,7 @@ let accessTokenInFlight: Promise<string> | null = null;
 
 // Serialize manual backup, automatic sync and archive maintenance. A second
 // operation used to restart progress near 100% and repeat huge uploads.
+let masterBaselineInFlight = false;
 let driveOperationQueue: Promise<void> = Promise.resolve();
 let queuedDriveOperationCount = 0;
 function queueDriveOperation<T>(operation: () => Promise<T>, onProgress?: (stage: string) => void): Promise<T> {
@@ -2347,8 +2348,8 @@ async function downloadDriveJson(fileId: string, onProgress?: (message: string) 
       if (currentStatus === "unknown" && now - downloadStartedAt > 30000) {
         throw new Error("Android did not start the Google Drive download service. Reopen the app and retry; your local records were not changed.");
       }
-      if (now - lastProgressAt > 150000) {
-        throw new Error("Google Drive download made no progress for 2.5 minutes" +
+      if (now - lastProgressAt > 600000) {
+        throw new Error("Google Drive download made no progress for 10 minutes" +
           (retryError ? ": " + retryError : ". Check the connection and retry.") +
           " Any partial download is retained; your local records were not changed.");
       }
@@ -2720,23 +2721,39 @@ function mergeIncrementalPayloads(previous: any, incoming: any): any {
 async function ensureGoogleDriveBaselineUnlocked(onProgress?: (stage: string) => void) {
   const currentMonthName = driveBackupName({ type: "all" });
   const existing = await findBackupByName(currentMonthName);
+  const legacyMaster = existing?.id ? null : await findBackupByName(BACKUP_NAME);
+  const adopted = existing?.id ? existing : legacyMaster;
   const localSnapshotVersion = String((await storage.secureGet(MASTER_LOCAL_SNAPSHOT_VERSION_KEY, "")) || "");
-  if (existing?.id && localSnapshotVersion === "1") {
+  // CRITICAL: If any Master already exists on Drive, NEVER rebuild/re-upload full H1/H2 master
+  // on every open. That loop processed 1300+ history rows and re-uploaded forever on LTE.
+  if (adopted?.id && Number(adopted.size || 0) > 512) {
+    if (localSnapshotVersion !== "1") {
+      try {
+        await commitIncrementalSnapshotCache(String(adopted.id) + ":" + String(adopted.modifiedTime || ""));
+        await storage.secureSet(MASTER_LOCAL_SNAPSHOT_VERSION_KEY, "1");
+      } catch {}
+    }
     const cursor = String((await storage.secureGet(MONTH_ARCHIVE_CURSOR_KEY, "")) || "");
     if (!/^\d{4}-\d{2}$/.test(cursor)) await storage.secureSet(MONTH_ARCHIVE_CURSOR_KEY, monthKeyFromDate(new Date()));
-    return { skipped: true, name: currentMonthName };
+    return { skipped: true, name: String(adopted.name || currentMonthName), baselineCreated: false };
   }
-  // Replace any old active master with a complete snapshot of this phone. Legacy
-  // backups are not merged; old files are left untouched as inactive recovery copies.
-  onProgress?.(existing?.id ? "Replacing the old merged master with a fresh full phone backup…" : "Creating the first complete phone backup…");
-  const result = await backupToGoogleDriveUnlocked(undefined, { type: "all" }, { onProgress });
-  const confirmed = await findBackupByName(currentMonthName);
-  if (!confirmed?.id) throw new Error("The rolling Drive master could not be confirmed. Local data remains on this phone.");
-  await commitIncrementalSnapshotCache(String(confirmed.id) + ":" + String(confirmed.modifiedTime || ""));
-  await storage.secureSet(MASTER_LOCAL_SNAPSHOT_VERSION_KEY, "1");
-  const cursor = String((await storage.secureGet(MONTH_ARCHIVE_CURSOR_KEY, "")) || "");
-  if (!/^\d{4}-\d{2}$/.test(cursor)) await storage.secureSet(MONTH_ARCHIVE_CURSOR_KEY, monthKeyFromDate(new Date()));
-  return { ...result, baselineCreated: true, snapshotFailures: [] };
+  if (typeof masterBaselineInFlight !== "undefined" && masterBaselineInFlight) {
+    return { skipped: true, name: currentMonthName, baselineCreated: false, message: "Master upload already in progress" };
+  }
+  masterBaselineInFlight = true;
+  try {
+    onProgress?.("Creating the first complete phone backup…");
+    const result = await backupToGoogleDriveUnlocked(undefined, { type: "all" }, { onProgress });
+    const confirmed = await findBackupByName(currentMonthName) || await findBackupByName(BACKUP_NAME);
+    if (!confirmed?.id) throw new Error("The rolling Drive master could not be confirmed. Local data remains on this phone.");
+    await commitIncrementalSnapshotCache(String(confirmed.id) + ":" + String(confirmed.modifiedTime || ""));
+    await storage.secureSet(MASTER_LOCAL_SNAPSHOT_VERSION_KEY, "1");
+    const cursor = String((await storage.secureGet(MONTH_ARCHIVE_CURSOR_KEY, "")) || "");
+    if (!/^\d{4}-\d{2}$/.test(cursor)) await storage.secureSet(MONTH_ARCHIVE_CURSOR_KEY, monthKeyFromDate(new Date()));
+    return { ...result, baselineCreated: true, snapshotFailures: [] };
+  } finally {
+    masterBaselineInFlight = false;
+  }
 }
 
 export function ensureGoogleDriveBaseline(onProgress?: (stage: string) => void): Promise<any> {
@@ -3830,7 +3847,9 @@ async function loadSharedRequestAndDecisionFiles(folderId: string): Promise<{ re
 function summarizeSharedRequests(requests: any[], decisions: any[], workspaceId: string): any[] {
   const decisionsByRequest = new Map<string, any[]>();
   for (const item of decisions) {
-    if (String(item.value.workspaceId) !== workspaceId) continue;
+    if (!item?.value || typeof item.value !== "object") continue;
+    if (String(item.value.workspaceId || "") !== String(workspaceId || "")) continue;
+    if (!String(item.value.requestId || "")) continue;
     const id = String(item.value.requestId);
     const list = decisionsByRequest.get(id) || [];
     list.push(item.value);
@@ -3911,7 +3930,7 @@ export async function submitSharedChangeRequest(
   changedTables: string[],
   onProgress?: (stage: string) => void,
 ): Promise<any> {
-  return queueDriveOperation(async () => {
+  return (async () => {
     const status = await getSharedWorkspaceStatus();
     if (!status?.connected) throw new Error(status?.error || "Join the shared workspace before submitting changes.");
     if (!status.canWrite) throw new Error("This Google account has read-only access. Ask the workspace owner to grant Editor access before making shared changes.");
@@ -4014,13 +4033,13 @@ export async function submitSharedChangeRequest(
     await commitIncrementalSnapshotCache();
     await storage.setItem(fingerprintKey, JSON.stringify({ fingerprint: deltaFingerprint, requestId }));
     return { skipped: false, requestId, fileName, submittedAt: request.requestedAt };
-  }, onProgress);
+  })();
 }
 export async function recordSharedChangeDecision(
   requestId: string,
   decision: "approve" | "reject",
 ): Promise<void> {
-  return queueDriveOperation(async () => {
+  return (async () => {
     const status = await getSharedWorkspaceStatus();
     if (!status?.connected || !status.isOwner) {
       throw new Error("Only the shared workspace owner can approve or reject changes to main data.");
@@ -4051,7 +4070,7 @@ export async function recordSharedChangeDecision(
     if (verified?.requestId !== requestId || verified?.decision !== decision || verified?.workspaceId !== status.workspaceId) {
       throw new Error("The decision event could not be verified. Refresh the request list before trying again.");
     }
-  });
+  })();
 }
 export async function getApprovedSharedWorkspaceBackup(
   activeLocalUserId = "",
