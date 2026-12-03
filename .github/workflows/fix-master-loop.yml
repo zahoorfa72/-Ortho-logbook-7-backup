@@ -1,0 +1,202 @@
+name: Fix Master H2 rebuild loop
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - frontend/src/utils/storage/google-drive.ts
+      - .github/workflows/fix-master-loop.yml
+
+permissions:
+  contents: write
+
+concurrency:
+  group: fix-master-loop
+  cancel-in-progress: true
+
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Patch google-drive.ts to stop Master rebuild loop
+        run: |
+          set -euo pipefail
+          python3 <<'PY'
+          from pathlib import Path
+          p = Path("frontend/src/utils/storage/google-drive.ts")
+          g = p.read_text()
+          original = g
+          n = 0
+
+          if "masterBaselineInFlight" not in g:
+              if "let driveOperationQueue" in g:
+                  g = g.replace("let driveOperationQueue", "let masterBaselineInFlight = false;\nlet driveOperationQueue", 1)
+                  n += 1
+              elif "let queuedDriveOperationCount" in g:
+                  g = g.replace("let queuedDriveOperationCount", "let masterBaselineInFlight = false;\nlet queuedDriveOperationCount", 1)
+                  n += 1
+
+          old_base = (
+              "  const existing = await findBackupByName(currentMonthName);\n"
+              "  const localSnapshotVersion = String((await storage.secureGet(MASTER_LOCAL_SNAPSHOT_VERSION_KEY, \"\")) || \"\");\n"
+              "  if (existing?.id && localSnapshotVersion === \"1\") {\n"
+              "    const cursor = String((await storage.secureSet(MONTH_ARCHIVE_CURSOR_KEY, \"\")) || \"\");\n"
+              "    if (!/^\\d{4}-\\d{2}$/.test(cursor)) await storage.secureSet(MONTH_ARCHIVE_CURSOR_KEY, monthKeyFromDate(new Date()));\n"
+              "    return { skipped: true, name: currentMonthName };\n"
+              "  }"
+          )
+          # Fix typo above - use secureGet not secureSet for cursor read
+          old_base = (
+              "  const existing = await findBackupByName(currentMonthName);\n"
+              "  const localSnapshotVersion = String((await storage.secureGet(MASTER_LOCAL_SNAPSHOT_VERSION_KEY, \"\")) || \"\");\n"
+              "  if (existing?.id && localSnapshotVersion === \"1\") {\n"
+              "    const cursor = String((await storage.secureGet(MONTH_ARCHIVE_CURSOR_KEY, \"\")) || \"\");\n"
+              "    if (!/^\\d{4}-\\d{2}$/.test(cursor)) await storage.secureSet(MONTH_ARCHIVE_CURSOR_KEY, monthKeyFromDate(new Date()));\n"
+              "    return { skipped: true, name: currentMonthName };\n"
+              "  }"
+          )
+          new_base = (
+              "  const existing = await findBackupByName(currentMonthName);\n"
+              "  const legacyMaster = existing?.id ? null : await findBackupByName(BACKUP_NAME);\n"
+              "  const adopted = existing?.id ? existing : legacyMaster;\n"
+              "  const localSnapshotVersion = String((await storage.secureGet(MASTER_LOCAL_SNAPSHOT_VERSION_KEY, \"\")) || \"\");\n"
+              "  // CRITICAL: If any Master already exists on Drive, NEVER rebuild/re-upload full H1/H2 master\n"
+              "  // on every open. That loop processed 1300+ history rows and re-uploaded forever on LTE.\n"
+              "  if (adopted?.id && Number(adopted.size || 0) > 512) {\n"
+              "    if (localSnapshotVersion !== \"1\") {\n"
+              "      try {\n"
+              "        await commitIncrementalSnapshotCache(String(adopted.id) + \":\" + String(adopted.modifiedTime || \"\"));\n"
+              "        await storage.secureSet(MASTER_LOCAL_SNAPSHOT_VERSION_KEY, \"1\");\n"
+              "      } catch {}\n"
+              "    }\n"
+              "    const cursor = String((await storage.secureGet(MONTH_ARCHIVE_CURSOR_KEY, \"\")) || \"\");\n"
+              "    if (!/^\\d{4}-\\d{2}$/.test(cursor)) await storage.secureSet(MONTH_ARCHIVE_CURSOR_KEY, monthKeyFromDate(new Date()));\n"
+              "    return { skipped: true, name: String(adopted.name || currentMonthName), baselineCreated: false };\n"
+              "  }\n"
+              "  if (typeof masterBaselineInFlight !== \"undefined\" && masterBaselineInFlight) {\n"
+              "    return { skipped: true, name: currentMonthName, baselineCreated: false, message: \"Master upload already in progress\" };\n"
+              "  }"
+          )
+          if old_base in g:
+              g = g.replace(old_base, new_base, 1)
+              n += 1
+              print("baseline skip")
+          elif "NEVER rebuild/re-upload full H1/H2 master" in g:
+              print("baseline skip already present")
+          else:
+              print("WARN baseline pattern missing")
+
+          old_run = (
+              "  // Replace any old active master with a complete snapshot of this phone. Legacy\n"
+              "  // backups are not merged; old files are left untouched as inactive recovery copies.\n"
+              "  onProgress?.(existing?.id ? \"Replacing the old merged master with a fresh full phone backup…\" : \"Creating the first complete phone backup…\");\n"
+              "  const result = await backupToGoogleDriveUnlocked(undefined, { type: \"all\" }, { onProgress });\n"
+              "  const confirmed = await findBackupByName(currentMonthName);\n"
+              "  if (!confirmed?.id) throw new Error(\"The rolling Drive master could not be confirmed. Local data remains on this phone.\");\n"
+              "  await commitIncrementalSnapshotCache(String(confirmed.id) + \":\" + String(confirmed.modifiedTime || \"\"));\n"
+              "  await storage.secureSet(MASTER_LOCAL_SNAPSHOT_VERSION_KEY, \"1\");\n"
+              "  const cursor = String((await storage.secureGet(MONTH_ARCHIVE_CURSOR_KEY, \"\")) || \"\");\n"
+              "  if (!/^\\d{4}-\\d{2}$/.test(cursor)) await storage.secureSet(MONTH_ARCHIVE_CURSOR_KEY, monthKeyFromDate(new Date()));\n"
+              "  return { ...result, baselineCreated: true, snapshotFailures: [] };\n"
+              "}"
+          )
+          new_run = (
+              "  masterBaselineInFlight = true;\n"
+              "  try {\n"
+              "    onProgress?.(\"Creating the first complete phone backup…\");\n"
+              "    const result = await backupToGoogleDriveUnlocked(undefined, { type: \"all\" }, { onProgress });\n"
+              "    const confirmed = await findBackupByName(currentMonthName) || await findBackupByName(BACKUP_NAME);\n"
+              "    if (!confirmed?.id) throw new Error(\"The rolling Drive master could not be confirmed. Local data remains on this phone.\");\n"
+              "    await commitIncrementalSnapshotCache(String(confirmed.id) + \":\" + String(confirmed.modifiedTime || \"\"));\n"
+              "    await storage.secureSet(MASTER_LOCAL_SNAPSHOT_VERSION_KEY, \"1\");\n"
+              "    const cursor = String((await storage.secureGet(MONTH_ARCHIVE_CURSOR_KEY, \"\")) || \"\");\n"
+              "    if (!/^\\d{4}-\\d{2}$/.test(cursor)) await storage.secureSet(MONTH_ARCHIVE_CURSOR_KEY, monthKeyFromDate(new Date()));\n"
+              "    return { ...result, baselineCreated: true, snapshotFailures: [] };\n"
+              "  } finally {\n"
+              "    masterBaselineInFlight = false;\n"
+              "  }\n"
+              "}"
+          )
+          if old_run in g:
+              g = g.replace(old_run, new_run, 1)
+              n += 1
+              print("baseline body")
+          elif "masterBaselineInFlight = true" in g:
+              print("baseline body already present")
+          else:
+              print("WARN body pattern missing")
+
+          old_rd = (
+              "export async function recordSharedChangeDecision(\n"
+              "  requestId: string,\n"
+              "  decision: \"approve\" | \"reject\",\n"
+              "): Promise<void> {\n"
+              "  return queueDriveOperation(async () => {"
+          )
+          if old_rd in g:
+              g = g.replace(old_rd, old_rd.replace("return queueDriveOperation(async () => {", "return (async () => {"), 1)
+              end_marker = (
+                  "    if (verified?.requestId !== requestId || verified?.decision !== decision || verified?.workspaceId !== status.workspaceId) {\n"
+                  "      throw new Error(\"The decision event could not be verified. Refresh the request list before trying again.\");\n"
+                  "    }\n"
+                  "  });\n"
+                  "}"
+              )
+              end_new = end_marker.replace("  });\n}", "  })();\n}")
+              if end_marker in g:
+                  g = g.replace(end_marker, end_new, 1)
+                  n += 1
+                  print("decision bypass")
+
+          old_sub = (
+              "export async function submitSharedChangeRequest(\n"
+              "  changedTables: string[],\n"
+              "  onProgress?: (stage: string) => void,\n"
+              "): Promise<any> {\n"
+              "  return queueDriveOperation(async () => {"
+          )
+          if old_sub in g:
+              g = g.replace(old_sub, old_sub.replace("return queueDriveOperation(async () => {", "return (async () => {"), 1)
+              idx = g.find("export async function submitSharedChangeRequest")
+              k = g.find("  }, onProgress);", idx)
+              if k > 0 and "})();" not in g[k-20:k+20]:
+                  g = g[:k] + "  })();" + g[k+len("  }, onProgress);"):]
+                  n += 1
+                  print("submit bypass")
+
+          if "if (now - lastProgressAt > 150000)" in g:
+              g = g.replace("if (now - lastProgressAt > 150000)", "if (now - lastProgressAt > 600000)", 1)
+              g = g.replace("no progress for 2.5 minutes", "no progress for 10 minutes", 1)
+              n += 1
+              print("stall")
+
+          unsafe = "if (String(item.value.workspaceId) !== workspaceId) continue;"
+          if unsafe in g:
+              g = g.replace(unsafe, "if (!item?.value || typeof item.value !== \"object\") continue;\n    if (String(item.value.workspaceId || \"\") !== String(workspaceId || \"\")) continue;\n    if (!String(item.value.requestId || \"\")) continue;", 1)
+              n += 1
+              print("null-safe")
+
+          if g != original:
+              p.write_text(g)
+              print("patched", n, "bytes", len(g))
+          else:
+              print("no change", n)
+          PY
+
+      - name: Commit if changed
+        run: |
+          set -euo pipefail
+          if git diff --quiet -- frontend/src/utils/storage/google-drive.ts; then
+            echo "No source change needed"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add frontend/src/utils/storage/google-drive.ts
+          git commit -m "fix: stop Master H2 full rebuild loop; approve bypasses bulk upload queue"
+          git push
