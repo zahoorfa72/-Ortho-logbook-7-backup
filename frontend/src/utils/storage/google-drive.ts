@@ -2318,8 +2318,16 @@ async function downloadDriveJson(fileId: string, onProgress?: (message: string) 
           const chunks: string[] = [];
           try {
             while (true) {
-              const chunk = await background.readTextChunk(readerId, 196608);
-              if (chunk?.text) chunks.push(String(chunk.text));
+              // Smaller bridge chunks reduce peak native/JS allocations on
+              // Android while reading large master backups.
+              const chunk = await background.readTextChunk(readerId, 65536);
+              if (chunk?.text) {
+                chunks.push(String(chunk.text));
+                if (chunks.length % 32 === 0) {
+                  onProgress?.("Reading downloaded backup safely… " + chunks.length + " chunks processed");
+                  await new Promise<void>((resolve) => setTimeout(resolve, 0));
+                }
+              }
               if (chunk?.done) break;
             }
             return chunks.join("");
