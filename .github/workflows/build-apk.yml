@@ -91,7 +91,7 @@ jobs:
             yarn install --ignore-scripts
           fi
 
-      - name: Patch shared request null-safety (stops Refresh/Sync crash)
+      - name: Patch Drive sync reliability (no Master reupload loop, approve not blocked)
         run: |
           set -euo pipefail
           python3 <<'PY'
@@ -99,62 +99,143 @@ jobs:
           p = Path("frontend/src/utils/storage/google-drive.ts")
           g = p.read_text()
           original = g
+          n = 0
+
           unsafe = "if (String(item.value.workspaceId) !== workspaceId) continue;"
-          safe = (
-              "if (!item?.value || typeof item.value !== \"object\") continue;\n"
-              "    if (String(item.value.workspaceId || \"\") !== String(workspaceId || \"\")) continue;\n"
-              "    if (!String(item.value.requestId || \"\")) continue;"
-          )
           if unsafe in g:
-              g = g.replace(unsafe, safe, 1)
-              print("patched decision null-check")
-          else:
-              print("decision null-check already applied or missing")
+              g = g.replace(
+                  unsafe,
+                  "if (!item?.value || typeof item.value !== \"object\") continue;\n"
+                  "    if (String(item.value.workspaceId || \"\") !== String(workspaceId || \"\")) continue;\n"
+                  "    if (!String(item.value.requestId || \"\")) continue;",
+                  1,
+              )
+              n += 1
+              print("null-safe")
+
           if "item.value?.requestId || item.file?.id" not in g:
               g = g.replace(
                   "const requestId = String(item.value.requestId);",
                   "const requestId = String(item.value?.requestId || item.file?.id || \"unknown\");",
                   1,
               )
-              print("patched requestId")
-          marker = (
-              "export async function listSharedChangeRequests(statusOverride?: any): Promise<any[]> {\n"
-              "  const status = statusOverride || await getSharedWorkspaceStatus();\n"
-              "  if (!status?.connected) throw new Error(status?.error || \"Connect to the shared workspace first.\");\n"
-              "  const { requests, decisions } = await loadSharedRequestAndDecisionFiles(String(status.folderId));\n"
-              "  return summarizeSharedRequests(requests, decisions, String(status.workspaceId));\n"
-              "}"
-          )
-          replacement = (
-              "export async function listSharedChangeRequests(statusOverride?: any): Promise<any[]> {\n"
-              "  try {\n"
-              "    const status = statusOverride || await getSharedWorkspaceStatus();\n"
-              "    if (!status?.connected) return [];\n"
-              "    const { requests, decisions } = await loadSharedRequestAndDecisionFiles(String(status.folderId));\n"
-              "    return summarizeSharedRequests(requests, decisions, String(status.workspaceId || \"\"));\n"
-              "  } catch (error) {\n"
-              "    console.warn(\"[shared-workspace] listSharedChangeRequests failed:\", error instanceof Error ? error.message : String(error));\n"
-              "    return [];\n"
-              "  }\n"
-              "}"
-          )
-          if marker in g:
-              g = g.replace(marker, replacement, 1)
-              print("patched full listSharedChangeRequests")
-          elif "listSharedChangeRequests failed" in g:
-              print("list already safe")
-          else:
-              print("WARN list pattern not exact; applying minimal throw->return")
+              n += 1
+
+          if "listSharedChangeRequests failed" not in g:
               g = g.replace(
-                  "if (!status?.connected) throw new Error(status?.error || \"Connect to the shared workspace first.\");",
-                  "if (!status?.connected) return [];",
+                  "if (!status?.connected) throw new Error(status?.error || \"Connect to the shared workspace first.\");\n  const { requests, decisions } = await loadSharedRequestAndDecisionFiles(String(status.folderId));\n  return summarizeSharedRequests(requests, decisions, String(status.workspaceId));",
+                  "if (!status?.connected) return [];\n  try {\n    const { requests, decisions } = await loadSharedRequestAndDecisionFiles(String(status.folderId));\n    return summarizeSharedRequests(requests, decisions, String(status.workspaceId || \"\"));\n  } catch (error) {\n    console.warn(\"[shared-workspace] listSharedChangeRequests failed:\", error instanceof Error ? error.message : String(error));\n    return [];\n  }",
                   1,
               )
+              n += 1
+              print("list soft")
+
+          old_rd = (
+              "export async function recordSharedChangeDecision(\n"
+              "  requestId: string,\n"
+              "  decision: \"approve\" | \"reject\",\n"
+              "): Promise<void> {\n"
+              "  return queueDriveOperation(async () => {"
+          )
+          new_rd = (
+              "export async function recordSharedChangeDecision(\n"
+              "  requestId: string,\n"
+              "  decision: \"approve\" | \"reject\",\n"
+              "): Promise<void> {\n"
+              "  // Approvals bypass the bulk Master upload queue so LTE uploads cannot block them.\n"
+              "  return (async () => {"
+          )
+          if old_rd in g:
+              g = g.replace(old_rd, new_rd, 1)
+              end_marker = (
+                  "    if (verified?.requestId !== requestId || verified?.decision !== decision || verified?.workspaceId !== status.workspaceId) {\n"
+                  "      throw new Error(\"The decision event could not be verified. Refresh the request list before trying again.\");\n"
+                  "    }\n"
+                  "  });\n"
+                  "}"
+              )
+              end_new = (
+                  "    if (verified?.requestId !== requestId || verified?.decision !== decision || verified?.workspaceId !== status.workspaceId) {\n"
+                  "      throw new Error(\"The decision event could not be verified. Refresh the request list before trying again.\");\n"
+                  "    }\n"
+                  "  })();\n"
+                  "}"
+              )
+              if end_marker in g:
+                  g = g.replace(end_marker, end_new, 1)
+                  n += 1
+                  print("decision bypass queue")
+
+          old_sub = (
+              "export async function submitSharedChangeRequest(\n"
+              "  changedTables: string[],\n"
+              "  onProgress?: (stage: string) => void,\n"
+              "): Promise<any> {\n"
+              "  return queueDriveOperation(async () => {"
+          )
+          new_sub = (
+              "export async function submitSharedChangeRequest(\n"
+              "  changedTables: string[],\n"
+              "  onProgress?: (stage: string) => void,\n"
+              "): Promise<any> {\n"
+              "  // Staff requests bypass stuck Master H2 uploads.\n"
+              "  return (async () => {"
+          )
+          if old_sub in g:
+              g = g.replace(old_sub, new_sub, 1)
+              idx = g.find("Staff requests bypass")
+              tail = g[idx:]
+              k = tail.find("  }, onProgress);")
+              if k >= 0:
+                  g = g[:idx] + tail[:k] + "  })();" + tail[k + len("  }, onProgress);"):]
+                  n += 1
+                  print("submit bypass queue")
+
+          old_base = (
+              "  const existing = await findBackupByName(currentMonthName);\n"
+              "  const localSnapshotVersion = String((await storage.secureGet(MASTER_LOCAL_SNAPSHOT_VERSION_KEY, \"\")) || \"\");\n"
+              "  if (existing?.id && localSnapshotVersion === \"1\") {\n"
+              "    const cursor = String((await storage.secureGet(MONTH_ARCHIVE_CURSOR_KEY, \"\")) || \"\");\n"
+              "    if (!/^\\d{4}-\\d{2}$/.test(cursor)) await storage.secureSet(MONTH_ARCHIVE_CURSOR_KEY, monthKeyFromDate(new Date()));\n"
+              "    return { skipped: true, name: currentMonthName };\n"
+              "  }"
+          )
+          new_base = (
+              "  const existing = await findBackupByName(currentMonthName);\n"
+              "  const localSnapshotVersion = String((await storage.secureGet(MASTER_LOCAL_SNAPSHOT_VERSION_KEY, \"\")) || \"\");\n"
+              "  // Master already on Drive → adopt it. Do not re-upload multi-hundred-MB H1/H2 Master on every open.\n"
+              "  if (existing?.id) {\n"
+              "    if (localSnapshotVersion !== \"1\") {\n"
+              "      try {\n"
+              "        await commitIncrementalSnapshotCache(String(existing.id) + \":\" + String(existing.modifiedTime || \"\"));\n"
+              "        await storage.secureSet(MASTER_LOCAL_SNAPSHOT_VERSION_KEY, \"1\");\n"
+              "      } catch {}\n"
+              "    }\n"
+              "    const cursor = String((await storage.secureGet(MONTH_ARCHIVE_CURSOR_KEY, \"\")) || \"\");\n"
+              "    if (!/^\\d{4}-\\d{2}$/.test(cursor)) await storage.secureSet(MONTH_ARCHIVE_CURSOR_KEY, monthKeyFromDate(new Date()));\n"
+              "    return { skipped: true, name: currentMonthName, baselineCreated: false };\n"
+              "  }"
+          )
+          if old_base in g:
+              g = g.replace(old_base, new_base, 1)
+              n += 1
+              print("skip master reupload")
+          elif "Do not re-upload multi-hundred-MB" in g:
+              print("master skip already present")
+          else:
+              print("WARN baseline pattern missing")
+
+          if "if (now - lastProgressAt > 150000)" in g:
+              g = g.replace("if (now - lastProgressAt > 150000)", "if (now - lastProgressAt > 600000)", 1)
+              g = g.replace("no progress for 2.5 minutes", "no progress for 10 minutes", 1)
+              n += 1
+              print("stall 10m")
+
           if g != original:
               p.write_text(g)
-              print("wrote", len(g))
+              print("wrote", len(g), "n=", n)
           else:
-              print("no changes")
+              print("no file change n=", n)
           PY
 
       - name: TypeScript validation
