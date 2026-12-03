@@ -616,27 +616,42 @@ async function createBackupData(filter: BackupFilter = { type: "all" }, onProgre
      ? (() => { const bounds = halfYearMonthBounds(filter.value); return historyAll.filter((h:any) => selectedPatientIds.has(String(h.patient_id)) && String(h.created_at || "").slice(0,7) >= bounds.start && String(h.created_at || "").slice(0,7) <= bounds.end); })()
      : historyAll.filter((h:any)=>selectedPatientIds.has(String(h.patient_id)) && String(h.created_at || "").startsWith(String(filter.value || "")));
  const embeddedHistory:any[]=[];
+ // Fast path for incremental/delta backups: no photo embedding and no per-row UI yields.
+ // The old loop walked 1000+ rows with setTimeout(0) every 3 rows and looked "stuck".
+ if (!includePatientImages) {
+   if (history.length) onProgress?.("Reading patient history…");
+   const idList = history.map((h: any) => h.id);
+   const byId = new Map<string, any>();
+   for (let offset = 0; offset < idList.length; offset += 400) {
+     const chunk = idList.slice(offset, offset + 400);
+     const placeholders = chunk.map(() => "?").join(",");
+     const rows = db.getAllSync<any>(
+       `SELECT id, CASE WHEN json_valid(snapshot_json) THEN json_remove(snapshot_json, '$.photos', '$.photos_json', '$.photoUri', '$.photo_uri', '$.patient.photos', '$.patient.photos_json', '$.patient.photoUri', '$.patient.photo_uri') ELSE '{}' END AS snapshot_json FROM patient_history WHERE id IN (${placeholders})`,
+       chunk
+     );
+     for (const row of rows) byId.set(String(row.id), row);
+   }
+   for (const h of history) {
+     const snap = byId.get(String(h.id));
+     const rawSnapshot = String(snap?.snapshot_json || "{}");
+     try {
+       const snapshot = JSON.parse(rawSnapshot || "{}");
+       embeddedHistory.push({ ...h, snapshot_json: JSON.stringify(stripPatientPhotosDeep(snapshot)) });
+     } catch {
+       embeddedHistory.push({ ...h, snapshot_json: "{}" });
+     }
+   }
+ } else {
  onProgress?.("Processing patient history images… 0/" + history.length);
  for (let historyIndex = 0; historyIndex < history.length; historyIndex++) {
    const h = history[historyIndex];
    if (historyIndex % 3 === 0) {
      onProgress?.("Processing patient history… " + (historyIndex + 1) + "/" + history.length);
-     // Yield to React Native so the progress message and cancel/back UI remain responsive.
      await new Promise<void>((resolve) => setTimeout(resolve, 0));
    }
-   const snapshotSelect = includePatientImages
-     ? "snapshot_json"
-     : "CASE WHEN json_valid(snapshot_json) THEN json_remove(snapshot_json, '$.photos', '$.photos_json', '$.photoUri', '$.photo_uri', '$.patient.photos', '$.patient.photos_json', '$.patient.photoUri', '$.patient.photo_uri') ELSE '{}' END AS snapshot_json";
+   const snapshotSelect = "snapshot_json";
    const snapshotRow = db.getFirstSync<any>(`SELECT ${snapshotSelect} FROM patient_history WHERE id=?`, [h.id]);
    const rawSnapshot = String(snapshotRow?.snapshot_json || "");
-   if (!includePatientImages) {
-     try {
-       const snapshot = JSON.parse(rawSnapshot || "{}");
-       embeddedHistory.push({ ...h, snapshot_json: JSON.stringify(stripPatientPhotosDeep(snapshot)) });
-     } catch { embeddedHistory.push({ ...h, snapshot_json: "{}" }); }
-     h.snapshot_json = "";
-     continue;
-   }
 
    const historySourceSignature = rowImageSignature({ snapshot_json: rawSnapshot });
    const historySignatureKey = "images:patientHistory:" + String(h.id);
@@ -686,6 +701,7 @@ async function createBackupData(filter: BackupFilter = { type: "all" }, onProgre
      embeddedHistory.push({ ...h, snapshot_json: rawSnapshot });
    }
  }
+ } // end includePatientImages image path
 
  const trashSourceRows = include("trash") ? await (async () => {
    const all = await getAllSyncPaged<any>("SELECT id,kind,title,deleted_at,expires_at,deleted_by FROM deleted_records ORDER BY deleted_at DESC, id ASC", [], 50);
@@ -1213,11 +1229,9 @@ export async function exportIncrementalBackupData(changedTables: string[], onPro
  const canDiff = !!previous;
  // Patient photos are maintained as separate per-patient PDFs. Legacy photo
  // signatures must never force the entire patient table into each incremental sync.
- const cachedHistoryPhotos = !!previous && Object.keys(previous.photoSources || {}).some((key) => key.startsWith("images:patientHistory:"));
- const tables = Array.from(new Set([
-   ...requestedTables,
-   ...(cachedHistoryPhotos ? ["patientHistory"] : []),
- ])).filter((name) => allowed.has(name));
+ // Do NOT force patientHistory into every incremental just because photo signatures exist.
+ // That made every sync walk 1000+ history rows even when history did not change.
+ const tables = Array.from(new Set(requestedTables)).filter((name) => allowed.has(name));
  const backup = await createBackupData(
   { type: "all" }, onProgress, tables,
   canDiff ? previous!.tables.patients : undefined,

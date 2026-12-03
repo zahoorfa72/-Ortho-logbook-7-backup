@@ -2971,6 +2971,20 @@ async function backupIncrementalToGoogleDriveUnlocked(changedTables: string[], o
     return { ...migrated, skipped: false, baselineCreated: true, completedAt: new Date().toISOString(), name: currentMonthName, accountEmail: getConnectedGoogleAccount(), snapshotFailures: [] };
   }
 
+  // CRITICAL: If the local delta has no row/settings changes, do NOT download
+  // the full master and do NOT walk every SQLite ID. That loop caused endless
+  // Downloading master 0.0 MB + Processing patient history on LTE.
+  if (!hasPotentialChanges) {
+    await commitIncrementalSnapshotCache(baselineKey);
+    onProgress?.("No local record changes to upload");
+    return {
+      skipped: true,
+      completedAt: new Date().toISOString(),
+      name: "No changes",
+      accountEmail: getConnectedGoogleAccount(),
+    };
+  }
+
   // Apply every change directly to the SAME six-month master file. Do not
   // create separate change-journal backup files. A legacy journal from an
   // earlier app version is merged once and removed only after verification.
@@ -3002,29 +3016,33 @@ async function backupIncrementalToGoogleDriveUnlocked(changedTables: string[], o
     return rows > 0 || deleted > 0;
   });
 
-  // Repair an incomplete master even if the incremental cache incorrectly says
-  // that there are no changes. Compare every local SQLite row ID with the master
-  // before applying deltas; this catches older uploads that stopped after only
-  // part of the patient/table data was serialized.
+  // Lightweight completeness check only (no full ID walk every sync).
+  // Full per-row ID audit was downloading/rebuilding the master on every open on LTE.
   initializeDatabase({ skipInventoryReset: true });
-  const localTableNames: Array<[string, string]> = [
-    ["patients", "patients"], ["procedures", "procedures"],
-    ["inventoryCategories", "inventory_categories"], ["inventory", "inventory"],
-    ["patientImplants", "patient_implants"], ["patientCustomFields", "patient_custom_fields"],
-    ["implantRecords", "implant_records"], ["expenses", "expenses"], ["users", "users"],
-    ["patientHistory", "patient_history"], ["inventoryMovements", "inventory_movements"],
-    ["inventoryPurchaseReceipts", "inventory_purchase_receipts"], ["stockReceipts", "stock_receipts"],
-    ["trash", "deleted_records"],
-  ];
   const missingLocalRows: string[] = REQUIRED_MASTER_TABLES.filter((table) => !Array.isArray(master[table]));
   if (!Array.isArray(master.patientImageArchives) || !master.photoAssets || typeof master.photoAssets !== "object") {
     missingLocalRows.push("patientImageArchives/photoAssets");
   }
-  for (const [backupTable, sqlTable] of localTableNames) {
-    const localIds = db.getAllSync<any>("SELECT id FROM " + sqlTable).map((row: any) => String(row.id ?? "")).filter(Boolean);
-    const masterIds = new Set<string>((Array.isArray(master[backupTable]) ? master[backupTable] : [])
-      .map((row: any) => String(row?.id ?? "")).filter(Boolean));
-    if (localIds.some((id: string) => !masterIds.has(id))) missingLocalRows.push(backupTable);
+  // Run expensive per-row repair at most once per day.
+  const lastFullAudit = String((await storage.secureGet("ortho_master_full_audit_at", "")) || "");
+  const auditAgeMs = lastFullAudit ? (Date.now() - Date.parse(lastFullAudit)) : Number.POSITIVE_INFINITY;
+  if (!(Number.isFinite(auditAgeMs) && auditAgeMs < 24 * 60 * 60 * 1000)) {
+    const localTableNames: Array<[string, string]> = [
+      ["patients", "patients"], ["procedures", "procedures"],
+      ["inventoryCategories", "inventory_categories"], ["inventory", "inventory"],
+      ["patientImplants", "patient_implants"], ["patientCustomFields", "patient_custom_fields"],
+      ["implantRecords", "implant_records"], ["expenses", "expenses"], ["users", "users"],
+      ["patientHistory", "patient_history"], ["inventoryMovements", "inventory_movements"],
+      ["inventoryPurchaseReceipts", "inventory_purchase_receipts"], ["stockReceipts", "stock_receipts"],
+      ["trash", "deleted_records"],
+    ];
+    for (const [backupTable, sqlTable] of localTableNames) {
+      const localIds = db.getAllSync<any>("SELECT id FROM " + sqlTable).map((row: any) => String(row.id ?? "")).filter(Boolean);
+      const masterIds = new Set<string>((Array.isArray(master[backupTable]) ? master[backupTable] : [])
+        .map((row: any) => String(row?.id ?? "")).filter(Boolean));
+      if (localIds.some((id: string) => !masterIds.has(id))) missingLocalRows.push(backupTable);
+    }
+    try { await storage.secureSet("ortho_master_full_audit_at", new Date().toISOString()); } catch {}
   }
   const missingSettings = !master.appSettings || typeof master.appSettings !== "object" ||
     !Object.prototype.hasOwnProperty.call(master, "branding");
