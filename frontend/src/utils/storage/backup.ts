@@ -427,6 +427,22 @@ function stripDriveOcrText(value: any, parentKey = ""): any {
  return result;
 }
 
+// Page large metadata-only SQLite reads to avoid Android CursorWindow/native
+// allocation spikes on long-running clinical histories. Results remain ordered
+// and the event loop gets a chance to release transient native allocations.
+async function getAllSyncPaged<T = any>(sql: string, args: any[] = [], pageSize = 100): Promise<T[]> {
+ const rows: T[] = [];
+ let offset = 0;
+ while (true) {
+  const page = db.getAllSync<T>(sql + " LIMIT ? OFFSET ?", [...args, pageSize, offset]);
+  rows.push(...page);
+  if (page.length < pageSize) break;
+  offset += page.length;
+  await new Promise<void>((resolve) => setTimeout(resolve, 0));
+ }
+ return rows;
+}
+
 async function createBackupData(filter: BackupFilter = { type: "all" }, onProgress?: (stage: string) => void, changedTables?: string[], previousPatientRows?: any[], previousPhotoSources?: Record<string, string>, includePatientImages = true, includeAttachedImages = true, includeDriveFallbackForUnverifiedPdfs = false):Promise<BackupData>{
  initializeDatabase();
  if (includePatientImages && filter.type === "all" && (!changedTables || changedTables.includes("patients"))) await archiveEligiblePatientImages(onProgress);
@@ -593,7 +609,7 @@ async function createBackupData(filter: BackupFilter = { type: "all" }, onProgre
  }
 
  onProgress?.("Patient photos prepared; reading historical reports…");
- const historyAll=include("patientHistory") ? db.getAllSync<any>("SELECT id,patient_id,user_id,action,created_at FROM patient_history ORDER BY created_at ASC") : [];
+ const historyAll=include("patientHistory") ? await getAllSyncPaged<any>("SELECT id,patient_id,user_id,action,created_at FROM patient_history ORDER BY created_at ASC, id ASC", [], 75) : [];
  const history=filter.type==="all" ? historyAll : filter.type === "month" || filter.type === "year"
    ? historyAll.filter((h:any)=>String(h.created_at || "").startsWith(String(filter.value || "") + "-"))
    : filter.type === "halfyear"
@@ -672,7 +688,7 @@ async function createBackupData(filter: BackupFilter = { type: "all" }, onProgre
  }
 
  const trashSourceRows = include("trash") ? (() => {
-   const all = db.getAllSync<any>("SELECT id,kind,title,deleted_at,expires_at,deleted_by FROM deleted_records ORDER BY deleted_at DESC");
+   const all = await getAllSyncPaged<any>("SELECT id,kind,title,deleted_at,expires_at,deleted_by FROM deleted_records ORDER BY deleted_at DESC, id ASC", [], 50);
    if (filter.type === "all") return all;
    if (filter.type === "halfyear") { const bounds = halfYearMonthBounds(filter.value); return all.filter((row:any) => String(row.deleted_at || "").slice(0,7) >= bounds.start && String(row.deleted_at || "").slice(0,7) <= bounds.end); }
    const prefix = String(filter.value || "");
