@@ -82,7 +82,7 @@ export function pullApprovedSharedChanges(): Promise<boolean> {
       console.warn("[drive-shared] approved changes not pulled:", details);
       const waiting = /waiting for approval|finishing this phone/i.test(details);
       const incomplete = /baseline is incomplete|incomplete/i.test(details);
-      const stalled = /no progress for|timed out|download made no progress/i.test(details);
+      const stalled = /no progress for|timed out|download made no progress|size changed before upload|Backup file is missing/i.test(details);
       setDriveSyncState({
         phase: waiting || incomplete || stalled ? "waiting" : "error",
         updates: 0,
@@ -352,7 +352,7 @@ async function runBackup(options: { verifyPatientPdfs?: boolean } = {}): Promise
     await persistPendingTables();
     const details = error instanceof Error ? error.message : String(error || "Unknown error");
     console.warn("[drive-auto-backup] sync failed:", details);
-    const stalled = /no progress for|timed out|download made no progress/i.test(details);
+    const stalled = /no progress for|timed out|download made no progress|size changed before upload|Backup file is missing/i.test(details);
     setDriveSyncState({
       phase: stalled ? "waiting" : "error",
       updates: pendingTables.size,
@@ -413,10 +413,11 @@ export function startAutomaticDriveBackup() {
   void registerBackgroundSyncTask();
   void checkSharedWorkspaceUpdates();
   void loadPendingTables().then(async () => {
-    const lastSuccessfulBackup = await getLastDriveBackupStatus();
-    if (!pendingTables.size && !lastSuccessfulBackup) ALL_SYNC_TABLES.forEach((name) => pendingTables.add(name));
+    // Only upload when real local edits are queued. Do not reseed every table on
+    // each app open — that creates needless Drive traffic and request spam.
     await persistPendingTables();
-    scheduleBackup();
+    if (pendingTables.size) scheduleBackup();
+    else void checkSharedWorkspaceUpdates();
   });
   const subscription = SQLite.addDatabaseChangeListener((event: any) => {
     const changedTable = tableMap[String(event?.tableName || "")];
