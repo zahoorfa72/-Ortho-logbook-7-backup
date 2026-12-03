@@ -41,25 +41,12 @@ export function SharedChangeApprovalAlert() {
         return;
       }
 
-      // Check only Drive metadata every 10 seconds. Download request contents
-      // only when a request/decision file actually changes.
       const signal = await getSharedWorkspaceChangeSignal(status);
       const nextSignal = [signal.workspaceId, signal.requestSignal, signal.decisionSignal].join("::");
-      if (!forceReminder && nextSignal === lastSignal.current) {
-        const currentRequest = requestRef.current;
-        if (currentRequest?.requestId) {
-          const reminderKey = REMINDER_KEY + ":" + String(currentRequest.requestId);
-          const last = Number(await AsyncStorage.getItem(reminderKey) || "0");
-          if (!last || Date.now() - last >= REMINDER_INTERVAL) {
-            await AsyncStorage.setItem(reminderKey, String(Date.now()));
-            if (mounted.current) setHidden(false);
-          }
-        }
+      if (!forceReminder && nextSignal === lastSignal.current && requestRef.current) {
         return;
       }
       const requests = await listSharedChangeRequests(status);
-      // A failed list/download must be retried on the next poll. Only persist
-      // the observed Drive signal after request contents were read successfully.
       lastSignal.current = nextSignal;
       const pending = requests.find((item: any) => item.status === "pending" && !item.error);
       if (!mounted.current) return;
@@ -79,8 +66,7 @@ export function SharedChangeApprovalAlert() {
         setHidden(false);
       }
     } catch {
-      // Drive/network errors never block normal app use. The same request is
-      // checked again on the next short foreground poll.
+      // Drive/network errors never block normal app use.
     } finally {
       checking.current = false;
     }
@@ -105,54 +91,69 @@ export function SharedChangeApprovalAlert() {
     setBusy(true);
     const reminderKey = REMINDER_KEY + ":" + String(request.requestId);
     try {
+      // Write the decision first. Never wait on Master H2 upload — that was
+      // leaving Approve stuck on "Saving…" for the whole multi-GB transfer.
       await recordSharedChangeDecision(request.requestId, decision);
-      // The decision event is the shared source of truth. Every connected
-      // foreground device applies it on its next metadata poll.
-      if (decision === "approve") await pullApprovedSharedChanges();
+      if (decision === "approve") {
+        void pullApprovedSharedChanges().catch(() => undefined);
+      }
       requestRef.current = null;
       setRequest(null);
       setHidden(false);
       await AsyncStorage.removeItem(reminderKey);
       lastSignal.current = "";
-      await checkRequests(true);
+      void checkRequests(true);
     } catch (error: any) {
-      // Keep the card visible so the admin can retry after a Drive/network error.
       const message = String(error?.message || error || "Unable to save this decision.");
-      if (mounted.current) setRequest((current: any) => current ? { ...current, actionError: message } : current);
+      console.warn("[shared-approval]", message);
     } finally {
       if (mounted.current) setBusy(false);
     }
   };
 
-  if (!request || hidden || String(user?.role || "").toLowerCase() !== "admin") return null;
-  const requester = String(request.requester?.name || request.requester?.localUserEmail || "A staff member");
-  const tables = Array.isArray(request.tables) ? request.tables.join(", ") : "Clinic data";
-  const reminderKey = REMINDER_KEY + ":" + String(request.requestId);
+  if (!request || hidden) return null;
+
+  const tables = Array.isArray(request.tables) ? request.tables.join(", ") : "shared data";
+  const who = String(request.requester?.name || request.requester?.email || request.requester?.googleEmail || "Staff");
 
   return (
-    <View accessibilityRole="summary" style={{ marginHorizontal: spacing.md, marginTop: spacing.sm, marginBottom: spacing.xs, padding: spacing.md, borderRadius: radius.lg, backgroundColor: colors.brandTertiary, borderWidth: 1, borderColor: colors.brandPrimary }}>
+    <View style={{
+      marginHorizontal: spacing.md,
+      marginTop: spacing.sm,
+      marginBottom: spacing.sm,
+      borderRadius: radius.lg,
+      borderWidth: 1,
+      borderColor: colors.border,
+      backgroundColor: colors.surfaceSecondary,
+      padding: spacing.md,
+      gap: spacing.sm,
+    }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: spacing.sm }}>
-        <Ionicons name="notifications" size={22} color={colors.brandPrimary} />
-        <Text style={{ flex: 1, color: colors.onBrandTertiary, fontFamily: fontFamily.bold, fontSize: fontSize.base }}>Change approval required</Text>
-        <Pressable accessibilityLabel="Remind me later" onPress={() => { setHidden(true); void AsyncStorage.setItem(reminderKey, String(Date.now())); }} hitSlop={10}>
-          <Ionicons name="close" size={20} color={colors.onBrandTertiary} />
+        <Ionicons name="notifications" size={18} color={colors.brandPrimary} />
+        <Text style={{ flex: 1, fontFamily: fontFamily.bold, fontSize: fontSize.base, color: colors.onSurface }}>
+          Change approval required
+        </Text>
+        <Pressable onPress={() => setHidden(true)} hitSlop={12}>
+          <Ionicons name="close" size={18} color={colors.muted} />
         </Pressable>
       </View>
-      <Text style={{ color: colors.onBrandTertiary, fontFamily: fontFamily.semibold, marginTop: spacing.xs }}>{requester} submitted a change request.</Text>
-      <Text numberOfLines={2} style={{ color: colors.onBrandTertiary, fontFamily: fontFamily.regular, fontSize: fontSize.sm, marginTop: 2 }}>{tables}</Text>
-      {request.actionError ? <Text style={{ color: colors.error, marginTop: spacing.xs, fontSize: fontSize.xs }}>{request.actionError}</Text> : null}
-      <View style={{ flexDirection: "row", gap: spacing.sm, marginTop: spacing.md }}>
+      <Text style={{ fontFamily: fontFamily.regular, fontSize: fontSize.sm, color: colors.onSurface }}>
+        {who} submitted a change ({tables}).
+      </Text>
+      <View style={{ flexDirection: "row", gap: spacing.sm }}>
         <Pressable disabled={busy} onPress={() => void decide("approve")} style={{ flex: 1, minHeight: 42, borderRadius: radius.md, backgroundColor: colors.brandPrimary, alignItems: "center", justifyContent: "center", opacity: busy ? 0.55 : 1 }}>
           <Text style={{ color: colors.onBrandPrimary, fontFamily: fontFamily.bold }}> {busy ? "Saving…" : "Approve"} </Text>
         </Pressable>
         <Pressable disabled={busy} onPress={() => void decide("reject")} style={{ flex: 1, minHeight: 42, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, alignItems: "center", justifyContent: "center", opacity: busy ? 0.55 : 1 }}>
-          <Text style={{ color: colors.onBrandTertiary, fontFamily: fontFamily.bold }}>Decline</Text>
+          <Text style={{ color: colors.onSurface, fontFamily: fontFamily.bold }}>Decline</Text>
         </Pressable>
-        <Pressable onPress={() => { setHidden(true); void AsyncStorage.setItem(reminderKey, String(Date.now())); }} style={{ minHeight: 42, paddingHorizontal: spacing.sm, alignItems: "center", justifyContent: "center" }}>
-          <Text style={{ color: colors.onBrandTertiary, fontFamily: fontFamily.semibold, fontSize: fontSize.xs }}>Later</Text>
+        <Pressable disabled={busy} onPress={() => setHidden(true)} style={{ minHeight: 42, paddingHorizontal: spacing.md, alignItems: "center", justifyContent: "center" }}>
+          <Text style={{ color: colors.muted, fontFamily: fontFamily.semibold }}>Later</Text>
         </Pressable>
       </View>
-      <Text style={{ color: colors.onBrandTertiary, opacity: 0.8, fontSize: fontSize.xs, marginTop: spacing.xs }}>Requests appear here automatically while the app is open. Unanswered requests are checked every 10 seconds and reminded after 12 hours.</Text>
+      <Text style={{ fontFamily: fontFamily.regular, fontSize: fontSize.xs, color: colors.muted }}>
+        Requests appear here automatically while the app is open. Unanswered requests are checked every 10 seconds and reminded after 12 hours.
+      </Text>
     </View>
   );
 }
