@@ -1,3 +1,4 @@
+// Master H2 rebuild loop is blocked in google-drive baseline; do not reseed full tables on open.
 import * as SQLite from "expo-sqlite";
 import * as BackgroundTask from "expo-background-task";
 import * as TaskManager from "expo-task-manager";
@@ -413,8 +414,6 @@ export function startAutomaticDriveBackup() {
   void registerBackgroundSyncTask();
   void checkSharedWorkspaceUpdates();
   void loadPendingTables().then(async () => {
-    // Only upload when real local edits are queued. Do not reseed every table on
-    // each app open — that creates needless Drive traffic and request spam.
     await persistPendingTables();
     if (pendingTables.size) scheduleBackup();
     else void checkSharedWorkspaceUpdates();
