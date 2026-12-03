@@ -1,0 +1,274 @@
+name: Fix endless sync loop
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/fix-sync-loop.yml
+
+permissions:
+  contents: write
+
+concurrency:
+  group: fix-sync-loop
+  cancel-in-progress: true
+
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Patch backup.ts and google-drive.ts
+        run: |
+          set -euo pipefail
+          python3 <<'PY'
+          from pathlib import Path
+
+          b_path = Path("frontend/src/utils/storage/backup.ts")
+          g_path = Path("frontend/src/utils/storage/google-drive.ts")
+          b = b_path.read_text()
+          g = g_path.read_text()
+          n = 0
+
+          old_force = (
+              " const cachedHistoryPhotos = !!previous && Object.keys(previous.photoSources || {}).some((key) => key.startsWith(\"images:patientHistory:\"));\n"
+              " const tables = Array.from(new Set([\n"
+              "   ...requestedTables,\n"
+              "   ...(cachedHistoryPhotos ? [\"patientHistory\"] : []),\n"
+              " ])).filter((name) => allowed.has(name));"
+          )
+          new_force = (
+              " // Do NOT force patientHistory into every incremental just because photo signatures exist.\n"
+              " // That made every sync walk 1000+ history rows even when history did not change.\n"
+              " const tables = Array.from(new Set(requestedTables)).filter((name) => allowed.has(name));"
+          )
+          if old_force in b:
+              b = b.replace(old_force, new_force, 1)
+              n += 1
+              print("force-history-removed")
+          elif "Do NOT force patientHistory into every incremental" in b:
+              print("force-history already fixed")
+          else:
+              print("WARN force-history pattern missing")
+
+          old_hist = (
+              " const embeddedHistory:any[]=[];\n"
+              " onProgress?.(\"Processing patient history images… 0/\" + history.length);\n"
+              " for (let historyIndex = 0; historyIndex < history.length; historyIndex++) {\n"
+              "   const h = history[historyIndex];\n"
+              "   if (historyIndex % 3 === 0) {\n"
+              "     onProgress?.(\"Processing patient history… \" + (historyIndex + 1) + \"/\" + history.length);\n"
+              "     // Yield to React Native so the progress message and cancel/back UI remain responsive.\n"
+              "     await new Promise<void>((resolve) => setTimeout(resolve, 0));\n"
+              "   }\n"
+              "   const snapshotSelect = includePatientImages\n"
+              "     ? \"snapshot_json\"\n"
+              "     : \"CASE WHEN json_valid(snapshot_json) THEN json_remove(snapshot_json, '$.photos', '$.photos_json', '$.photoUri', '$.photo_uri', '$.patient.photos', '$.patient.photos_json', '$.patient.photoUri', '$.patient.photo_uri') ELSE '{}' END AS snapshot_json\";\n"
+              "   const snapshotRow = db.getFirstSync<any>(`SELECT ${snapshotSelect} FROM patient_history WHERE id=?`, [h.id]);\n"
+              "   const rawSnapshot = String(snapshotRow?.snapshot_json || \"\");\n"
+              "   if (!includePatientImages) {\n"
+              "     try {\n"
+              "       const snapshot = JSON.parse(rawSnapshot || \"{}\");\n"
+              "       embeddedHistory.push({ ...h, snapshot_json: JSON.stringify(stripPatientPhotosDeep(snapshot)) });\n"
+              "     } catch { embeddedHistory.push({ ...h, snapshot_json: \"{}\" }); }\n"
+              "     h.snapshot_json = \"\";\n"
+              "     continue;\n"
+              "   }"
+          )
+          new_hist = (
+              " const embeddedHistory:any[]=[];\n"
+              " // Fast path for incremental/delta backups: no photo embedding and no per-row UI yields.\n"
+              " // The old loop walked 1000+ rows with setTimeout(0) every 3 rows and looked \"stuck\".\n"
+              " if (!includePatientImages) {\n"
+              "   if (history.length) onProgress?.(\"Reading patient history…\");\n"
+              "   const idList = history.map((h: any) => h.id);\n"
+              "   const byId = new Map<string, any>();\n"
+              "   for (let offset = 0; offset < idList.length; offset += 400) {\n"
+              "     const chunk = idList.slice(offset, offset + 400);\n"
+              "     const placeholders = chunk.map(() => \"?\").join(\",\");\n"
+              "     const rows = db.getAllSync<any>(\n"
+              "       `SELECT id, CASE WHEN json_valid(snapshot_json) THEN json_remove(snapshot_json, '$.photos', '$.photos_json', '$.photoUri', '$.photo_uri', '$.patient.photos', '$.patient.photos_json', '$.patient.photoUri', '$.patient.photo_uri') ELSE '{}' END AS snapshot_json FROM patient_history WHERE id IN (${placeholders})`,\n"
+              "       chunk\n"
+              "     );\n"
+              "     for (const row of rows) byId.set(String(row.id), row);\n"
+              "   }\n"
+              "   for (const h of history) {\n"
+              "     const snap = byId.get(String(h.id));\n"
+              "     const rawSnapshot = String(snap?.snapshot_json || \"{}\");\n"
+              "     try {\n"
+              "       const snapshot = JSON.parse(rawSnapshot || \"{}\");\n"
+              "       embeddedHistory.push({ ...h, snapshot_json: JSON.stringify(stripPatientPhotosDeep(snapshot)) });\n"
+              "     } catch {\n"
+              "       embeddedHistory.push({ ...h, snapshot_json: \"{}\" });\n"
+              "     }\n"
+              "   }\n"
+              " } else {\n"
+              " onProgress?.(\"Processing patient history images… 0/\" + history.length);\n"
+              " for (let historyIndex = 0; historyIndex < history.length; historyIndex++) {\n"
+              "   const h = history[historyIndex];\n"
+              "   if (historyIndex % 3 === 0) {\n"
+              "     onProgress?.(\"Processing patient history… \" + (historyIndex + 1) + \"/\" + history.length);\n"
+              "     await new Promise<void>((resolve) => setTimeout(resolve, 0));\n"
+              "   }\n"
+              "   const snapshotSelect = \"snapshot_json\";\n"
+              "   const snapshotRow = db.getFirstSync<any>(`SELECT ${snapshotSelect} FROM patient_history WHERE id=?`, [h.id]);\n"
+              "   const rawSnapshot = String(snapshotRow?.snapshot_json || \"\");"
+          )
+          if old_hist in b:
+              b = b.replace(old_hist, new_hist, 1)
+              n += 1
+              print("fast-history")
+              # close else after image for-loop
+              close_old = (
+                  "   } catch {\n"
+                  "     embeddedHistory.push({ ...h, snapshot_json: rawSnapshot });\n"
+                  "   }\n"
+                  " }\n"
+                  "\n"
+                  " const trashSourceRows = include(\"trash\")"
+              )
+              close_new = (
+                  "   } catch {\n"
+                  "     embeddedHistory.push({ ...h, snapshot_json: rawSnapshot });\n"
+                  "   }\n"
+                  " }\n"
+                  " } // end includePatientImages image path\n"
+                  "\n"
+                  " const trashSourceRows = include(\"trash\")"
+              )
+              if close_old in b:
+                  b = b.replace(close_old, close_new, 1)
+                  n += 1
+                  print("history-else-closed")
+              else:
+                  print("WARN history close missing")
+          elif "Fast path for incremental/delta backups" in b:
+              print("fast-history already fixed")
+          else:
+              print("WARN hist pattern missing")
+
+          old_g = (
+              "  // Apply every change directly to the SAME six-month master file. Do not\n"
+              "  // create separate change-journal backup files. A legacy journal from an\n"
+              "  // earlier app version is merged once and removed only after verification.\n"
+              "  onProgress?.(\"Updating the existing six-month master with changed records…\");\n"
+              "  const master = await downloadDriveJsonValidated(String(base.id), onProgress);"
+          )
+          new_g = (
+              "  // CRITICAL: If the local delta has no row/settings changes, do NOT download\n"
+              "  // the full master and do NOT walk every SQLite ID. That loop caused endless\n"
+              "  // Downloading master 0.0 MB + Processing patient history on LTE.\n"
+              "  if (!hasPotentialChanges) {\n"
+              "    await commitIncrementalSnapshotCache(baselineKey);\n"
+              "    onProgress?.(\"No local record changes to upload\");\n"
+              "    return {\n"
+              "      skipped: true,\n"
+              "      completedAt: new Date().toISOString(),\n"
+              "      name: \"No changes\",\n"
+              "      accountEmail: getConnectedGoogleAccount(),\n"
+              "    };\n"
+              "  }\n"
+              "\n"
+              "  // Apply every change directly to the SAME six-month master file. Do not\n"
+              "  // create separate change-journal backup files. A legacy journal from an\n"
+              "  // earlier app version is merged once and removed only after verification.\n"
+              "  onProgress?.(\"Updating the existing six-month master with changed records…\");\n"
+              "  const master = await downloadDriveJsonValidated(String(base.id), onProgress);"
+          )
+          if old_g in g:
+              g = g.replace(old_g, new_g, 1)
+              n += 1
+              print("early-skip")
+          elif "If the local delta has no row/settings changes, do NOT download" in g:
+              print("early-skip already fixed")
+          else:
+              print("WARN early-skip pattern missing")
+
+          old_audit = (
+              "  // Repair an incomplete master even if the incremental cache incorrectly says\n"
+              "  // that there are no changes. Compare every local SQLite row ID with the master\n"
+              "  // before applying deltas; this catches older uploads that stopped after only\n"
+              "  // part of the patient/table data was serialized.\n"
+              "  initializeDatabase({ skipInventoryReset: true });\n"
+              "  const localTableNames: Array<[string, string]> = [\n"
+              "    [\"patients\", \"patients\"], [\"procedures\", \"procedures\"],\n"
+              "    [\"inventoryCategories\", \"inventory_categories\"], [\"inventory\", \"inventory\"],\n"
+              "    [\"patientImplants\", \"patient_implants\"], [\"patientCustomFields\", \"patient_custom_fields\"],\n"
+              "    [\"implantRecords\", \"implant_records\"], [\"expenses\", \"expenses\"], [\"users\", \"users\"],\n"
+              "    [\"patientHistory\", \"patient_history\"], [\"inventoryMovements\", \"inventory_movements\"],\n"
+              "    [\"inventoryPurchaseReceipts\", \"inventory_purchase_receipts\"], [\"stockReceipts\", \"stock_receipts\"],\n"
+              "    [\"trash\", \"deleted_records\"],\n"
+              "  ];\n"
+              "  const missingLocalRows: string[] = REQUIRED_MASTER_TABLES.filter((table) => !Array.isArray(master[table]));\n"
+              "  if (!Array.isArray(master.patientImageArchives) || !master.photoAssets || typeof master.photoAssets !== \"object\") {\n"
+              "    missingLocalRows.push(\"patientImageArchives/photoAssets\");\n"
+              "  }\n"
+              "  for (const [backupTable, sqlTable] of localTableNames) {\n"
+              "    const localIds = db.getAllSync<any>(\"SELECT id FROM \" + sqlTable).map((row: any) => String(row.id ?? \"\")).filter(Boolean);\n"
+              "    const masterIds = new Set<string>((Array.isArray(master[backupTable]) ? master[backupTable] : [])\n"
+              "      .map((row: any) => String(row?.id ?? \"\")).filter(Boolean));\n"
+              "    if (localIds.some((id: string) => !masterIds.has(id))) missingLocalRows.push(backupTable);\n"
+              "  }"
+          )
+          new_audit = (
+              "  // Lightweight completeness check only (no full ID walk every sync).\n"
+              "  // Full per-row ID audit was downloading/rebuilding the master on every open on LTE.\n"
+              "  initializeDatabase({ skipInventoryReset: true });\n"
+              "  const missingLocalRows: string[] = REQUIRED_MASTER_TABLES.filter((table) => !Array.isArray(master[table]));\n"
+              "  if (!Array.isArray(master.patientImageArchives) || !master.photoAssets || typeof master.photoAssets !== \"object\") {\n"
+              "    missingLocalRows.push(\"patientImageArchives/photoAssets\");\n"
+              "  }\n"
+              "  // Run expensive per-row repair at most once per day.\n"
+              "  const lastFullAudit = String((await storage.secureGet(\"ortho_master_full_audit_at\", \"\")) || \"\");\n"
+              "  const auditAgeMs = lastFullAudit ? (Date.now() - Date.parse(lastFullAudit)) : Number.POSITIVE_INFINITY;\n"
+              "  if (!(Number.isFinite(auditAgeMs) && auditAgeMs < 24 * 60 * 60 * 1000)) {\n"
+              "    const localTableNames: Array<[string, string]> = [\n"
+              "      [\"patients\", \"patients\"], [\"procedures\", \"procedures\"],\n"
+              "      [\"inventoryCategories\", \"inventory_categories\"], [\"inventory\", \"inventory\"],\n"
+              "      [\"patientImplants\", \"patient_implants\"], [\"patientCustomFields\", \"patient_custom_fields\"],\n"
+              "      [\"implantRecords\", \"implant_records\"], [\"expenses\", \"expenses\"], [\"users\", \"users\"],\n"
+              "      [\"patientHistory\", \"patient_history\"], [\"inventoryMovements\", \"inventory_movements\"],\n"
+              "      [\"inventoryPurchaseReceipts\", \"inventory_purchase_receipts\"], [\"stockReceipts\", \"stock_receipts\"],\n"
+              "      [\"trash\", \"deleted_records\"],\n"
+              "    ];\n"
+              "    for (const [backupTable, sqlTable] of localTableNames) {\n"
+              "      const localIds = db.getAllSync<any>(\"SELECT id FROM \" + sqlTable).map((row: any) => String(row.id ?? \"\")).filter(Boolean);\n"
+              "      const masterIds = new Set<string>((Array.isArray(master[backupTable]) ? master[backupTable] : [])\n"
+              "        .map((row: any) => String(row?.id ?? \"\")).filter(Boolean));\n"
+              "      if (localIds.some((id: string) => !masterIds.has(id))) missingLocalRows.push(backupTable);\n"
+              "    }\n"
+              "    try { await storage.secureSet(\"ortho_master_full_audit_at\", new Date().toISOString()); } catch {}\n"
+              "  }"
+          )
+          if old_audit in g:
+              g = g.replace(old_audit, new_audit, 1)
+              n += 1
+              print("soft-audit")
+          elif "Lightweight completeness check only" in g:
+              print("soft-audit already fixed")
+          else:
+              print("WARN audit pattern missing")
+
+          b_path.write_text(b)
+          g_path.write_text(g)
+          print("total_patches", n)
+          if n == 0:
+              print("no changes")
+          PY
+
+      - name: Commit and push
+        run: |
+          set -euo pipefail
+          if git diff --quiet -- frontend/src/utils/storage/backup.ts frontend/src/utils/storage/google-drive.ts; then
+            echo "No source change"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add frontend/src/utils/storage/backup.ts frontend/src/utils/storage/google-drive.ts
+          git commit -m "fix: stop endless master download and full history walk on every sync"
+          git push
