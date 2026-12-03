@@ -24,6 +24,9 @@ export abstract class StorageBase {
     try {
       return JSON.parse(raw) as Fallback;
     } catch (e) {
+      // Older releases stored some string settings without JSON encoding.
+      // Preserve those values instead of silently replacing them with a fallback.
+      if (typeof fallback === "string") return raw;
       this.warn("retrieve", "parse error", e);
       return fallback;
     }
