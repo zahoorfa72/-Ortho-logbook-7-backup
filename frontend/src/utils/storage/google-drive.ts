@@ -3092,8 +3092,16 @@ async function backupIncrementalToGoogleDriveUnlocked(changedTables: string[], o
   await markBackupTaken();
   const completedAt = new Date().toISOString();
   await storage.secureSet(LAST_DRIVE_BACKUP_KEY, completedAt);
-  await storage.secureSet(LAST_DRIVE_CONTENT_HASH_KEY + ":" + String(base.name || currentMonthName),
-    "journal-updated-" + String(journalResult.modifiedTime || Date.now()));
+  // This is a non-secret sync cursor, not a credential. Keep it in
+  // AsyncStorage so Android Keystore/EncryptedSharedPreferences is not used
+  // for routine backup metadata writes.
+  const journalHashSaved = await storage.setItem(
+    LAST_DRIVE_CONTENT_HASH_KEY + ":" + String(base.name || currentMonthName),
+    "journal-updated-" + String(journalResult.modifiedTime || Date.now())
+  );
+  if (!journalHashSaved) {
+    console.warn("[drive-sync] journal cursor could not be saved; the next sync will safely re-check Drive");
+  }
   return {
     ...journalResult, skipped: false, completedAt, name: JOURNAL_NAME,
     accountEmail: getConnectedGoogleAccount(), journalOnly: true, baselineName: String(base.name || currentMonthName),
