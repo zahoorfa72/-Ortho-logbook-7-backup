@@ -150,6 +150,14 @@ function stableStringify(value: any): string {
   return JSON.stringify(value);
 }
 
+function mergeRemoteFieldsMissingLocally(remotePayload: Record<string, any>, localPayload: Record<string, any>) {
+  const merged: Record<string, any> = { ...localPayload };
+  for (const [key, remoteValue] of Object.entries(remotePayload || {})) {
+    if (!(key in merged) || merged[key] === null || merged[key] === undefined) merged[key] = remoteValue;
+  }
+  return merged;
+}
+
 async function seedExistingLocalData(workspaceId: string, userId: string, role: OrthoRole, permissions: SyncPermissions) {
   const seedKey = "seeded:" + workspaceId + ":" + userId + ":" + role + ":" + Number(permissions.can_edit_patients) + ":" + Number(permissions.full_app_access);
   const marker = db.getFirstSync<any>("SELECT value FROM ortho_sync_state WHERE key=?", [seedKey]);
@@ -210,8 +218,10 @@ async function seedExistingLocalData(workspaceId: string, userId: string, role: 
           [table, id],
         );
 
-        if (remote && remote.deleted !== true && stableStringify(clean) === stableStringify(remote.payload || {})) {
-          if (pending) db.runSync("UPDATE ortho_sync_outbox SET status='superseded' WHERE entity_type=? AND entity_id=? AND status='pending'", [table, id]);
+        const remotePayload = remote && remote.deleted !== true ? cleanPayload(remote.payload || {}) : null;
+        const payloadToQueue = remotePayload ? mergeRemoteFieldsMissingLocally(remotePayload, clean) : clean;
+        if (remotePayload && stableStringify(payloadToQueue) === stableStringify(remotePayload)) {
+          if (pending?.status === "pending") db.runSync("UPDATE ortho_sync_outbox SET status='superseded' WHERE entity_type=? AND entity_id=? AND status='pending'", [table, id]);
           db.runSync(
             "INSERT OR REPLACE INTO ortho_sync_versions(entity_type,entity_id,version) VALUES(?,?,?)",
             [table, id, Number(remote.version || 0)],
@@ -233,7 +243,7 @@ async function seedExistingLocalData(workspaceId: string, userId: string, role: 
         }
         db.runSync(
           "INSERT INTO ortho_sync_outbox(entity_type,entity_id,operation,payload_json,status,auto_approve,created_at) VALUES(?,?, 'upsert', ?, 'pending', ?, ?)",
-          [table, id, JSON.stringify(clean), isEmptyCloudBaseline ? 1 : 0, new Date().toISOString()],
+          [table, id, JSON.stringify(payloadToQueue), isEmptyCloudBaseline ? 1 : 0, new Date().toISOString()],
         );
       }
     }
