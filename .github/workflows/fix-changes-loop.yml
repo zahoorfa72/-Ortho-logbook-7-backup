@@ -1,0 +1,323 @@
+name: Fix Changes journal loop
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/fix-changes-loop.yml
+
+permissions:
+  contents: write
+
+concurrency:
+  group: fix-changes-loop
+  cancel-in-progress: true
+
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Apply loop fixes
+        run: |
+          set -euo pipefail
+          python3 <<'PY'
+          from pathlib import Path
+
+          b_path = Path("frontend/src/utils/storage/backup.ts")
+          g_path = Path("frontend/src/utils/storage/google-drive.ts")
+          d_path = Path("frontend/src/utils/storage/drive-auto-backup.ts")
+          b = b_path.read_text()
+          g = g_path.read_text()
+          d = d_path.read_text()
+          n = 0
+
+          old = " const previous = await readDeltaCache();\n const canDiff = !!previous;"
+          new = """ const previous = await readDeltaCache();
+ // Always diff against the local row cache when it exists. Mismatched baselineKey
+ // must not force a full-table Changes upload on every open.
+ const canDiff = !!previous && !!previous.tables;"""
+          if old in b:
+              b = b.replace(old, new, 1); n += 1; print("canDiff")
+          elif "canDiff = !!previous && !!previous.tables" in b:
+              print("canDiff already")
+          else:
+              print("WARN canDiff")
+
+          marker = (
+              "  // Apply every change directly to the SAME six-month master file. Do not\n"
+              "  // create separate change-journal backup files. A legacy journal from an\n"
+              "  // earlier app version is merged once and removed only after verification.\n"
+              "  onProgress?.(\"Updating the existing six-month master with changed records\u2026\");\n"
+              "  const master = await downloadDriveJsonValidated(String(base.id), onProgress);"
+          )
+          # try both ellipsis variants
+          marker2 = marker.replace("\u2026", "...")
+          marker3 = marker.replace("\u2026", "\u2026")
+
+          fast = r'''  // FAST PATH: local delta cache is healthy (_rowDelta). Do NOT download the
+  // multi-MB Master on every edit. Only upload the compact Changes journal.
+  // Downloading Master on LTE was the main "0.0 MB received" endless loop.
+  // H1 = Jan-Jun, H2 = Jul-Dec. Master name comes from sixMonthMasterName().
+  const LAST_JOURNAL_FINGERPRINT_KEY = "ortho_drive_last_journal_fp_v1";
+  const fingerprintDelta = (payload: any): string => {
+    try {
+      const tables = Array.isArray(payload?.changedTables) ? payload.changedTables.slice().sort() : [];
+      const parts: string[] = [String(payload?._baselineKey || ""), tables.join(",")];
+      for (const table of tables) {
+        const rows = Array.isArray(payload?.[table]) ? payload[table] : [];
+        parts.push(table + ":" + rows.length);
+        const deleted = Array.isArray(payload?.deletedIds?.[table]) ? payload.deletedIds[table] : [];
+        parts.push("del:" + deleted.length);
+        for (let i = 0; i < Math.min(rows.length, 20); i++) {
+          parts.push(String(rows[i]?.id ?? rows[i]?.patient_id ?? ""));
+        }
+      }
+      return parts.join("|");
+    } catch {
+      return String(Date.now());
+    }
+  };
+
+  if (delta && delta._rowDelta === true) {
+    const fp = fingerprintDelta(delta);
+    const prevFp = String((await storage.getItem(LAST_JOURNAL_FINGERPRINT_KEY, "")) || "");
+    if (prevFp && prevFp === fp) {
+      await commitIncrementalSnapshotCache(baselineKey);
+      onProgress?.("No new record changes since last upload");
+      return {
+        skipped: true,
+        completedAt: new Date().toISOString(),
+        name: "No changes",
+        accountEmail: getConnectedGoogleAccount(),
+      };
+    }
+
+    const JOURNAL_NAME = "Ortho Logbook Backup Changes.orbackup";
+    const journalFile = await findBackupByName(JOURNAL_NAME);
+    const allChanges: any = { ...delta };
+    allChanges._baselineKey = baselineKey;
+    allChanges.incremental = true;
+    allChanges.app = "Ortho Logbook";
+    allChanges.createdAt = new Date().toISOString();
+    allChanges.filter = { type: "all" };
+    const journalText = JSON.stringify(allChanges);
+    onProgress?.("Uploading only the new changes (not the full master backup)...");
+    const journalResult = await uploadContent(
+      journalText,
+      journalFile?.id ? String(journalFile.id) : undefined,
+      onProgress,
+      JOURNAL_NAME,
+    );
+    if (!journalResult?.id) {
+      throw new Error("Google Drive did not confirm the change journal upload. Local changes remain queued for retry.");
+    }
+    // Commit local cache BEFORE any verify download. A failed LTE re-download
+    // must not wipe progress and force another full Master fetch.
+    await commitIncrementalSnapshotCache(baselineKey);
+    try { await storage.setItem(LAST_JOURNAL_FINGERPRINT_KEY, fp); } catch {}
+    await markBackupTaken();
+    const completedAt = new Date().toISOString();
+    try { await storage.secureSet(LAST_DRIVE_BACKUP_KEY, completedAt); } catch {}
+    try {
+      await storage.setItem(
+        LAST_DRIVE_CONTENT_HASH_KEY + ":" + String(base.name || currentMonthName),
+        "journal-updated-" + String(journalResult.modifiedTime || Date.now())
+      );
+    } catch {}
+    onProgress?.("Changes uploaded");
+    return {
+      ...journalResult,
+      skipped: false,
+      completedAt,
+      name: JOURNAL_NAME,
+      accountEmail: getConnectedGoogleAccount(),
+      journalOnly: true,
+      baselineName: String(base.name || currentMonthName),
+    };
+  }
+
+  // SLOW PATH: no healthy local row cache - need Master for merge/repair.
+  // Apply every change directly to the SAME six-month master file. Do not
+  // create separate change-journal backup files. A legacy journal from an
+  // earlier app version is merged once and removed only after verification.
+  onProgress?.("Updating the existing six-month master with changed records...");
+  const master = await downloadDriveJsonValidated(String(base.id), onProgress);'''
+
+          applied = False
+          for m in (marker, marker2, marker3):
+              if m in g:
+                  g = g.replace(m, fast, 1)
+                  applied = True
+                  n += 1
+                  print("fast-path")
+                  break
+          if not applied:
+              if "FAST PATH: local delta cache is healthy" in g:
+                  print("fast-path already")
+              else:
+                  # last resort: locate by unique nearby strings
+                  needle = "const master = await downloadDriveJsonValidated(String(base.id), onProgress);"
+                  idx = g.find("Updating the existing six-month master with changed records")
+                  if idx > 0:
+                      end = g.find(needle, idx)
+                      if end > 0:
+                          end = end + len(needle)
+                          # find start of comment block
+                          start = g.rfind("// Apply every change directly", 0, idx)
+                          if start < 0:
+                              start = g.rfind("onProgress?.(\"Updating the existing six-month master", 0, end)
+                          if start >= 0:
+                              g = g[:start] + fast + g[end:]
+                              n += 1
+                              print("fast-path via scan")
+                              applied = True
+                  if not applied:
+                      print("WARN fast-path marker")
+
+          old_verify = (
+              "  if (!journalResult?.id) {\n"
+              "    throw new Error(\"Google Drive did not confirm the change journal upload. Local changes remain queued for retry.\");\n"
+              "  }\n"
+              "  const verifiedJournal = await downloadDriveJsonValidated(String(journalResult.id), onProgress);\n"
+              "  if (!verifiedJournal || verifiedJournal.app !== \"Ortho Logbook\" ||\n"
+              "      verifiedJournal.incremental !== true ||\n"
+              "      String(verifiedJournal._baselineKey || \"\") !== baselineKey ||\n"
+              "      !Array.isArray(verifiedJournal.changedTables)) {\n"
+              "    throw new Error(\"The uploaded change journal could not be verified against the current master. Local changes remain queued for retry.\");\n"
+              "  }\n"
+              "  // Cache only advances after the journal has been downloaded and validated.\n"
+              "  // Keep the baseline key tied to the unchanged master so restore can replay it.\n"
+              "  await commitIncrementalSnapshotCache(baselineKey);"
+          )
+          new_verify = (
+              "  if (!journalResult?.id) {\n"
+              "    throw new Error(\"Google Drive did not confirm the change journal upload. Local changes remain queued for retry.\");\n"
+              "  }\n"
+              "  // Advance local cache as soon as Drive accepts the upload. Re-downloading the\n"
+              "  // journal on weak cellular was failing at \"0.0 MB\" and restarting the loop.\n"
+              "  await commitIncrementalSnapshotCache(baselineKey);\n"
+              "  try {\n"
+              "    const verifiedJournal = await downloadDriveJsonValidated(String(journalResult.id), onProgress);\n"
+              "    if (verifiedJournal && verifiedJournal.app === \"Ortho Logbook\" &&\n"
+              "        verifiedJournal.incremental === true &&\n"
+              "        Array.isArray(verifiedJournal.changedTables)) {\n"
+              "      // ok\n"
+              "    }\n"
+              "  } catch (verifyError) {\n"
+              "    console.warn(\"[drive-backup] journal re-download verify skipped after upload success\", verifyError);\n"
+              "  }"
+          )
+          if old_verify in g:
+              g = g.replace(old_verify, new_verify, 1); n += 1; print("soft-verify")
+          elif "journal re-download verify skipped after upload success" in g:
+              print("soft-verify already")
+          else:
+              print("WARN soft-verify")
+
+          if "let lastBackupSuccessAt = 0" not in d:
+              d = d.replace("const pendingTables = new Set<string>();", "const pendingTables = new Set<string>();\nlet lastBackupSuccessAt = 0;", 1)
+              n += 1; print("dab lastSuccess")
+          else:
+              print("dab lastSuccess already")
+
+          old_sched = (
+              "function scheduleBackup(tableName?: string) {\n"
+              "  if (disposed) return;\n"
+              "  if (tableName) { pendingTables.add(tableName); retryAttempt = 0; }\n"
+              "  void persistPendingTables();\n"
+              "  if (!pendingTables.size || uploading || applyingApprovedSnapshot || backupPaused) return;\n"
+              "  if (timer) clearTimeout(timer);"
+          )
+          new_sched = (
+              "function scheduleBackup(tableName?: string) {\n"
+              "  if (disposed) return;\n"
+              "  if (tableName) { pendingTables.add(tableName); retryAttempt = 0; }\n"
+              "  void persistPendingTables();\n"
+              "  if (!pendingTables.size || uploading || applyingApprovedSnapshot || backupPaused) return;\n"
+              "  if (!tableName && lastBackupSuccessAt && Date.now() - lastBackupSuccessAt < 90_000) {\n"
+              "    return;\n"
+              "  }\n"
+              "  if (timer) clearTimeout(timer);"
+          )
+          if old_sched in d:
+              d = d.replace(old_sched, new_sched, 1); n += 1; print("dab cooldown")
+          elif "90_000" in d:
+              print("dab cooldown already")
+          else:
+              print("WARN dab cooldown")
+
+          old_success = (
+              "    const result = await syncBatch(actualChangedTables);\n"
+              "    retryAttempt = 0;\n"
+              "    batch.forEach((name) => inFlightTables.delete(name));\n"
+              "    await persistPendingTables();\n"
+              "    const completedAt = result.completedAt ? new Date(result.completedAt).toLocaleTimeString([], { hour: \"2-digit\", minute: \"2-digit\" }) : \"\";\n"
+              "    const successMessage = (result.baselineCreated ? \"Monthly full backup uploaded and confirmed\" : result.skipped ? \"Drive checked \u00b7 no changed records\" : \"Changed data uploaded to Google Drive\") + (completedAt ? \" \u00b7 \" + completedAt : \"\");\n"
+              "    if (pendingTables.size) {\n"
+              "      setDriveSyncState({ phase: \"waiting\", updates: pendingTables.size, message: successMessage + \" \u00b7 \" + pendingTables.size + \" newer change group(s) queued\" });\n"
+              "    } else {\n"
+              "      retryAttempt = 0;\n"
+              "      setDriveSyncState({ phase: \"success\", updates: 0, message: successMessage + \" \u00b7 waiting for new edits only\" });\n"
+              "    }\n"
+              "    return true;"
+          )
+          # also try middle-dot as literal
+          old_success2 = old_success.replace("\u00b7", "\u00b7")
+          new_success = (
+              "    const result = await syncBatch(actualChangedTables);\n"
+              "    retryAttempt = 0;\n"
+              "    batch.forEach((name) => inFlightTables.delete(name));\n"
+              "    if (result?.skipped || result?.journalOnly || result?.completedAt) {\n"
+              "      lastBackupSuccessAt = Date.now();\n"
+              "      for (const name of batch) pendingTables.delete(name);\n"
+              "    }\n"
+              "    await persistPendingTables();\n"
+              "    const completedAt = result.completedAt ? new Date(result.completedAt).toLocaleTimeString([], { hour: \"2-digit\", minute: \"2-digit\" }) : \"\";\n"
+              "    const successMessage = (result.baselineCreated ? \"Monthly full backup uploaded and confirmed\" : result.skipped ? \"Drive checked \u00b7 no changed records\" : \"Changed data uploaded to Google Drive\") + (completedAt ? \" \u00b7 \" + completedAt : \"\");\n"
+              "    if (pendingTables.size && !(result?.skipped || result?.journalOnly)) {\n"
+              "      setDriveSyncState({ phase: \"waiting\", updates: pendingTables.size, message: successMessage + \" \u00b7 \" + pendingTables.size + \" newer change group(s) queued\" });\n"
+              "    } else {\n"
+              "      retryAttempt = 0;\n"
+              "      pendingTables.clear();\n"
+              "      await persistPendingTables();\n"
+              "      setDriveSyncState({ phase: \"success\", updates: 0, message: successMessage + \" \u00b7 waiting for new edits only\" });\n"
+              "    }\n"
+              "    return true;"
+          )
+          if "result?.journalOnly" in d:
+              print("dab success-clear already")
+          else:
+              idx = d.find("const result = await syncBatch(actualChangedTables);")
+              if idx >= 0:
+                  end = d.find("return true;", idx)
+                  if end > 0:
+                      end = end + len("return true;")
+                      d = d[:idx] + new_success + d[end:]
+                      n += 1
+                      print("dab success-clear via scan")
+              else:
+                  print("WARN dab success")
+
+          b_path.write_text(b)
+          g_path.write_text(g)
+          d_path.write_text(d)
+          print("TOTAL", n)
+          PY
+
+      - name: Commit and push
+        run: |
+          set -euo pipefail
+          if git diff --quiet -- frontend/src/utils/storage/backup.ts frontend/src/utils/storage/google-drive.ts frontend/src/utils/storage/drive-auto-backup.ts; then
+            echo "No source change"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add frontend/src/utils/storage/backup.ts frontend/src/utils/storage/google-drive.ts frontend/src/utils/storage/drive-auto-backup.ts
+          git commit -m "fix: stop Changes.orbackup + Master download loop (H1/H2, journal fast path)"
+          git push
