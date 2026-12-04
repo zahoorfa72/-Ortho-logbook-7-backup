@@ -185,7 +185,7 @@ async function seedExistingLocalData(workspaceId: string, userId: string, role: 
         const id = entityId(table, row);
         const remote = remoteMap.get(table + "::" + id);
         const pending = db.getFirstSync<any>(
-          "SELECT id FROM ortho_sync_outbox WHERE entity_type=? AND entity_id=? AND status='pending' ORDER BY id DESC LIMIT 1",
+          "SELECT id,status FROM ortho_sync_outbox WHERE entity_type=? AND entity_id=? AND status IN ('pending','submitted','conflict') ORDER BY id DESC LIMIT 1",
           [table, id],
         );
 
@@ -205,7 +205,7 @@ async function seedExistingLocalData(workspaceId: string, userId: string, role: 
           );
         }
         if (pending) {
-          if (isEmptyCloudBaseline) {
+          if (isEmptyCloudBaseline && pending.status === "pending") {
             db.runSync("UPDATE ortho_sync_outbox SET auto_approve=1 WHERE id=?", [pending.id]);
           }
           continue;
