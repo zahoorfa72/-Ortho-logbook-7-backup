@@ -1,0 +1,38 @@
+name: Fix backup restore notify
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/fix-backup-restore-notify.yml
+      - scripts/fix_backup_restore_notify.py
+
+permissions:
+  contents: write
+
+concurrency:
+  group: fix-backup-restore-notify
+  cancel-in-progress: true
+
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Apply fixes
+        run: python3 scripts/fix_backup_restore_notify.py
+      - name: Commit and push
+        run: |
+          set -euo pipefail
+          if git diff --quiet -- frontend/src/utils/storage/google-drive.ts frontend/app/backup-restore.tsx frontend/src/components/shared-change-approval-alert.tsx; then
+            echo "No source change"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add frontend/src/utils/storage/google-drive.ts frontend/app/backup-restore.tsx frontend/src/components/shared-change-approval-alert.tsx
+          git commit -m "fix: Drive restore file list + All/Month/Year scope; always-on admin approval banner"
+          git push
