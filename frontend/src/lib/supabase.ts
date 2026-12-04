@@ -2,9 +2,9 @@ import { createClient } from "@supabase/supabase-js";
 import * as SecureStore from "expo-secure-store";
 
 const SUPABASE_URL =
-  process.env.EXPO_PUBLIC_SUPABASE_URL || "https://okxftojoxgqkviiojybe.supabase.co";
+  process.env.EXPO_PUBLIC_SUPABASE_URL || "https://naqhkkugxykpwekbsacl.supabase.co";
 const SUPABASE_PUBLISHABLE_KEY =
-  process.env.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY || "sb_publishable_oPR0ezwdmxnIJwrbAqgmOA_OanZL1IS";
+  process.env.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY || "sb_publishable_U9ivJfKAc60Hke83TRa9SQ_toDRtijT";
 
 // Supabase session tokens are kept in the device's encrypted secure storage,
 // not AsyncStorage, SQLite, backups, or source-controlled configuration.
