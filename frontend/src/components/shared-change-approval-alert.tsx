@@ -14,7 +14,7 @@ import { pullApprovedSharedChanges } from "@/src/utils/storage/drive-auto-backup
 
 const REMINDER_KEY = "ortho_shared_approval_last_reminder_v1";
 const REMINDER_INTERVAL = 12 * 60 * 60 * 1000;
-const APPROVAL_POLL_INTERVAL = 5_000;
+const APPROVAL_POLL_INTERVAL = 3_000;
 
 export function SharedChangeApprovalAlert() {
   const { user } = useAuth();
@@ -32,7 +32,8 @@ export function SharedChangeApprovalAlert() {
     checking.current = true;
     try {
       const status = await getSharedWorkspaceStatus();
-      if (!status?.connected || !status.isOwner) {
+      const canApprove = Boolean(status?.connected && (status.isOwner || status.canApprove || status.driveOwner) && String(user.role || "").toLowerCase() === "admin");
+      if (!canApprove) {
         if (mounted.current) {
           requestRef.current = null;
           setRequest(null);
@@ -43,8 +44,7 @@ export function SharedChangeApprovalAlert() {
 
       const signal = await getSharedWorkspaceChangeSignal(status);
       const nextSignal = [signal.workspaceId, signal.requestSignal, signal.decisionSignal].join("::");
-      // Always refresh when we have no visible request so a newly submitted
-      // staff change is not missed until the next signal edge.
+      // Always re-list when no banner is showing so new staff requests appear quickly.
       if (!forceReminder && nextSignal === lastSignal.current && requestRef.current) {
         return;
       }

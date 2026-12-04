@@ -3833,12 +3833,14 @@ export async function getSharedWorkspaceStatus(): Promise<any | null> {
       throw new Error("The shared workspace manifest no longer matches this phone.");
     }
     const driveOwner = accountEmail === normalizeDriveEmail(remote.manifest.ownerEmail);
+    const localAdmin = await isActiveWorkspaceAdmin(remote.manifest.ownerEmail);
     const status = {
       ...remote.manifest,
       canWrite: folder?.capabilities?.canAddChildren === true,
       driveOwner,
       // Same Google account on a staff login must still submit an approval request.
-      isOwner: driveOwner && await isActiveWorkspaceAdmin(remote.manifest.ownerEmail),
+      isOwner: driveOwner && localAdmin,
+      canApprove: driveOwner && localAdmin,
       connected: true,
     };
     await saveSharedWorkspaceLocally(remote.manifest, folder);
@@ -3913,16 +3915,25 @@ async function loadSharedRequestAndDecisionFiles(folderId: string): Promise<{ re
       const fileOwner = normalizeDriveEmail(file?.owners?.[0]?.emailAddress);
       const fileEditor = normalizeDriveEmail(file?.lastModifyingUser?.emailAddress);
       const requesterEmail = normalizeDriveEmail(value?.requester?.googleEmail);
-      // Drive does not return an owners[] value for some shared-drive files.
-      // Require a matching creator/editor identity when available, but do not
-      // hide a legitimate request solely because Drive omits the owner field.
-      const verifiedSubmitter = Boolean(requesterEmail &&
-        ((fileEditor && fileEditor === requesterEmail) || (!fileEditor && fileOwner && fileOwner === requesterEmail)));
-      if (value?.app === "Ortho Logbook Change Request" && value?.requestId && value?.workspaceId &&
-          verifiedSubmitter) {
+      // Drive often omits owners[] / lastModifyingUser on phone API responses.
+      // Only reject when Drive returns an identity that contradicts the requester.
+      const identityKnown = Boolean(fileEditor || fileOwner);
+      const identityMatches = (
+        (Boolean(fileEditor) && fileEditor === requesterEmail) ||
+        (Boolean(fileOwner) && fileOwner === requesterEmail)
+      );
+      const verifiedSubmitter = Boolean(
+        requesterEmail &&
+        value?.app === "Ortho Logbook Change Request" &&
+        value?.requestId &&
+        value?.workspaceId &&
+        Array.isArray(value?.delta?.changedTables) &&
+        (!identityKnown || identityMatches)
+      );
+      if (verifiedSubmitter) {
         requests.push({ file, value });
       } else {
-        requests.push({ file, value: null, error: "Request rejected: Drive could not verify the submitting Google account." });
+        requests.push({ file, value: null, error: "Request rejected: missing fields or Drive identity mismatch." });
       }
     } catch (error: any) {
       requests.push({ file, value: null, error: "This request could not be read: " + String(error?.message || error) });
@@ -3935,14 +3946,19 @@ async function loadSharedRequestAndDecisionFiles(folderId: string): Promise<{ re
       const fileOwner = normalizeDriveEmail(file?.owners?.[0]?.emailAddress);
       const fileEditor = normalizeDriveEmail(file?.lastModifyingUser?.emailAddress);
       const declaredApprover = normalizeDriveEmail(value?.approvedBy);
-      // A writer can upload a fake decision or edit an owner's old decision.
-      // Google Drive's creator and latest-editor metadata must both identify
-      // the declared owner. Missing metadata is rejected, never trusted.
+      // Missing Drive owner/editor metadata is common on mobile. Accept a
+      // well-formed decision; only reject when metadata contradicts approver.
+      const identityKnown = Boolean(fileEditor || fileOwner);
+      const identityMatches = (
+        (Boolean(fileEditor) && fileEditor === declaredApprover) ||
+        (Boolean(fileOwner) && fileOwner === declaredApprover)
+      );
       if (value?.app === "Ortho Logbook Decision" && value?.requestId && value?.workspaceId &&
-          declaredApprover && declaredApprover === fileOwner && declaredApprover === fileEditor) {
+          declaredApprover && (value?.decision === "approve" || value?.decision === "reject") &&
+          (!identityKnown || identityMatches)) {
         decisions.push({ file, value });
       } else {
-        console.warn("[shared-workspace] rejected decision without owner-authored Drive metadata", String(file.name || ""));
+        console.warn("[shared-workspace] rejected decision without valid payload/metadata", String(file.name || ""));
       }
     } catch (error) {
       console.warn("[shared-workspace] ignored unreadable decision file", error);

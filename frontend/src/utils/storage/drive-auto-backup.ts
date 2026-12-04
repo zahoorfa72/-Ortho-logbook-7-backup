@@ -292,8 +292,10 @@ async function runBackup(options: { verifyPatientPdfs?: boolean } = {}): Promise
             phase: "waiting",
             updates: 0,
             message: requestResult?.requestId
-              ? "Change request " + requestResult.requestId + " sent · waiting for workspace owner approval"
-              : "No shared record changes found · account-only data was kept on this phone",
+              ? "Change request sent · waiting for admin approval on the owner phone"
+              : (requestResult?.duplicate
+                ? "Same change already waiting for admin approval"
+                : "No shared patient/inventory changes found to request"),
           });
         } else {
           setDriveSyncState({ phase: "success", updates: 0, message: "Account and login settings stay on this phone · no shared data was uploaded" });
