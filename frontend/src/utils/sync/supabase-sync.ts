@@ -94,6 +94,24 @@ export async function inviteOrthoWorkspaceMemberByEmail(input: {
   return String(unwrap(data, error));
 }
 
+export async function updateOrthoWorkspaceMemberPermissionsByEmail(input: {
+  workspaceId: string;
+  email: string;
+  role: OrthoRole;
+  canEditPatients: boolean;
+  fullAppAccess: boolean;
+}): Promise<boolean> {
+  const { data, error } = await supabase.rpc("update_workspace_member_permissions_by_email", {
+    p_workspace_id: input.workspaceId,
+    p_email: input.email,
+    p_role: input.role,
+    p_can_edit_patients: input.canEditPatients,
+    p_full_app_access: input.fullAppAccess,
+  });
+  if (error) throw error;
+  return Boolean(data);
+}
+
 export async function setOrthoWorkspaceMemberActiveByEmail(
   workspaceId: string,
   email: string,
