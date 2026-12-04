@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { AppState, Pressable, Text, View } from "react-native";
+import { Alert, AppState, Pressable, Text, View } from "react-native";
 import Ionicons from "@react-native-vector-icons/ionicons";
 import { useAuth } from "@/src/auth/AuthContext";
 import { useTheme, fontFamily, fontSize, radius, spacing } from "@/src/theme";
@@ -33,6 +33,20 @@ export function SupabaseChangeApprovalAlert() {
         .maybeSingle();
       if (error) throw error;
       if (mounted.current) setRequest(data || null);
+      if (data?.id) {
+        const createdAt = new Date(String(data.created_at || "")).getTime();
+        const reminderKey = "ortho_supabase_approval_reminder_v1:" + String(data.id);
+        const lastReminder = Number(await storage.secureGet(reminderKey, "0") || 0);
+        const now = Date.now();
+        const twelveHours = 12 * 60 * 60 * 1000;
+        if (Number.isFinite(createdAt) && now - createdAt >= twelveHours && now - lastReminder >= twelveHours) {
+          Alert.alert(
+            "Ortho approval still pending",
+            "A team member's change has been waiting for administrator review for 12 hours or more. Open the app banner to approve or decline it.",
+          );
+          await storage.secureSet(reminderKey, String(now));
+        }
+      }
     } catch (error) {
       console.warn("[supabase-approval] request check failed:", error);
     } finally {
