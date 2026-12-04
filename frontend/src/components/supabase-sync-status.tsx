@@ -14,6 +14,8 @@ export function SupabaseSyncStatus() {
   const [status, setStatus] = useState<CloudStatus>("");
   const [hasWorkspace, setHasWorkspace] = useState(false);
   const [localConflictCount, setLocalConflictCount] = useState(0);
+  const [blockedCount, setBlockedCount] = useState(0);
+  const [queuedCount, setQueuedCount] = useState(0);
 
   const refresh = useCallback(async () => {
     if (!user) { setStatus(""); setHasWorkspace(false); return; }
@@ -24,7 +26,11 @@ export function SupabaseSyncStatus() {
     setStatus(String(savedStatus || "") as CloudStatus);
     setHasWorkspace(Boolean(workspaceId));
     const conflictRow = db.getFirstSync<any>("SELECT COUNT(*) AS count FROM ortho_sync_conflicts WHERE resolved_at IS NULL");
+    const blockedRow = db.getFirstSync<any>("SELECT COUNT(*) AS count FROM ortho_sync_outbox WHERE status='blocked_permission'");
+    const queuedRow = db.getFirstSync<any>("SELECT COUNT(*) AS count FROM ortho_sync_outbox WHERE status IN ('pending','submitted')");
     setLocalConflictCount(Number(conflictRow?.count || 0));
+    setBlockedCount(Number(blockedRow?.count || 0));
+    setQueuedCount(Number(queuedRow?.count || 0));
   }, [user?.id]);
 
   useEffect(() => {
@@ -62,10 +68,20 @@ export function SupabaseSyncStatus() {
     color = colors.warning;
   }
 
-  if (localConflictCount > 0) {
+  if (blockedCount > 0) {
+    message = blockedCount + " local change(s) are blocked by workspace permissions. Ask the administrator to review your access.";
+    icon = "lock-closed-outline";
+    color = colors.warning;
+  } else if (localConflictCount > 0) {
     message = localConflictCount + " local record conflict(s) are being preserved for review. Do not delete app data.";
     icon = "alert-circle-outline";
     color = colors.warning;
+  }
+
+  if (queuedCount > 0 && status === "connected" && hasWorkspace && localConflictCount === 0 && blockedCount === 0) {
+    message = queuedCount + " local change(s) are waiting to sync or for administrator approval.";
+    icon = "cloud-upload-outline";
+    color = colors.brandPrimary;
   }
 
   return (
