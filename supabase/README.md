@@ -13,6 +13,7 @@ The Ortho schema is separate from all existing `public` objects. Do not move, re
 - Per-user/per-install device registration.
 - Email invitations that can be accepted when a user first signs in.
 - Server-side change requests; direct writes to canonical records are denied.
+- Read access is filtered by role: limited members can only read patient-related records/events; full-app members can read all Ortho entities.
 - Admin approve/decline flow, version-conflict detection, and explicit force resolution.
 - Approved canonical records, append-only events, per-device cursors, and Realtime notifications.
 - RLS enabled on all eight Ortho tables.
@@ -37,6 +38,7 @@ These versions are present in the live project and must match the source-control
 - `20261204171613_ortho_logbook_manage_pending_invitation_access`
 - `20261204172014_ortho_logbook_admin_member_directory`
 - `20261204173204_ortho_logbook_sync_entity_allowlist`
+- `20261204173833_ortho_logbook_scope_reads_by_member_permissions`
 
 The schema is already exposed through the project's PostgREST configuration for the authenticated role. Do not expose it to `anon`.
 
