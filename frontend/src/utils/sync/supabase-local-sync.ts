@@ -241,7 +241,7 @@ async function seedExistingLocalData(workspaceId: string, userId: string, role: 
   });
 }
 
-async function pushPendingChanges(workspaceId: string, deviceId: string, role: OrthoRole, permissions: SyncPermissions) {
+async function pushPendingChanges(workspaceId: string, deviceId: string, role: OrthoRole, permissions: SyncPermissions, isEmptyCloudBaseline: boolean) {
   const pending = db.getAllSync<any>(
     "SELECT * FROM ortho_sync_outbox WHERE status='pending' ORDER BY id ASC LIMIT 100",
   );
@@ -466,10 +466,16 @@ async function runSync(workspaceId: string, deviceId: string, userId: string) {
         await registerOrthoDevice({ workspaceId, userId, deviceId, label: "Ortho Logbook mobile device" });
         registeredDeviceKey = registrationKey;
       }
+      const { count: remoteRecordCount, error: countError } = await supabase
+        .from("records")
+        .select("id", { count: "exact", head: true })
+        .eq("workspace_id", workspaceId);
+      if (countError) throw countError;
+      const isEmptyCloudBaseline = liveRole === "admin" && Number(remoteRecordCount || 0) === 0;
       const seedKey = "seeded:" + workspaceId + ":" + userId + ":" + liveRole + ":" + Number(livePermissions.can_edit_patients) + ":" + Number(livePermissions.full_app_access);
       const seedMarker = db.getFirstSync<any>("SELECT value FROM ortho_sync_state WHERE key=?", [seedKey]);
       if (seedMarker?.value !== "done") await seedExistingLocalData(workspaceId, userId, liveRole, livePermissions);
-      await pushPendingChanges(workspaceId, deviceId, liveRole, livePermissions);
+      await pushPendingChanges(workspaceId, deviceId, liveRole, livePermissions, isEmptyCloudBaseline);
       await refreshSubmittedRequestStatuses(workspaceId, userId);
       await pullApprovedChanges(workspaceId, deviceId);
       if (runningWorkspace === workspaceId) await storage.secureSet("ortho_supabase_status_v1", "connected");
