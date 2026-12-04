@@ -47,11 +47,15 @@ export default function UserManagement() {
 
   useEffect(() => {
     let active = true;
-    void storage.secureGet("ortho_supabase_workspace_id_v1", "").then((value) => {
-      if (active) setCloudWorkspaceId(typeof value === "string" ? value : "");
-    });
-    return () => { active = false; };
-  }, []);
+    const loadWorkspace = () => {
+      void storage.secureGet("ortho_supabase_workspace_id_v1", "").then((value) => {
+        if (active) setCloudWorkspaceId(typeof value === "string" ? value : "");
+      });
+    };
+    loadWorkspace();
+    const timer = setInterval(loadWorkspace, 3_000);
+    return () => { active = false; clearInterval(timer); };
+  }, [user?.id]);
 
   const cloudMembersQuery = useQuery({
     queryKey: ["ortho-cloud-members", cloudWorkspaceId],
