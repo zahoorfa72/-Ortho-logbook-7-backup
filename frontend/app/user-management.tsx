@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { router } from "expo-router";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Alert, Modal, Pressable, Text, View } from "react-native";
 import Ionicons from "@react-native-vector-icons/ionicons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -11,6 +11,8 @@ import { PrimaryButton } from "@/src/components/PrimaryButton";
 import { useToast } from "@/src/components/toast";
 import { useAuth } from "@/src/auth/AuthContext";
 import { inviteOrthoLocalUser, setOrthoLocalUserActive, resetOrthoCloudMemberPassword } from "@/src/auth/supabase-auth";
+import { storage } from "@/src/utils/storage";
+import { listOrthoPendingInvitations, listOrthoWorkspaceMembers } from "@/src/utils/sync/supabase-sync";
 import { api } from "@/src/api/client";
 import { fontFamily, fontSize, makeStyles, radius, spacing, useTheme } from "@/src/theme";
 
@@ -41,6 +43,28 @@ export default function UserManagement() {
   const [resetTarget, setResetTarget] = useState<User | null>(null);
   const [resetPwd, setResetPwd] = useState("");
   const [resetPwd2, setResetPwd2] = useState("");
+  const [cloudWorkspaceId, setCloudWorkspaceId] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    void storage.secureGet("ortho_supabase_workspace_id_v1", "").then((value) => {
+      if (active) setCloudWorkspaceId(typeof value === "string" ? value : "");
+    });
+    return () => { active = false; };
+  }, []);
+
+  const cloudMembersQuery = useQuery({
+    queryKey: ["ortho-cloud-members", cloudWorkspaceId],
+    queryFn: () => listOrthoWorkspaceMembers(cloudWorkspaceId),
+    enabled: user?.role === "admin" && Boolean(cloudWorkspaceId),
+    refetchInterval: 15_000,
+  });
+  const cloudInvitationsQuery = useQuery({
+    queryKey: ["ortho-cloud-invitations", cloudWorkspaceId],
+    queryFn: () => listOrthoPendingInvitations(cloudWorkspaceId),
+    enabled: user?.role === "admin" && Boolean(cloudWorkspaceId),
+    refetchInterval: 15_000,
+  });
 
   const { data = [], isLoading } = useQuery({
     queryKey: ["users"],
@@ -61,6 +85,8 @@ export default function UserManagement() {
     onSuccess: (outcome) => {
       setName(""); setEmail(""); setPassword(""); setRole("doctor");
       qc.invalidateQueries({ queryKey: ["users"] });
+      qc.invalidateQueries({ queryKey: ["ortho-cloud-invitations"] });
+      qc.invalidateQueries({ queryKey: ["ortho-cloud-members"] });
       if (outcome.cloudInvited) {
         toast("User created and Ortho cloud invitation saved.", "success");
       } else {
@@ -90,6 +116,8 @@ export default function UserManagement() {
     },
     onSuccess: (outcome) => {
       qc.invalidateQueries({ queryKey: ["users"] });
+      qc.invalidateQueries({ queryKey: ["ortho-cloud-members"] });
+      qc.invalidateQueries({ queryKey: ["ortho-cloud-invitations"] });
       if (!outcome.cloudSynced) toast("Local access updated. Cloud access update is pending: " + outcome.cloudError, "error");
     },
     onError: (e: any) => toast(e?.message || "Could not update user.", "error"),
@@ -112,6 +140,8 @@ export default function UserManagement() {
     },
     onSuccess: (outcome) => {
       qc.invalidateQueries({ queryKey: ["users"] });
+      qc.invalidateQueries({ queryKey: ["ortho-cloud-members"] });
+      qc.invalidateQueries({ queryKey: ["ortho-cloud-invitations"] });
       toast(outcome.cloudSynced ? "Full app access updated." : "Local access updated. Cloud permission update is pending: " + outcome.cloudError, outcome.cloudSynced ? "success" : "error");
     },
     onError: (e: any) => toast(e?.message || "Could not update full app access.", "error"),
@@ -182,6 +212,42 @@ export default function UserManagement() {
           ))}
         </View>
         <PrimaryButton title="Create User" testID="create-user-button" onPress={() => add.mutate()} loading={add.isPending} />
+
+        <Text style={[styles.section, { marginTop: spacing.xl }]}>Cloud workspace members</Text>
+        {!cloudWorkspaceId ? <Text style={styles.meta}>Connect the administrator account to Supabase to see shared members here.</Text> : null}
+        {cloudMembersQuery.isLoading ? <Text style={styles.meta}>Loading cloud members…</Text> : null}
+        {(cloudMembersQuery.data || []).map((member) => (
+          <View key={member.user_id} style={styles.card}>
+            <Text style={styles.name} numberOfLines={1}>{member.display_name || member.email}</Text>
+            <Text style={styles.meta} numberOfLines={1}>{member.email}</Text>
+            <View style={styles.badges}>
+              <View style={[styles.badge, { backgroundColor: colors.brandTertiary }]}>
+                <Text style={[styles.badgeText, { color: colors.onBrandTertiary }]}>{member.role}</Text>
+              </View>
+              <View style={[styles.badge, { backgroundColor: member.active ? colors.surfaceTertiary : colors.warning }]}>
+                <Text style={[styles.badgeText, { color: member.active ? colors.onSurface : colors.onWarning }]}>{member.active ? "Active" : "Disabled"}</Text>
+              </View>
+              {member.full_app_access ? (
+                <View style={[styles.badge, { backgroundColor: colors.brandTertiary }]}>
+                  <Text style={[styles.badgeText, { color: colors.onBrandTertiary }]}>Full app</Text>
+                </View>
+              ) : null}
+              {!member.can_edit_patients && member.role !== "admin" ? (
+                <View style={[styles.badge, { backgroundColor: colors.surfaceTertiary }]}>
+                  <Text style={[styles.badgeText, { color: colors.onSurface }]}>Read-only patients</Text>
+                </View>
+              ) : null}
+            </View>
+          </View>
+        ))}
+        <Text style={[styles.section, { marginTop: spacing.lg }]}>Pending cloud invitations</Text>
+        {cloudInvitationsQuery.isLoading ? <Text style={styles.meta}>Loading invitations…</Text> : null}
+        {(cloudInvitationsQuery.data || []).map((invitation) => (
+          <View key={invitation.id} style={styles.card}>
+            <Text style={styles.name}>{invitation.email}</Text>
+            <Text style={styles.meta}>{invitation.role} · {invitation.active ? "Waiting for first cloud login" : "Invitation paused"}</Text>
+          </View>
+        ))}
 
         <Text style={[styles.section, { marginTop: spacing.xl }]}>Accounts</Text>
         {isLoading ? <Text style={styles.meta}>Loading…</Text> : null}
