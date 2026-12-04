@@ -21,6 +21,7 @@ export type CloudLinkResult =
 
 const WORKSPACE_KEY = "ortho_supabase_workspace_id_v1";
 const DEVICE_KEY_PREFIX = "ortho_supabase_device_id_v1:";
+const STATUS_KEY = "ortho_supabase_status_v1";
 
 export async function getOrthoDeviceId(userId: string): Promise<string> {
   const key = DEVICE_KEY_PREFIX + userId;
@@ -61,6 +62,7 @@ export async function linkOrthoLocalAccountToCloud(
         });
         if (registered.error) throw registered.error;
         if (!registered.data.session || !registered.data.user) {
+          await storage.secureSet(STATUS_KEY, "email_confirmation_required");
           return { status: "email_confirmation_required" };
         }
         cloudUser = registered.data.user;
@@ -90,6 +92,7 @@ export async function linkOrthoLocalAccountToCloud(
     if (!workspaceId) {
       stopOrthoCloudSync();
       await storage.secureRemove(WORKSPACE_KEY);
+      await storage.secureSet(STATUS_KEY, "waiting_for_admin_invitation");
       return { status: "waiting_for_admin_invitation", userId: cloudUser.id };
     }
 
@@ -97,10 +100,12 @@ export async function linkOrthoLocalAccountToCloud(
     if (identity.role === "admin") await inviteExistingLocalUsers(workspaceId);
     const cloudRole = (membership?.role || identity.role) as OrthoRole;
     startOrthoCloudSync(workspaceId, deviceId, cloudRole, cloudUser.id);
+    await storage.secureSet(STATUS_KEY, "connected");
     return { status: "connected", userId: cloudUser.id, workspaceId };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     console.warn("[supabase-auth] cloud linking deferred; local account remains available:", message);
+    await storage.secureSet(STATUS_KEY, "offline_or_unavailable");
     return { status: "offline_or_unavailable", message };
   }
 }
@@ -115,12 +120,15 @@ export async function resumeOrthoCloudSession(identity: LocalCloudIdentity): Pro
     if (!sessionUser) {
       stopOrthoCloudSync();
       await storage.secureRemove(WORKSPACE_KEY);
+      const savedStatus = await storage.secureGet(STATUS_KEY, "");
+      if (savedStatus !== "email_confirmation_required") await storage.secureSet(STATUS_KEY, "offline_or_unavailable");
       return { status: "offline_or_unavailable", message: "No saved Supabase session." };
     }
     if (String(sessionUser.email || "").toLowerCase() !== identity.email.trim().toLowerCase()) {
       stopOrthoCloudSync();
       await storage.secureRemove(WORKSPACE_KEY);
       await supabase.auth.signOut();
+      await storage.secureSet(STATUS_KEY, "offline_or_unavailable");
       return { status: "offline_or_unavailable", message: "The saved cloud account does not match the local account." };
     }
 
@@ -144,12 +152,14 @@ export async function resumeOrthoCloudSession(identity: LocalCloudIdentity): Pro
     if (!workspaceId) {
       stopOrthoCloudSync();
       await storage.secureRemove(WORKSPACE_KEY);
+      await storage.secureSet(STATUS_KEY, "waiting_for_admin_invitation");
       return { status: "waiting_for_admin_invitation", userId: sessionUser.id };
     }
     await storage.secureSet(WORKSPACE_KEY, workspaceId);
     if (identity.role === "admin") await inviteExistingLocalUsers(workspaceId);
     const cloudRole = (membership?.role || identity.role) as OrthoRole;
     startOrthoCloudSync(workspaceId, deviceId, cloudRole, sessionUser.id);
+    await storage.secureSet(STATUS_KEY, "connected");
     return { status: "connected", userId: sessionUser.id, workspaceId };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -157,6 +167,7 @@ export async function resumeOrthoCloudSession(identity: LocalCloudIdentity): Pro
       startOrthoCloudSync(cachedWorkspace, deviceId, identity.role, sessionUser.id);
     }
     console.warn("[supabase-auth] saved cloud session could not resume:", message);
+    await storage.secureSet(STATUS_KEY, "offline_or_unavailable");
     return { status: "offline_or_unavailable", message };
   }
 }
@@ -262,4 +273,5 @@ export async function logoutOrthoCloudSession(): Promise<void> {
     console.warn("[supabase-auth] local cloud sign-out could not reach the server:", error);
   }
   await storage.secureRemove(WORKSPACE_KEY);
+  await storage.secureRemove(STATUS_KEY);
 }
