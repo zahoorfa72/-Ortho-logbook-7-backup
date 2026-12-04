@@ -336,8 +336,13 @@ async function runSync(workspaceId: string, deviceId: string, role: OrthoRole, u
         await registerOrthoDevice({ workspaceId, userId, deviceId, label: "Ortho Logbook mobile device" });
         registeredDeviceKey = registrationKey;
       }
+      const seedKey = "seeded:" + workspaceId;
+      const seedMarker = db.getFirstSync<any>("SELECT value FROM ortho_sync_state WHERE key=?", [seedKey]);
+      if (seedMarker?.value !== "done") await seedExistingLocalData(workspaceId, role);
       await pushPendingChanges(workspaceId, deviceId, role);
       await pullApprovedChanges(workspaceId, deviceId);
+    } catch (error) {
+      console.warn("[ortho-supabase-sync] sync pass deferred; local data remains queued:", error);
     } finally {
       syncInFlight = null;
     }
@@ -353,9 +358,7 @@ export function startOrthoCloudSync(workspaceId: string, deviceId: string, role:
   currentDeviceId = deviceId;
   currentUserId = userId;
   currentRole = role;
-  void seedExistingLocalData(workspaceId, role)
-    .then(() => runSync(workspaceId, deviceId, role, userId))
-    .catch((error) => console.warn("[ortho-supabase-sync] initial data queue failed:", error));
+  void runSync(workspaceId, deviceId, role, userId);
   stopRealtime = subscribeToOrthoApprovedChanges(workspaceId, () => {
     void runSync(workspaceId, currentDeviceId, currentRole, currentUserId);
   });
