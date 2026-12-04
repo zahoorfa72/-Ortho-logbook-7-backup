@@ -3,7 +3,7 @@ import * as Crypto from "expo-crypto";
 import { queryClient } from "@/src/query-client";
 import { storage } from "@/src/utils/storage";
 import { db, initializeDatabase } from "@/src/db/database";
-import { linkOrthoLocalAccountToCloud } from "@/src/auth/supabase-auth";
+import { linkOrthoLocalAccountToCloud, resumeOrthoCloudSession } from "@/src/auth/supabase-auth";
 
 export type User = { id: string; email: string; name: string; role: "admin" | "doctor" | "staff"; canEditPatients: boolean; fullAppAccess: boolean };
 type AuthState = {
@@ -44,7 +44,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         const saved = await storage.secureGet(CURRENT_USER_KEY, null);
         if (typeof saved === "string" && saved) {
           const restored = getUserById(saved);
-          if (restored) setUser(restored);
+          if (restored) {
+            setUser(restored);
+            void resumeOrthoCloudSession({ email: restored.email, name: restored.name, role: restored.role });
+          }
           else await storage.secureRemove(CURRENT_USER_KEY);
         }
       } catch (e) {
