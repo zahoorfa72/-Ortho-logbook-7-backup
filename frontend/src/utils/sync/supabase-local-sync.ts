@@ -125,6 +125,7 @@ async function seedExistingLocalData(workspaceId: string, role: OrthoRole) {
   // admin's changes are auto-approved; staff/doctor edits still need review.
   db.withTransactionSync(() => {
     for (const [table, config] of Object.entries(TABLES)) {
+      if (table === "ortho_sync_settings") continue; // queued from AsyncStorage above
       const rows = db.getAllSync<any>(`SELECT * FROM ${quoteIdentifier(table)}`);
       const columns = db.getAllSync<any>(`PRAGMA table_info(${quoteIdentifier(table)})`);
       const allowed = new Set(columns.map((column: any) => String(column.name)));
