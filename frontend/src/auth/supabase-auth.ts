@@ -178,13 +178,21 @@ async function inviteExistingLocalUsers(workspaceId: string) {
   );
   for (const localUser of localUsers) {
     try {
+      const email = String(localUser.email || "");
+      const canEditPatients = Number(localUser.can_edit_patients ?? 1) === 1;
       await inviteOrthoWorkspaceMemberByEmail({
         workspaceId,
-        email: String(localUser.email || ""),
+        email,
         role: (localUser.role || "doctor") as OrthoRole,
-        canEditPatients: Number(localUser.can_edit_patients ?? 1) === 1,
+        canEditPatients,
         fullAppAccess: Number(localUser.full_app_access ?? 0) === 1,
       });
+      try {
+        const drive = await import("@/src/utils/storage/google-drive");
+        await drive.sharePatientImagePdfFolderWithEmail(email, canEditPatients);
+      } catch (driveError) {
+        console.warn("[supabase-auth] existing user patient-PDF sharing deferred:", driveError);
+      }
     } catch (error) {
       console.warn("[supabase-auth] existing local user invitation deferred:", error);
     }
