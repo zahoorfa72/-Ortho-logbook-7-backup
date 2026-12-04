@@ -36,6 +36,7 @@ These versions are present in the live project and must match the source-control
 - `20261204171550_ortho_logbook_member_permissions_and_payload_guard`
 - `20261204171613_ortho_logbook_manage_pending_invitation_access`
 - `20261204172014_ortho_logbook_admin_member_directory`
+- `20261204173204_ortho_logbook_sync_entity_allowlist`
 
 The schema is already exposed through the project's PostgREST configuration for the authenticated role. Do not expose it to `anon`.
 
@@ -59,5 +60,5 @@ Keep existing SQLite data, Drive backups, and patient image PDFs. Never clear ap
 
 - Never put a Supabase secret/service-role key in the mobile app.
 - Never sync local password hashes, recovery codes, access/refresh tokens, API keys, or local image paths.
-- Admin-only operations run through checked RPCs or the JWT-protected password-reset Edge Function.
+- Admin-only operations run through checked RPCs or the JWT-protected `reset-workspace-member-password` Edge Function.
 - The existing Security Advisor warning for `public.store_documents` is unrelated and was intentionally left untouched.
