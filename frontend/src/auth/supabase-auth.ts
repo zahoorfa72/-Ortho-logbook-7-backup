@@ -428,7 +428,9 @@ export async function connectOrthoCloudAdminAccount(emailInput: string, password
     throw new Error(signedIn.error?.message || "Could not sign in to the cloud account.");
   }
   const cloudUser = signedIn.data.user;
-  await acceptOrthoWorkspaceInvitation();
+  // This screen is specifically for the clinic administrator bootstrap.
+  // Invitation acceptance is handled by member sign-in flows; the first
+  // administrator has no invitation and must not be blocked by that RPC.
   const { data: membership, error } = await supabase
     .from("workspace_members")
     .select("workspace_id,role,active")
