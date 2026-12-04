@@ -95,9 +95,11 @@ export async function linkOrthoLocalAccountToCloud(
       workspaceId = await createOrthoWorkspace("Ortho Logbook");
     }
     if (!workspaceId) {
-      stopOrthoCloudSync();
-      await storage.secureRemove(WORKSPACE_KEY);
       await storage.secureSet(STATUS_KEY, "waiting_for_admin_invitation");
+      if (!cachedWorkspace) {
+        stopOrthoCloudSync();
+        await storage.secureRemove(WORKSPACE_KEY);
+      }
       return { status: "waiting_for_admin_invitation", userId: cloudUser.id };
     }
 
@@ -161,9 +163,11 @@ export async function resumeOrthoCloudSession(identity: LocalCloudIdentity): Pro
     let workspaceId = membership?.workspace_id ? String(membership.workspace_id) : "";
     if (!workspaceId && identity.role === "admin") workspaceId = await createOrthoWorkspace("Ortho Logbook");
     if (!workspaceId) {
-      stopOrthoCloudSync();
-      await storage.secureRemove(WORKSPACE_KEY);
       await storage.secureSet(STATUS_KEY, "waiting_for_admin_invitation");
+      if (!cachedWorkspace) {
+        stopOrthoCloudSync();
+        await storage.secureRemove(WORKSPACE_KEY);
+      }
       return { status: "waiting_for_admin_invitation", userId: sessionUser.id };
     }
     await storage.secureSet(WORKSPACE_KEY, workspaceId);
