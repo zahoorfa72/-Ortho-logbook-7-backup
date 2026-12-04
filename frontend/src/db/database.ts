@@ -297,7 +297,6 @@ const ORTHO_SYNC_TABLES: OrthoSyncTable[] = [
   { name: "patient_custom_fields", key: ["id"] },
   { name: "implant_records", key: ["id"], omit: ["bill_files_json"] },
   { name: "expenses", key: ["id"] },
-  { name: "users", key: ["id"], omit: ["password_hash", "recovery_code"] },
   { name: "deleted_records", key: ["id"] },
   { name: "patient_history", key: ["id"] },
   { name: "inventory_movements", key: ["id"] },
