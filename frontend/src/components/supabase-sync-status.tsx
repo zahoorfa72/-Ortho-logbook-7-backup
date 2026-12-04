@@ -1,0 +1,67 @@
+import React, { useCallback, useEffect, useState } from "react";
+import { AppState, Text, View } from "react-native";
+import Ionicons from "@react-native-vector-icons/ionicons";
+import { useAuth } from "@/src/auth/AuthContext";
+import { useTheme, fontFamily, fontSize, radius, spacing } from "@/src/theme";
+import { storage } from "@/src/utils/storage";
+
+type CloudStatus = "connected" | "email_confirmation_required" | "waiting_for_admin_invitation" | "offline_or_unavailable" | "";
+
+export function SupabaseSyncStatus() {
+  const { user } = useAuth();
+  const { colors } = useTheme();
+  const [status, setStatus] = useState<CloudStatus>("");
+  const [hasWorkspace, setHasWorkspace] = useState(false);
+
+  const refresh = useCallback(async () => {
+    if (!user) { setStatus(""); setHasWorkspace(false); return; }
+    const [savedStatus, workspaceId] = await Promise.all([
+      storage.secureGet("ortho_supabase_status_v1", ""),
+      storage.secureGet("ortho_supabase_workspace_id_v1", ""),
+    ]);
+    setStatus(String(savedStatus || "") as CloudStatus);
+    setHasWorkspace(Boolean(workspaceId));
+  }, [user?.id]);
+
+  useEffect(() => {
+    void refresh();
+    const timer = setInterval(() => { void refresh(); }, 5_000);
+    const subscription = AppState.addEventListener("change", state => {
+      if (state === "active") void refresh();
+    });
+    return () => { clearInterval(timer); subscription.remove(); };
+  }, [refresh]);
+
+  if (!user) return null;
+  let message = "Cloud sync is not linked yet. Connect to the internet and sign in to connect this phone.";
+  let icon = "cloud-offline-outline";
+  let color = colors.muted;
+  if (status === "connected" && hasWorkspace) {
+    message = "Supabase live sync is active. Google Drive is used for backups and patient image PDFs.";
+    icon = "cloud-done-outline";
+    color = colors.success;
+  } else if (status === "email_confirmation_required") {
+    message = "Verify the Supabase account email, then sign in again to enable live sync.";
+    icon = "mail-unread-outline";
+    color = colors.warning;
+  } else if (status === "waiting_for_admin_invitation") {
+    message = "This account is waiting for an Ortho workspace invitation from the administrator.";
+    icon = "people-outline";
+    color = colors.warning;
+  } else if (status === "offline_or_unavailable" && hasWorkspace) {
+    message = "Offline: changes remain saved on this phone and are queued for Supabase when internet returns.";
+    icon = "cloud-offline-outline";
+    color = colors.warning;
+  } else if (status === "offline_or_unavailable") {
+    message = "Offline mode is available. Cloud sync will connect after an online sign-in.";
+    icon = "cloud-offline-outline";
+    color = colors.warning;
+  }
+
+  return (
+    <View style={{ marginHorizontal: spacing.md, marginTop: spacing.xs, marginBottom: spacing.xs, padding: spacing.sm, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surfaceSecondary, flexDirection: "row", alignItems: "center", gap: spacing.sm }}>
+      <Ionicons name={icon as any} size={18} color={color} />
+      <Text style={{ flex: 1, color: colors.onSurface, fontFamily: fontFamily.medium, fontSize: fontSize.xs }}>{message}</Text>
+    </View>
+  );
+}
