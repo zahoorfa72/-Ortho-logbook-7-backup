@@ -1,3 +1,4 @@
+# Probe-hang fix applied on main (87a32093). Re-run is a no-op.
 from pathlib import Path
 d_path = Path("frontend/src/utils/storage/drive-auto-backup.ts")
 d = d_path.read_text()
