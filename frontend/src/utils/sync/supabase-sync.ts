@@ -1,0 +1,150 @@
+import { supabase } from "@/src/lib/supabase";
+
+export type OrthoRole = "admin" | "doctor" | "staff";
+export type OrthoOperation = "upsert" | "delete";
+export type CloudChange = {
+  id: number;
+  workspace_id: string;
+  request_id: string;
+  entity_type: string;
+  entity_id: string;
+  operation: OrthoOperation;
+  version: number;
+  payload: Record<string, unknown>;
+  changed_by: string;
+  approved_by: string;
+  created_at: string;
+};
+
+function unwrap<T>(data: T, error: { message?: string } | null): T {
+  if (error) throw new Error(error.message || "Supabase request failed.");
+  return data;
+}
+
+export async function getCurrentCloudUserId(): Promise<string | null> {
+  const { data, error } = await supabase.auth.getUser();
+  if (error) throw new Error(error.message);
+  return data.user?.id ?? null;
+}
+
+export async function createOrthoWorkspace(name = "Ortho Logbook"): Promise<string> {
+  const { data, error } = await supabase.rpc("create_workspace", { p_name: name });
+  return String(unwrap(data, error));
+}
+
+export async function addOrthoWorkspaceMember(input: {
+  workspaceId: string;
+  userId: string;
+  role: OrthoRole;
+  canEditPatients?: boolean;
+  fullAppAccess?: boolean;
+}): Promise<void> {
+  const { error } = await supabase.rpc("add_workspace_member", {
+    p_workspace_id: input.workspaceId,
+    p_user_id: input.userId,
+    p_role: input.role,
+    p_can_edit_patients: Boolean(input.canEditPatients),
+    p_full_app_access: Boolean(input.fullAppAccess),
+  });
+  if (error) throw new Error(error.message);
+}
+
+export async function removeOrthoWorkspaceMember(workspaceId: string, userId: string): Promise<void> {
+  const { error } = await supabase.rpc("remove_workspace_member", {
+    p_workspace_id: workspaceId,
+    p_user_id: userId,
+  });
+  if (error) throw new Error(error.message);
+}
+
+export async function registerOrthoDevice(input: {
+  workspaceId: string;
+  userId: string;
+  deviceId: string;
+  label: string;
+}): Promise<void> {
+  const { error } = await supabase.from("devices").upsert({
+    id: input.deviceId,
+    workspace_id: input.workspaceId,
+    user_id: input.userId,
+    device_label: input.label,
+    last_seen_at: new Date().toISOString(),
+  }, { onConflict: "id" });
+  if (error) throw new Error(error.message);
+}
+
+export async function submitOrthoChange(input: {
+  workspaceId: string;
+  deviceId: string;
+  entityType: string;
+  entityId: string;
+  operation: OrthoOperation;
+  payload: Record<string, unknown>;
+  baseVersion?: number;
+}): Promise<string> {
+  const { data, error } = await supabase.rpc("submit_change_request", {
+    p_workspace_id: input.workspaceId,
+    p_device_id: input.deviceId,
+    p_entity_type: input.entityType,
+    p_entity_id: input.entityId,
+    p_operation: input.operation,
+    p_payload: input.payload,
+    p_base_version: input.baseVersion ?? 0,
+  });
+  return String(unwrap(data, error));
+}
+
+export async function reviewOrthoChange(
+  requestId: string,
+  decision: "approve" | "decline",
+  note?: string,
+): Promise<{ status: string; event_id?: number; version?: number }> {
+  const { data, error } = await supabase.rpc("review_change_request", {
+    p_request_id: requestId,
+    p_decision: decision,
+    p_note: note ?? null,
+  });
+  return unwrap(data as { status: string; event_id?: number; version?: number }, error);
+}
+
+export async function pullApprovedOrthoChanges(
+  workspaceId: string,
+  afterEventId: number,
+  limit = 500,
+): Promise<CloudChange[]> {
+  const { data, error } = await supabase.rpc("get_changes", {
+    p_workspace_id: workspaceId,
+    p_after_event_id: afterEventId,
+    p_limit: Math.min(Math.max(limit, 1), 1000),
+  });
+  return unwrap((data ?? []) as CloudChange[], error);
+}
+
+export async function saveOrthoSyncCursor(
+  workspaceId: string,
+  deviceId: string,
+  eventId: number,
+): Promise<void> {
+  const { error } = await supabase.rpc("save_sync_cursor", {
+    p_workspace_id: workspaceId,
+    p_device_id: deviceId,
+    p_event_id: eventId,
+  });
+  if (error) throw new Error(error.message);
+}
+
+export function subscribeToOrthoApprovedChanges(
+  workspaceId: string,
+  onChange: (event: CloudChange) => void,
+): () => void {
+  const channel = supabase
+    .channel("ortho-approved-" + workspaceId)
+    .on("postgres_changes", {
+      event: "INSERT",
+      schema: "ortho_logbook",
+      table: "change_events",
+      filter: "workspace_id=eq." + workspaceId,
+    }, (payload) => onChange(payload.new as CloudChange))
+    .subscribe();
+  return () => { void supabase.removeChannel(channel); };
+}
