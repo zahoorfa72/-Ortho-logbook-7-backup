@@ -1,0 +1,38 @@
+name: Fix probe hang
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/fix-probe-hang.yml
+      - scripts/fix_probe_hang.py
+
+permissions:
+  contents: write
+
+concurrency:
+  group: fix-probe-hang
+  cancel-in-progress: true
+
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Apply probe hang fix
+        run: python3 scripts/fix_probe_hang.py
+      - name: Commit and push
+        run: |
+          set -euo pipefail
+          if git diff --quiet -- frontend/src/utils/storage/drive-auto-backup.ts; then
+            echo "No source change"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add frontend/src/utils/storage/drive-auto-backup.ts
+          git commit -m "fix: stop hang on Checking saved records (remove duplicate export probe)"
+          git push
