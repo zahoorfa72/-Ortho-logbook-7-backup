@@ -1,0 +1,37 @@
+name: Fix delta detect uploads
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/fix-delta-detect.yml
+      - scripts/fix_delta_detect.py
+
+permissions:
+  contents: write
+
+concurrency:
+  group: fix-delta-detect
+  cancel-in-progress: true
+
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+      - run: python3 scripts/fix_delta_detect.py
+      - name: Commit
+        run: |
+          set -euo pipefail
+          if git diff --quiet -- frontend/src/utils/storage/google-drive.ts frontend/app/patient-form.tsx "frontend/app/(tabs)/index.tsx"; then
+            echo "No change"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add frontend/src/utils/storage/google-drive.ts frontend/app/patient-form.tsx "frontend/app/(tabs)/index.tsx"
+          git commit -m "fix: upload real edits (content fingerprint) + null-safe Logbook/PatientForm"
+          git push
