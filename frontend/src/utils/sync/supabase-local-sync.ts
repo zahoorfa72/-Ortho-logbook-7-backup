@@ -331,6 +331,24 @@ function applyApprovedEvent(event: CloudChange, workspaceId: string) {
   );
 }
 
+async function refreshSubmittedRequestStatuses(workspaceId: string, userId: string) {
+  const { data, error } = await supabase
+    .from("change_requests")
+    .select("id,status")
+    .eq("workspace_id", workspaceId)
+    .eq("requested_by", userId)
+    .in("status", ["declined", "conflict"])
+    .limit(200);
+  if (error) throw error;
+  for (const request of data || []) {
+    const status = request.status === "conflict" ? "conflict" : "declined";
+    db.runSync(
+      "UPDATE ortho_sync_outbox SET status=? WHERE cloud_request_id=? AND status='submitted'",
+      [status, request.id],
+    );
+  }
+}
+
 async function pullApprovedChanges(workspaceId: string, deviceId: string) {
   const events = await pullApprovedOrthoChanges(workspaceId, getLocalCursor(workspaceId), 500);
   if (runningWorkspace !== workspaceId || !events.length) return;
@@ -394,6 +412,7 @@ async function runSync(workspaceId: string, deviceId: string, userId: string) {
       const seedMarker = db.getFirstSync<any>("SELECT value FROM ortho_sync_state WHERE key=?", [seedKey]);
       if (seedMarker?.value !== "done") await seedExistingLocalData(workspaceId, userId, liveRole, livePermissions);
       await pushPendingChanges(workspaceId, deviceId, liveRole, livePermissions);
+      await refreshSubmittedRequestStatuses(workspaceId, userId);
       await pullApprovedChanges(workspaceId, deviceId);
       if (runningWorkspace === workspaceId) await storage.secureSet("ortho_supabase_status_v1", "connected");
     } catch (error) {
