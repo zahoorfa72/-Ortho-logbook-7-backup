@@ -43,6 +43,8 @@ These versions are present in the live project and must match the source-control
 - `20261204174927_ortho_logbook_recursive_sync_payload_guard`
 - `20261204175001_ortho_logbook_expand_sync_credential_guard`
 - `20261204175125_ortho_logbook_sync_pending_invitation_account_state`
+- `20261204175206_ortho_logbook_disable_all_pending_access_paths`
+- `20261204175212_ortho_logbook_sync_pending_invitation_account_state`
 
 The schema is already exposed through the project's PostgREST configuration for the authenticated role. Do not expose it to `anon`.
 
