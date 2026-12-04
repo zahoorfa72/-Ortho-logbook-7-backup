@@ -12,11 +12,6 @@ import {
 import { setDriveSyncState, setDriveSyncRefreshHandler } from "@/src/utils/storage/drive-sync-status";
 import { storage } from "@/src/utils/storage";
 
-// Live approvals are handled by Supabase; Google Drive is backup-only.
-export async function pullApprovedSharedChanges(): Promise<boolean> {
-  return false;
-}
-
 const DEBOUNCE_MS = 900;
 const ALL_SYNC_TABLES = [
   "patients", "procedures", "inventoryCategories", "inventory", "patientImplants",
