@@ -1,0 +1,38 @@
+name: Fix live sync and upload loop
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/fix-live-sync.yml
+      - scripts/fix_live_sync.py
+
+permissions:
+  contents: write
+
+concurrency:
+  group: fix-live-sync
+  cancel-in-progress: true
+
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Apply live sync fixes
+        run: python3 scripts/fix_live_sync.py
+      - name: Commit and push
+        run: |
+          set -euo pipefail
+          if git diff --quiet -- frontend/src/utils/storage/index.ts frontend/src/utils/storage/google-drive.ts frontend/app/backup-restore.tsx; then
+            echo "No source change"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add frontend/src/utils/storage/index.ts frontend/src/utils/storage/google-drive.ts frontend/app/backup-restore.tsx
+          git commit -m "fix: live approve->Master publish, stop Sync screen upload loop, unblock staff pull"
+          git push
