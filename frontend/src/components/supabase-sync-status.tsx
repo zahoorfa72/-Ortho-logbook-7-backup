@@ -3,7 +3,7 @@ import { Animated, AppState, PanResponder, Text, View, useWindowDimensions } fro
 import Ionicons from "@react-native-vector-icons/ionicons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAuth } from "@/src/auth/AuthContext";
-import { useTheme, fontFamily, radius } from "@/src/theme";
+import { useTheme, fontFamily } from "@/src/theme";
 import { storage } from "@/src/utils/storage";
 import { db } from "@/src/db/database";
 import { checkSupabaseReachability } from "@/src/lib/supabase";
