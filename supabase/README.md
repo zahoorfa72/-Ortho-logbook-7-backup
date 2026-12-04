@@ -42,6 +42,8 @@ These versions are present in the live project and must match the source-control
 - `20261204173833_ortho_logbook_scope_reads_by_member_permissions`
 - `20261204174820_ortho_logbook_recursive_sync_payload_guard`
 - `20261204174912_ortho_logbook_block_local_file_paths`
+- `20261204174927_ortho_logbook_recursive_sync_payload_guard`
+- `20261204175001_ortho_logbook_expand_sync_credential_guard`
 
 The schema is already exposed through the project's PostgREST configuration for the authenticated role. Do not expose it to `anon`.
 
