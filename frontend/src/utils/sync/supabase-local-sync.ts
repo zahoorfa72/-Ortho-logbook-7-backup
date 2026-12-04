@@ -277,6 +277,10 @@ async function pushPendingChanges(workspaceId: string, deviceId: string, role: O
       });
       if (runningWorkspace !== workspaceId) return;
       db.runSync("UPDATE ortho_sync_outbox SET status='submitted',cloud_request_id=? WHERE id=?", [requestId, item.id]);
+      db.runSync(
+        "UPDATE ortho_sync_outbox SET status='superseded' WHERE entity_type=? AND entity_id=? AND id<? AND status IN ('blocked_payload','blocked_permission','declined')",
+        [item.entity_type, item.entity_id, item.id],
+      );
       if (role === "admin" && (Number(item.auto_approve || 0) === 1 || isEmptyCloudBaseline)) {
         const decision = await reviewOrthoChange(requestId, "approve", "Approved by workspace administrator");
         if (decision.status === "approved" && Number.isFinite(Number(decision.version))) {
