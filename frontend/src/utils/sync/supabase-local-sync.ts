@@ -63,11 +63,15 @@ function entityId(table: string, row: Record<string, any>): string {
 function cleanPayload(value: any): any {
   if (Array.isArray(value)) return value.map(cleanPayload);
   if (!value || typeof value !== "object") return value;
-  const omitted = new Set(["photo_uri", "photos_json", "media_uri", "bill_image", "attachments_json", "bill_files_json", "password_hash", "recovery_code"]);
+  const omitted = new Set([
+    "photo_uri", "photos_json", "media_uri", "bill_image", "attachments_json", "bill_files_json",
+    "password_hash", "recovery_code", "password", "passphrase", "token", "access_token", "refresh_token",
+    "api_key", "client_id", "client_secret", "secret", "credentials", "authorization", "private_key",
+  ]);
   const result: Record<string, any> = {};
   for (const [key, child] of Object.entries(value)) {
     if (omitted.has(key.toLowerCase())) continue;
-    if ((key === "snapshot_json" || key === "payload_json") && typeof child === "string") {
+    if ((key === "snapshot_json" || key === "payload_json" || key === "value_json") && typeof child === "string") {
       try { result[key] = JSON.stringify(cleanPayload(JSON.parse(child))); } catch { result[key] = child; }
     } else {
       result[key] = cleanPayload(child);
@@ -361,6 +365,31 @@ async function refreshSubmittedRequestStatuses(workspaceId: string, userId: stri
   }
 }
 
+function mergeLocalSecretsIntoSetting(localRaw: string | null, remoteRaw: string): string {
+  const sensitive = new Set([
+    "password", "passphrase", "token", "access_token", "refresh_token", "api_key",
+    "client_id", "client_secret", "secret", "credentials", "authorization", "private_key",
+  ]);
+  const merge = (local: any, remote: any): any => {
+    if (!remote || typeof remote !== "object" || Array.isArray(remote)) return remote;
+    const result: Record<string, any> = { ...remote };
+    if (local && typeof local === "object" && !Array.isArray(local)) {
+      for (const [key, value] of Object.entries(local)) {
+        if (sensitive.has(key.toLowerCase())) result[key] = value;
+        else if (result[key] && typeof result[key] === "object" && value && typeof value === "object") result[key] = merge(value, result[key]);
+      }
+    }
+    return result;
+  };
+  try {
+    const localValue = localRaw === null ? null : JSON.parse(localRaw);
+    const remoteValue = JSON.parse(remoteRaw);
+    return JSON.stringify(merge(localValue, remoteValue));
+  } catch {
+    return remoteRaw;
+  }
+}
+
 async function pullApprovedChanges(workspaceId: string, deviceId: string) {
   const events = await pullApprovedOrthoChanges(workspaceId, getLocalCursor(workspaceId), 500);
   if (runningWorkspace !== workspaceId || !events.length) return;
@@ -380,7 +409,11 @@ async function pullApprovedChanges(workspaceId: string, deviceId: string) {
     if (event.operation === "delete") {
       await AsyncStorage.removeItem(key);
     } else if (typeof (event.payload as any)?.value_json === "string") {
-      await AsyncStorage.setItem(key, String((event.payload as any).value_json));
+      const remoteValue = String((event.payload as any).value_json);
+      const localValue = await AsyncStorage.getItem(key);
+      const mergedValue = mergeLocalSecretsIntoSetting(localValue, remoteValue);
+      await AsyncStorage.setItem(key, mergedValue);
+      db.runSync("UPDATE ortho_sync_settings SET value_json=? WHERE key=?", [mergedValue, key]);
     }
   }
   await saveOrthoSyncCursor(workspaceId, deviceId, events[events.length - 1].id);
