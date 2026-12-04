@@ -80,8 +80,8 @@ export default function UserManagement() {
     mutationFn: async () => {
       const result = await api.post("/users", { name, email, password, role, canEditPatients: true, fullAppAccess: false });
       try {
-        await inviteOrthoLocalUser({ email, role: role as "doctor" | "staff", canEditPatients: true, fullAppAccess: false });
-        return { result, cloudInvited: true, inviteError: "" };
+        const invitation = await inviteOrthoLocalUser({ email, role: role as "doctor" | "staff", canEditPatients: true, fullAppAccess: false });
+        return { result, cloudInvited: true, inviteError: invitation.pdfShared ? "" : "Cloud invitation saved, but Google Drive patient-PDF folder sharing is pending." };
       } catch (error: any) {
         return { result, cloudInvited: false, inviteError: String(error?.message || error || "Cloud invitation failed.") };
       }
@@ -91,8 +91,10 @@ export default function UserManagement() {
       qc.invalidateQueries({ queryKey: ["users"] });
       qc.invalidateQueries({ queryKey: ["ortho-cloud-invitations"] });
       qc.invalidateQueries({ queryKey: ["ortho-cloud-members"] });
-      if (outcome.cloudInvited) {
+      if (outcome.cloudInvited && !outcome.inviteError) {
         toast("User created and Ortho cloud invitation saved.", "success");
+      } else if (outcome.cloudInvited) {
+        toast("User created and cloud invitation saved. " + outcome.inviteError, "error");
       } else {
         toast("User created locally. Cloud invitation is pending: " + outcome.inviteError, "error");
       }
