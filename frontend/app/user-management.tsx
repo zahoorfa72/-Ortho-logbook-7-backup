@@ -10,7 +10,7 @@ import { Field } from "@/src/components/Field";
 import { PrimaryButton } from "@/src/components/PrimaryButton";
 import { useToast } from "@/src/components/toast";
 import { useAuth } from "@/src/auth/AuthContext";
-import { inviteOrthoLocalUser } from "@/src/auth/supabase-auth";
+import { inviteOrthoLocalUser, setOrthoLocalUserActive } from "@/src/auth/supabase-auth";
 import { api } from "@/src/api/client";
 import { fontFamily, fontSize, makeStyles, radius, spacing, useTheme } from "@/src/theme";
 
@@ -71,16 +71,48 @@ export default function UserManagement() {
   });
 
   const toggleDisabled = useMutation({
-    mutationFn: (u: User) => api.put("/users/" + u.id, { ...u, disabled: !u.disabled }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["users"] }),
+    mutationFn: async (u: User) => {
+      const disabled = !u.disabled;
+      const result = await api.put("/users/" + u.id, { ...u, disabled });
+      try {
+        if (disabled) {
+          await setOrthoLocalUserActive(u.email, false);
+        } else {
+          await inviteOrthoLocalUser({
+            email: u.email, role: u.role as "admin" | "doctor" | "staff",
+            canEditPatients: u.canEditPatients, fullAppAccess: Boolean(u.fullAppAccess),
+          });
+        }
+        return { result, cloudSynced: true, cloudError: "" };
+      } catch (error: any) {
+        return { result, cloudSynced: false, cloudError: String(error?.message || error || "Cloud permission update failed.") };
+      }
+    },
+    onSuccess: (outcome) => {
+      qc.invalidateQueries({ queryKey: ["users"] });
+      if (!outcome.cloudSynced) toast("Local access updated. Cloud access update is pending: " + outcome.cloudError, "error");
+    },
     onError: (e: any) => toast(e?.message || "Could not update user.", "error"),
   });
 
   const toggleFullApp = useMutation({
-    mutationFn: (u: User) => api.put("/users/" + u.id, { ...u, fullAppAccess: !u.fullAppAccess }),
-    onSuccess: () => {
+    mutationFn: async (u: User) => {
+      const fullAppAccess = !u.fullAppAccess;
+      const result = await api.put("/users/" + u.id, { ...u, fullAppAccess });
+      if (u.disabled) return { result, cloudSynced: true, cloudError: "" };
+      try {
+        await inviteOrthoLocalUser({
+          email: u.email, role: u.role as "admin" | "doctor" | "staff",
+          canEditPatients: u.canEditPatients, fullAppAccess,
+        });
+        return { result, cloudSynced: true, cloudError: "" };
+      } catch (error: any) {
+        return { result, cloudSynced: false, cloudError: String(error?.message || error || "Cloud permission update failed.") };
+      }
+    },
+    onSuccess: (outcome) => {
       qc.invalidateQueries({ queryKey: ["users"] });
-      toast("Full app access updated.", "success");
+      toast(outcome.cloudSynced ? "Full app access updated." : "Local access updated. Cloud permission update is pending: " + outcome.cloudError, outcome.cloudSynced ? "success" : "error");
     },
     onError: (e: any) => toast(e?.message || "Could not update full app access.", "error"),
   });
