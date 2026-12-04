@@ -206,6 +206,12 @@ export async function inviteOrthoLocalUser(input: {
     canEditPatients: input.canEditPatients,
     fullAppAccess: input.fullAppAccess,
   });
+  try {
+    const drive = await import("@/src/utils/storage/google-drive");
+    await drive.sharePatientImagePdfFolderWithEmail(input.email, Boolean(input.canEditPatients));
+  } catch (driveError) {
+    console.warn("[supabase-auth] patient-PDF folder sharing deferred:", driveError);
+  }
 }
 
 export async function signInOrthoCloudUser(email: string, password: string): Promise<{
@@ -255,6 +261,14 @@ export async function setOrthoLocalUserActive(email: string, active: boolean): P
   const workspaceId = await storage.secureGet(WORKSPACE_KEY, "");
   if (!workspaceId) throw new Error("The administrator must connect this device to the Ortho cloud workspace first.");
   await setOrthoWorkspaceMemberActiveByEmail(workspaceId, email, active);
+  if (!active) {
+    try {
+      const drive = await import("@/src/utils/storage/google-drive");
+      await drive.revokePatientImagePdfFolderAccess(email);
+    } catch (driveError) {
+      throw new Error("Supabase access was disabled, but Google Drive patient-PDF access could not be revoked: " + String((driveError as any)?.message || driveError));
+    }
+  }
 }
 
 export async function resetOrthoCloudMemberPassword(email: string, password: string): Promise<void> {
