@@ -120,7 +120,7 @@ export async function resumeOrthoCloudSession(identity: LocalCloudIdentity): Pro
     if (!sessionUser) {
       stopOrthoCloudSync();
       await storage.secureRemove(WORKSPACE_KEY);
-      const savedStatus = await storage.secureGet(STATUS_KEY, "");
+      const savedStatus = String(await storage.secureGet(STATUS_KEY, "") || "");
       if (savedStatus !== "email_confirmation_required") await storage.secureSet(STATUS_KEY, "offline_or_unavailable");
       return { status: "offline_or_unavailable", message: "No saved Supabase session." };
     }
