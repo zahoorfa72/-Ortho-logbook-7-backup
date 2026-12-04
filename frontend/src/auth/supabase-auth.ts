@@ -243,12 +243,15 @@ export async function inviteOrthoLocalUser(input: {
     canEditPatients: input.canEditPatients,
     fullAppAccess: input.fullAppAccess,
   });
+  let pdfShared = true;
   try {
     const drive = await import("@/src/utils/storage/google-drive");
     await drive.sharePatientImagePdfFolderWithEmail(input.email, Boolean(input.canEditPatients));
   } catch (driveError) {
+    pdfShared = false;
     console.warn("[supabase-auth] patient-PDF folder sharing deferred:", driveError);
   }
+  return { pdfShared };
 }
 
 export async function signInOrthoCloudUser(email: string, password: string): Promise<{
