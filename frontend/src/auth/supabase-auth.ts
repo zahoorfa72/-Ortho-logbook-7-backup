@@ -3,7 +3,7 @@ import { db } from "@/src/db/database";
 import { storage } from "@/src/utils/storage";
 import { supabase } from "@/src/lib/supabase";
 import { createOrthoWorkspace, registerOrthoDevice } from "@/src/utils/sync/supabase-sync";
-import { startOrthoCloudSync } from "@/src/utils/sync/supabase-local-sync";
+import { startOrthoCloudSync, stopOrthoCloudSync } from "@/src/utils/sync/supabase-local-sync";
 import { acceptOrthoWorkspaceInvitation, inviteOrthoWorkspaceMemberByEmail, setOrthoWorkspaceMemberActiveByEmail } from "@/src/utils/sync/supabase-sync";
 import type { OrthoRole } from "@/src/utils/sync/supabase-sync";
 
@@ -43,6 +43,8 @@ export async function linkOrthoLocalAccountToCloud(
   try {
     let cloudUser = (await supabase.auth.getUser()).data.user;
     if (!cloudUser || String(cloudUser.email || "").toLowerCase() !== email) {
+      stopOrthoCloudSync();
+      await storage.secureRemove(WORKSPACE_KEY);
       await supabase.auth.signOut();
       const signedIn = await supabase.auth.signInWithPassword({ email, password });
       if (signedIn.error || !signedIn.data.user) {
@@ -229,4 +231,12 @@ export async function resetOrthoCloudMemberPassword(email: string, password: str
   });
   if (error) throw new Error(error.message);
   if (data?.error) throw new Error(String(data.error));
+}
+
+export async function logoutOrthoCloudSession(): Promise<void> {
+  stopOrthoCloudSync();
+  try { await supabase.auth.signOut(); } catch (error) {
+    console.warn("[supabase-auth] local cloud sign-out could not reach the server:", error);
+  }
+  await storage.secureRemove(WORKSPACE_KEY);
 }
