@@ -1,0 +1,274 @@
+import { AppState } from "react-native";
+import { db } from "@/src/db/database";
+import { storage } from "@/src/utils/storage";
+import { supabase } from "@/src/lib/supabase";
+import {
+  pullApprovedOrthoChanges,
+  saveOrthoSyncCursor,
+  submitOrthoChange,
+  reviewOrthoChange,
+  subscribeToOrthoApprovedChanges,
+  type CloudChange,
+  type OrthoRole,
+} from "@/src/utils/sync/supabase-sync";
+
+type SyncTable = { key: string[]; omit?: string[] };
+const TABLES: Record<string, SyncTable> = {
+  patients: { key: ["id"], omit: ["photo_uri", "photos_json"] },
+  procedures: { key: ["id"] },
+  inventory_categories: { key: ["id"] },
+  inventory: { key: ["id"], omit: ["bill_image"] },
+  patient_implants: { key: ["id"] },
+  patient_custom_fields: { key: ["id"] },
+  implant_records: { key: ["id"], omit: ["bill_files_json"] },
+  expenses: { key: ["id"] },
+  deleted_records: { key: ["id"] },
+  patient_history: { key: ["id"] },
+  inventory_movements: { key: ["id"] },
+  inventory_purchase_receipts: { key: ["id"], omit: ["bill_image"] },
+  stock_receipts: { key: ["id"], omit: ["bill_image", "attachments_json"] },
+  inventory_yearly_requirements: { key: ["year", "inventory_id"] },
+  ortho_intelligence_records: { key: ["id"], omit: ["media_uri"] },
+  ortho_intelligence_revisions: { key: ["id"] },
+  ortho_knowledge_articles: { key: ["id"] },
+  ortho_intelligence_settings: { key: ["module_id"] },
+};
+
+let runningWorkspace = "";
+let stopRealtime: (() => void) | null = null;
+let pollTimer: ReturnType<typeof setInterval> | null = null;
+let appStateListener: { remove: () => void } | null = null;
+let syncInFlight: Promise<void> | null = null;
+let currentDeviceId = "";
+let currentRole: OrthoRole = "doctor";
+
+function quoteIdentifier(value: string) { return '"' + value.replace(/"/g, '""') + '"'; }
+function entityId(table: string, row: Record<string, any>): string {
+  const keys = TABLES[table]?.key || ["id"];
+  return keys.map((key) => String(row[key] ?? "")).join(":");
+}
+function cleanPayload(value: any): any {
+  if (Array.isArray(value)) return value.map(cleanPayload);
+  if (!value || typeof value !== "object") return value;
+  const omitted = new Set(["photo_uri", "photos_json", "media_uri", "bill_image", "attachments_json", "bill_files_json", "password_hash", "recovery_code"]);
+  const result: Record<string, any> = {};
+  for (const [key, child] of Object.entries(value)) {
+    if (omitted.has(key.toLowerCase())) continue;
+    if ((key === "snapshot_json" || key === "payload_json") && typeof child === "string") {
+      try { result[key] = JSON.stringify(cleanPayload(JSON.parse(child))); } catch { result[key] = child; }
+    } else {
+      result[key] = cleanPayload(child);
+    }
+  }
+  return result;
+}
+
+function getLocalCursor(workspaceId: string): number {
+  const row = db.getFirstSync<any>("SELECT value FROM ortho_sync_state WHERE key=?", ["cursor:" + workspaceId]);
+  const parsed = Number(row?.value || 0);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+}
+function setLocalCursor(workspaceId: string, eventId: number) {
+  db.runSync("INSERT OR REPLACE INTO ortho_sync_state(key,value) VALUES(?,?)", ["cursor:" + workspaceId, String(eventId)]);
+}
+
+async function seedExistingLocalData(workspaceId: string, role: OrthoRole) {
+  if (role !== "admin") return;
+  const seedKey = "seeded:" + workspaceId;
+  const marker = db.getFirstSync<any>("SELECT value FROM ortho_sync_state WHERE key=?", [seedKey]);
+  if (marker?.value === "done") return;
+
+  const { count, error } = await supabase.from("records")
+    .select("entity_id", { count: "exact", head: true })
+    .eq("workspace_id", workspaceId);
+  if (error) throw error;
+  if ((count || 0) > 0) {
+    db.runSync("INSERT OR REPLACE INTO ortho_sync_state(key,value) VALUES(?,?)", [seedKey, "done"]);
+    return;
+  }
+
+  // First-device migration: queue the existing local rows once. The owner
+  // admin's changes are auto-approved; staff/doctor edits still need review.
+  db.withTransactionSync(() => {
+    for (const [table, config] of Object.entries(TABLES)) {
+      const rows = db.getAllSync<any>(`SELECT * FROM ${quoteIdentifier(table)}`);
+      const columns = db.getAllSync<any>(`PRAGMA table_info(${quoteIdentifier(table)})`);
+      const allowed = new Set(columns.map((column: any) => String(column.name)));
+      for (const row of rows) {
+        const payload: Record<string, any> = {};
+        for (const [key, value] of Object.entries(row)) {
+          if (allowed.has(key) && !(config.omit || []).includes(key)) payload[key] = value;
+        }
+        db.runSync(
+          "INSERT INTO ortho_sync_outbox(entity_type,entity_id,operation,payload_json,status,created_at) VALUES(?,?, 'upsert', ?, 'pending', ?)",
+          [table, entityId(table, row), JSON.stringify(cleanPayload(payload)), new Date().toISOString()],
+        );
+      }
+    }
+    db.runSync("INSERT OR REPLACE INTO ortho_sync_state(key,value) VALUES(?,?)", [seedKey, "done"]);
+  });
+}
+
+async function pushPendingChanges(workspaceId: string, deviceId: string, role: OrthoRole) {
+  const pending = db.getAllSync<any>(
+    "SELECT * FROM ortho_sync_outbox WHERE status='pending' ORDER BY id ASC LIMIT 100",
+  );
+  for (const item of pending) {
+    // Collapse rapid local edits before submission; already-submitted requests
+    // are never rewritten or silently discarded.
+    const newer = db.getFirstSync<any>(
+      "SELECT id FROM ortho_sync_outbox WHERE entity_type=? AND entity_id=? AND status='pending' AND id>? LIMIT 1",
+      [item.entity_type, item.entity_id, item.id],
+    );
+    if (newer) {
+      db.runSync("UPDATE ortho_sync_outbox SET status='superseded' WHERE id=?", [item.id]);
+      continue;
+    }
+    try {
+      const versionRow = db.getFirstSync<any>(
+        "SELECT version FROM ortho_sync_versions WHERE entity_type=? AND entity_id=?",
+        [item.entity_type, item.entity_id],
+      );
+      const requestId = await submitOrthoChange({
+        workspaceId,
+        deviceId,
+        entityType: item.entity_type,
+        entityId: item.entity_id,
+        operation: item.operation,
+        payload: cleanPayload(JSON.parse(String(item.payload_json || "{}"))),
+        baseVersion: Number(versionRow?.version || 0),
+      });
+      db.runSync("UPDATE ortho_sync_outbox SET status='submitted',cloud_request_id=? WHERE id=?", [requestId, item.id]);
+      if (role === "admin") {
+        const decision = await reviewOrthoChange(requestId, "approve", "Approved by workspace administrator");
+        if (decision.status === "approved" && Number.isFinite(Number(decision.version))) {
+          db.runSync(
+            "INSERT OR REPLACE INTO ortho_sync_versions(entity_type,entity_id,version) VALUES(?,?,?)",
+            [item.entity_type, item.entity_id, Number(decision.version)],
+          );
+        }
+      }
+    } catch (error) {
+      console.warn("[ortho-supabase-sync] pending change remains queued:", error);
+      break;
+    }
+  }
+}
+
+function applyApprovedEvent(event: CloudChange, workspaceId: string) {
+  const config = TABLES[event.entity_type];
+  if (!config) return;
+  const ownRequest = db.getFirstSync<any>(
+    "SELECT id FROM ortho_sync_outbox WHERE cloud_request_id=? LIMIT 1",
+    [event.request_id],
+  );
+  const localPending = db.getFirstSync<any>(
+    "SELECT id,payload_json FROM ortho_sync_outbox WHERE entity_type=? AND entity_id=? AND status IN ('pending','submitted') ORDER BY id DESC LIMIT 1",
+    [event.entity_type, event.entity_id],
+  );
+  if (localPending && !ownRequest) {
+    db.runSync(
+      "INSERT INTO ortho_sync_conflicts(entity_type,entity_id,local_payload_json,remote_payload_json,remote_version,created_at) VALUES(?,?,?,?,?,?)",
+      [event.entity_type, event.entity_id, String(localPending.payload_json || "{}"), JSON.stringify(event.payload || {}), event.version, new Date().toISOString()],
+    );
+    return;
+  }
+
+  const columns = db.getAllSync<any>(`PRAGMA table_info(${quoteIdentifier(event.entity_type)})`);
+  const allowed = new Set(columns.map((column: any) => String(column.name)));
+  const payload = cleanPayload(event.payload || {});
+  const primary = config.key;
+  if (event.operation === "delete") {
+    const where = primary.map((key) => `${quoteIdentifier(key)}=?`).join(" AND ");
+    const args = primary.map((key) => payload[key]);
+    if (args.every((value) => value !== undefined && value !== null)) {
+      db.runSync(`DELETE FROM ${quoteIdentifier(event.entity_type)} WHERE ${where}`, args);
+    }
+  } else {
+    const names = Object.keys(payload).filter((key) => allowed.has(key) && !(config.omit || []).includes(key));
+    if (!names.length || !primary.every((key) => names.includes(key))) return;
+    const values = names.map((key) => payload[key]);
+    const conflictTarget = primary.map(quoteIdentifier).join(",");
+    const updates = names.filter((key) => !primary.includes(key));
+    const updateClause = updates.length
+      ? updates.map((key) => `${quoteIdentifier(key)}=excluded.${quoteIdentifier(key)}`).join(",")
+      : primary.map((key) => `${quoteIdentifier(key)}=excluded.${quoteIdentifier(key)}`).join(",");
+    const sql = `INSERT INTO ${quoteIdentifier(event.entity_type)}(${names.map(quoteIdentifier).join(",")}) VALUES(${names.map(() => "?").join(",")}) ON CONFLICT(${conflictTarget}) DO UPDATE SET ${updateClause}`;
+    try {
+      db.runSync(sql, values);
+    } catch (error) {
+      db.runSync(
+        "INSERT INTO ortho_sync_conflicts(entity_type,entity_id,local_payload_json,remote_payload_json,remote_version,created_at) VALUES(?,?,?,?,?,?)",
+        [event.entity_type, event.entity_id, "{}", JSON.stringify(payload), event.version, new Date().toISOString()],
+      );
+      console.warn("[ortho-supabase-sync] remote row has a local uniqueness conflict:", error);
+      return;
+    }
+  }
+  if (ownRequest) {
+    db.runSync("UPDATE ortho_sync_outbox SET status='approved' WHERE cloud_request_id=?", [event.request_id]);
+  }
+  db.runSync(
+    "INSERT OR REPLACE INTO ortho_sync_versions(entity_type,entity_id,version) VALUES(?,?,?)",
+    [event.entity_type, event.entity_id, event.version],
+  );
+}
+
+async function pullApprovedChanges(workspaceId: string, deviceId: string) {
+  const events = await pullApprovedOrthoChanges(workspaceId, getLocalCursor(workspaceId), 500);
+  if (!events.length) return;
+  db.withTransactionSync(() => {
+    db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES('ortho_sync_suppressed','1')");
+    for (const event of events) {
+      applyApprovedEvent(event, workspaceId);
+      setLocalCursor(workspaceId, event.id);
+    }
+    db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES('ortho_sync_suppressed','0')");
+  });
+  await saveOrthoSyncCursor(workspaceId, deviceId, events[events.length - 1].id);
+}
+
+async function runSync(workspaceId: string, deviceId: string, role: OrthoRole) {
+  if (syncInFlight) return syncInFlight;
+  syncInFlight = (async () => {
+    try {
+      await pushPendingChanges(workspaceId, deviceId, role);
+      await pullApprovedChanges(workspaceId, deviceId);
+    } finally {
+      syncInFlight = null;
+    }
+  })();
+  return syncInFlight;
+}
+
+export function startOrthoCloudSync(workspaceId: string, deviceId: string, role: OrthoRole) {
+  if (!workspaceId || !deviceId) return;
+  if (runningWorkspace === workspaceId && pollTimer) return;
+  stopOrthoCloudSync();
+  runningWorkspace = workspaceId;
+  currentDeviceId = deviceId;
+  currentRole = role;
+  void seedExistingLocalData(workspaceId, role)
+    .then(() => runSync(workspaceId, deviceId, role))
+    .catch((error) => console.warn("[ortho-supabase-sync] initial data queue failed:", error));
+  stopRealtime = subscribeToOrthoApprovedChanges(workspaceId, () => {
+    void runSync(workspaceId, currentDeviceId, currentRole);
+  });
+  pollTimer = setInterval(() => {
+    if (AppState.currentState === "active") void runSync(workspaceId, deviceId, role);
+  }, 20_000);
+  appStateListener = AppState.addEventListener("change", (state) => {
+    if (state === "active") void runSync(workspaceId, deviceId, role);
+  });
+}
+
+export function stopOrthoCloudSync() {
+  if (pollTimer) clearInterval(pollTimer);
+  pollTimer = null;
+  stopRealtime?.();
+  stopRealtime = null;
+  appStateListener?.remove();
+  appStateListener = null;
+  runningWorkspace = "";
+  currentDeviceId = "";
+}
