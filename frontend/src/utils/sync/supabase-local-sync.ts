@@ -15,6 +15,13 @@ import {
 } from "@/src/utils/sync/supabase-sync";
 
 type SyncTable = { key: string[]; omit?: string[] };
+type SyncPermissions = { can_edit_patients: boolean; full_app_access: boolean };
+const PATIENT_ENTITY_TYPES = new Set(["patients", "patient_history", "patient_implants", "ortho_intelligence_records"]);
+function canWriteEntity(entityType: string, role: OrthoRole, permissions: SyncPermissions) {
+  if (role === "admin") return true;
+  if (PATIENT_ENTITY_TYPES.has(entityType)) return permissions.can_edit_patients;
+  return permissions.full_app_access;
+}
 const TABLES: Record<string, SyncTable> = {
   patients: { key: ["id"], omit: ["photo_uri", "photos_json"] },
   procedures: { key: ["id"] },
@@ -46,6 +53,8 @@ let currentDeviceId = "";
 let currentUserId = "";
 let registeredDeviceKey = "";
 let currentRole: OrthoRole = "doctor";
+let currentPermissions: SyncPermissions = { can_edit_patients: false, full_app_access: false };
+let permissionSignature = "";
 
 function quoteIdentifier(value: string) { return '"' + value.replace(/"/g, '""') + '"'; }
 function entityId(table: string, row: Record<string, any>): string {
@@ -121,7 +130,7 @@ function stableStringify(value: any): string {
   return JSON.stringify(value);
 }
 
-async function seedExistingLocalData(workspaceId: string, role: OrthoRole) {
+async function seedExistingLocalData(workspaceId: string, role: OrthoRole, permissions: SyncPermissions) {
   const seedKey = "seeded:" + workspaceId;
   const marker = db.getFirstSync<any>("SELECT value FROM ortho_sync_state WHERE key=?", [seedKey]);
   if (marker?.value === "done") return;
@@ -164,6 +173,7 @@ async function seedExistingLocalData(workspaceId: string, role: OrthoRole) {
 
   db.withTransactionSync(() => {
     for (const [table, config] of Object.entries(TABLES)) {
+      if (!canWriteEntity(table, role, permissions)) continue;
       const rows = db.getAllSync<any>(`SELECT * FROM ${quoteIdentifier(table)}`);
       const columns = db.getAllSync<any>(`PRAGMA table_info(${quoteIdentifier(table)})`);
       const allowed = new Set(columns.map((column: any) => String(column.name)));
@@ -211,12 +221,16 @@ async function seedExistingLocalData(workspaceId: string, role: OrthoRole) {
   });
 }
 
-async function pushPendingChanges(workspaceId: string, deviceId: string, role: OrthoRole) {
+async function pushPendingChanges(workspaceId: string, deviceId: string, role: OrthoRole, permissions: SyncPermissions) {
   const pending = db.getAllSync<any>(
     "SELECT * FROM ortho_sync_outbox WHERE status='pending' ORDER BY id ASC LIMIT 100",
   );
   for (const item of pending) {
     if (runningWorkspace !== workspaceId) return;
+    if (!canWriteEntity(String(item.entity_type), role, permissions)) {
+      db.runSync("UPDATE ortho_sync_outbox SET status='blocked_permission' WHERE id=?", [item.id]);
+      continue;
+    }
     // Collapse rapid local edits before submission; already-submitted requests
     // are never rewritten or silently discarded.
     const newer = db.getFirstSync<any>(
@@ -348,6 +362,31 @@ async function runSync(workspaceId: string, deviceId: string, role: OrthoRole, u
   syncInFlight = (async () => {
     try {
       if (runningWorkspace !== workspaceId) return;
+      const { data: membership, error: membershipError } = await supabase
+        .from("workspace_members")
+        .select("role,can_edit_patients,full_app_access,active")
+        .eq("workspace_id", workspaceId)
+        .eq("user_id", userId)
+        .eq("active", true)
+        .maybeSingle();
+      if (membershipError) throw membershipError;
+      if (!membership) {
+        await storage.secureSet("ortho_supabase_status_v1", "waiting_for_admin_invitation");
+        stopOrthoCloudSync();
+        return;
+      }
+      const liveRole = membership.role as OrthoRole;
+      const livePermissions: SyncPermissions = {
+        can_edit_patients: Boolean(membership.can_edit_patients),
+        full_app_access: Boolean(membership.full_app_access),
+      };
+      const signature = liveRole + ":" + Number(livePermissions.can_edit_patients) + ":" + Number(livePermissions.full_app_access);
+      if (signature !== permissionSignature) {
+        db.runSync("UPDATE ortho_sync_outbox SET status='pending' WHERE status='blocked_permission'");
+        permissionSignature = signature;
+      }
+      currentRole = liveRole;
+      currentPermissions = livePermissions;
       const registrationKey = workspaceId + ":" + deviceId + ":" + userId;
       if (registeredDeviceKey !== registrationKey) {
         await registerOrthoDevice({ workspaceId, userId, deviceId, label: "Ortho Logbook mobile device" });
@@ -355,8 +394,8 @@ async function runSync(workspaceId: string, deviceId: string, role: OrthoRole, u
       }
       const seedKey = "seeded:" + workspaceId;
       const seedMarker = db.getFirstSync<any>("SELECT value FROM ortho_sync_state WHERE key=?", [seedKey]);
-      if (seedMarker?.value !== "done") await seedExistingLocalData(workspaceId, role);
-      await pushPendingChanges(workspaceId, deviceId, role);
+      if (seedMarker?.value !== "done") await seedExistingLocalData(workspaceId, liveRole, livePermissions);
+      await pushPendingChanges(workspaceId, deviceId, liveRole, livePermissions);
       await pullApprovedChanges(workspaceId, deviceId);
       if (runningWorkspace === workspaceId) await storage.secureSet("ortho_supabase_status_v1", "connected");
     } catch (error) {
@@ -399,6 +438,8 @@ export function stopOrthoCloudSync() {
   runningWorkspace = "";
   currentDeviceId = "";
   currentUserId = "";
+  currentPermissions = { can_edit_patients: false, full_app_access: false };
+  permissionSignature = "";
   registeredDeviceKey = "";
 }
 
