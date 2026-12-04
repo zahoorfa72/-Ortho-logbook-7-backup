@@ -4,7 +4,7 @@ import { storage } from "@/src/utils/storage";
 import { supabase } from "@/src/lib/supabase";
 import { createOrthoWorkspace, listOrthoWorkspaceMembers, listOrthoPendingInvitations, updateOrthoWorkspaceMemberPermissionsByEmail } from "@/src/utils/sync/supabase-sync";
 import { startOrthoCloudSync, stopOrthoCloudSync } from "@/src/utils/sync/supabase-local-sync";
-import { acceptOrthoWorkspaceInvitation, inviteOrthoWorkspaceMemberByEmail, setOrthoWorkspaceMemberActiveByEmail, resetOrthoWorkspaceMemberPassword } from "@/src/utils/sync/supabase-sync";
+import { acceptOrthoWorkspaceInvitation, inviteOrthoWorkspaceMemberByEmail, setOrthoWorkspaceMemberActiveByEmail } from "@/src/utils/sync/supabase-sync";
 import type { OrthoRole } from "@/src/utils/sync/supabase-sync";
 
 export type LocalCloudIdentity = {

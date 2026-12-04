@@ -357,7 +357,10 @@ export async function listGoogleDriveBackups(): Promise<Array<{id:string;name:st
       period,
     };
   };
-  const sharedStatus = await getSharedWorkspaceStatus();
+  // Supabase is the only live multi-phone sync backend after cutover.
+  // Do not let an obsolete Drive shared-workspace manifest block backup discovery.
+  const supabaseCutover = Boolean(await storage.secureGet("ortho_supabase_cutover_done_v1", false));
+  const sharedStatus = supabaseCutover ? null : await getSharedWorkspaceStatus();
   if (sharedStatus && !sharedStatus.connected) {
     throw new Error(sharedStatus.error || "The shared workspace is unavailable. Reconnect Drive before listing its latest backup.");
   }
@@ -410,7 +413,8 @@ export async function restoreGoogleDriveBackupById(fileId: string, onProgress?: 
   // A shared workspace master is only the trusted baseline. Approved member
   // changes live in separate immutable request/decision files, so compose them
   // before either the login-page or in-app restore receives the backup.
-  if (isMasterBackupName(String(metadata.name || ""))) {
+  const supabaseCutover = Boolean(await storage.secureGet("ortho_supabase_cutover_done_v1", false));
+  if (!supabaseCutover && isMasterBackupName(String(metadata.name || ""))) {
     const sharedStatus = await getSharedWorkspaceStatus();
     if (sharedStatus && !sharedStatus.connected) {
       throw new Error(sharedStatus.error || "The shared workspace is unavailable. Restore was stopped rather than loading an incomplete baseline.");
