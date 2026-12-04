@@ -319,6 +319,7 @@ function initializeOrthoSyncOutbox() {
       operation TEXT NOT NULL CHECK(operation IN ('upsert','delete')),
       payload_json TEXT NOT NULL DEFAULT '{}',
       status TEXT NOT NULL DEFAULT 'pending',
+      auto_approve INTEGER NOT NULL DEFAULT 0,
       cloud_request_id TEXT,
       created_at TEXT NOT NULL
     );
@@ -343,6 +344,7 @@ function initializeOrthoSyncOutbox() {
       resolved_at TEXT
     );
   `);
+  addColumn("ortho_sync_outbox", "auto_approve", "INTEGER NOT NULL DEFAULT 0");
 
   for (const table of ORTHO_SYNC_TABLES) {
     const columns = db.getAllSync<any>(`PRAGMA table_info("${table.name}")`);
