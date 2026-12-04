@@ -14,7 +14,7 @@ import { pullApprovedSharedChanges } from "@/src/utils/storage/drive-auto-backup
 
 const REMINDER_KEY = "ortho_shared_approval_last_reminder_v1";
 const REMINDER_INTERVAL = 12 * 60 * 60 * 1000;
-const APPROVAL_POLL_INTERVAL = 10_000;
+const APPROVAL_POLL_INTERVAL = 5_000;
 
 export function SharedChangeApprovalAlert() {
   const { user } = useAuth();
@@ -43,27 +43,27 @@ export function SharedChangeApprovalAlert() {
 
       const signal = await getSharedWorkspaceChangeSignal(status);
       const nextSignal = [signal.workspaceId, signal.requestSignal, signal.decisionSignal].join("::");
+      // Always refresh when we have no visible request so a newly submitted
+      // staff change is not missed until the next signal edge.
       if (!forceReminder && nextSignal === lastSignal.current && requestRef.current) {
         return;
       }
       const requests = await listSharedChangeRequests(status);
       lastSignal.current = nextSignal;
-      const pending = requests.find((item: any) => item.status === "pending" && !item.error);
+      const pendingList = requests.filter((item: any) => item.status === "pending" && !item.error);
+      const pending = pendingList[0] || null;
       if (!mounted.current) return;
       requestRef.current = pending || null;
       setRequest(pending || null);
 
       if (pending) {
+        // Always surface the top-of-app Approve/Decline banner while pending.
+        // A 12-hour hide made staff requests look "missing" to the admin.
         const reminderKey = REMINDER_KEY + ":" + String(pending.requestId);
-        const last = Number(await AsyncStorage.getItem(reminderKey) || "0");
-        if (forceReminder || !last || Date.now() - last >= REMINDER_INTERVAL) {
-          await AsyncStorage.setItem(reminderKey, String(Date.now()));
-          setHidden(false);
-        } else {
-          setHidden(true);
-        }
+        await AsyncStorage.setItem(reminderKey, String(Date.now()));
+        if (mounted.current) setHidden(false);
       } else {
-        setHidden(false);
+        if (mounted.current) setHidden(false);
       }
     } catch {
       // Drive/network errors never block normal app use.

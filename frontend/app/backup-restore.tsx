@@ -310,17 +310,37 @@ export default function BackupRestoreScreen() {
   const handleDriveRestore = async () => {
     try {
       setDriveLoading(true);
-      setDriveStatus("Finding backups on Google Drive…");
+      setDriveStatus("Finding backups on Google Drive...");
       const list = await listGoogleDriveBackups();
-      if (!list.length) throw new Error("No master backup found on Google Drive.");
+      if (!list.length) throw new Error("No master or archive backup found on Google Drive.");
       setDriveBackups(list);
-      const remote = await restoreGoogleDriveBackupById(list[0].id, setDriveStatus);
-      setSelectedBackup({ name: remote.name, backupText: remote.backupText, info: getBackupInfo(remote.backupText), source: "drive", recoveryWarnings: remote.recoveryWarnings });
+      setDriveStatus(list.length + " backup file(s) ready. Tap one to download for restore.");
     } catch (e) {
       Alert.alert("Drive restore failed", e instanceof Error ? e.message : String(e));
+      setDriveStatus("");
     } finally {
       setDriveLoading(false);
+    }
+  };
+
+  const handleSelectDriveBackup = async (fileId: string, fileName: string) => {
+    try {
+      setDriveLoading(true);
+      setDriveStatus("Downloading " + fileName + "...");
+      const remote = await restoreGoogleDriveBackupById(fileId, setDriveStatus);
+      setSelectedBackup({
+        name: remote.name,
+        backupText: remote.backupText,
+        info: getBackupInfo(remote.backupText),
+        source: "drive",
+        recoveryWarnings: remote.recoveryWarnings,
+      });
+      setDriveStatus("Downloaded. Choose All-time / Month / Year below, then Run Restore.");
+    } catch (e) {
+      Alert.alert("Drive restore failed", e instanceof Error ? e.message : String(e));
       setDriveStatus("");
+    } finally {
+      setDriveLoading(false);
     }
   };
 
@@ -337,6 +357,9 @@ export default function BackupRestoreScreen() {
         backup = await decryptBackup(selectedBackup.backupText, restorePassword || "");
       } else {
         backup = JSON.parse(selectedBackup.backupText);
+      }
+      if (restorePeriod === "month" || restorePeriod === "year") {
+        backup = filterBackupForPeriod(backup, restorePeriod, restorePeriodValue || "");
       }
       if (mode === "Replace") await restoreBackup(backup, { preserveLocalUsers: true });
       else await mergeBackup(backup);
@@ -378,6 +401,23 @@ export default function BackupRestoreScreen() {
         <Pressable style={styles.secondaryButton} onPress={handleDriveRestore} disabled={driveLoading}>
           <Text style={styles.secondaryText}>Restore Latest from Google Drive</Text>
         </Pressable>
+        {driveBackups.length ? (
+          <View style={styles.card}>
+            <Text style={styles.section}>Google Drive backups</Text>
+            <Text style={styles.meta}>Tap a file to download, then choose All-time / Month / Year and Run Restore.</Text>
+            {driveBackups.map((file) => (
+              <Pressable
+                key={file.id}
+                style={[styles.secondaryButton, { marginTop: spacing.sm }]}
+                onPress={() => void handleSelectDriveBackup(file.id, file.name)}
+                disabled={driveLoading}
+              >
+                <Text style={styles.secondaryText}>{file.name}</Text>
+                <Text style={styles.meta}>{file.modifiedTime ? new Date(file.modifiedTime).toLocaleString() : ""}{(file as any).period ? " · " + (file as any).period : ""}</Text>
+              </Pressable>
+            ))}
+          </View>
+        ) : null}
         <Pressable style={styles.secondaryButton} onPress={pullSharedChanges} disabled={driveLoading}>
           <Text style={styles.secondaryText}>Sync Approved Changes Now</Text>
         </Pressable>
@@ -400,6 +440,21 @@ export default function BackupRestoreScreen() {
             <Text style={styles.meta}>{selectedBackup.source} · {selectedBackup.info.encrypted ? "Encrypted" : "Open"}</Text>
             {selectedBackup.info.encrypted ? (
               <TextInput value={restorePassword} onChangeText={setRestorePassword} secureTextEntry placeholder="Restore password" style={styles.input} placeholderTextColor={colors.muted} />
+            ) : null}
+            <Text style={styles.meta}>Restore scope</Text>
+            <View style={{ flexDirection: "row", gap: spacing.sm, flexWrap: "wrap" }}>
+              <Pressable style={[styles.secondaryButton, { flex: 1 }]} onPress={() => setRestorePeriod("all")}><Text style={styles.secondaryText}>{restorePeriod === "all" ? "• All-time" : "All-time"}</Text></Pressable>
+              <Pressable style={[styles.secondaryButton, { flex: 1 }]} onPress={() => { setRestorePeriod("month"); setRestorePeriodValue(new Date().toISOString().slice(0, 7)); }}><Text style={styles.secondaryText}>{restorePeriod === "month" ? "• Month" : "Month"}</Text></Pressable>
+              <Pressable style={[styles.secondaryButton, { flex: 1 }]} onPress={() => { setRestorePeriod("year"); setRestorePeriodValue(String(new Date().getFullYear())); }}><Text style={styles.secondaryText}>{restorePeriod === "year" ? "• Year" : "Year"}</Text></Pressable>
+            </View>
+            {restorePeriod !== "all" ? (
+              <TextInput
+                value={restorePeriodValue}
+                onChangeText={setRestorePeriodValue}
+                placeholder={restorePeriod === "month" ? "YYYY-MM" : "YYYY"}
+                style={styles.input}
+                placeholderTextColor={colors.muted}
+              />
             ) : null}
             <View style={{ flexDirection: "row", gap: spacing.sm }}>
               <Pressable style={[styles.secondaryButton, { flex: 1 }]} onPress={() => setMode("Merge (safe)")}><Text style={styles.secondaryText}>Merge</Text></Pressable>

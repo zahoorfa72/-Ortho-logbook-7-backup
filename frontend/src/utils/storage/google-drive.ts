@@ -332,43 +332,53 @@ export function createPreviousHalfYearArchiveToGoogleDrive(onProgress?: (stage: 
 }
 
 
-export async function listGoogleDriveBackups(): Promise<Array<{id:string;name:string;modifiedTime:string;size?:string}>> {
-  // When this account is joined to a shared workspace, list that workspace's
-  // owner-controlled master rather than an unrelated personal backup elsewhere
-  // in Drive. Restore will compose its approved request/decision events.
+export async function listGoogleDriveBackups(): Promise<Array<{id:string;name:string;modifiedTime:string;size?:string;period?:string}>> {
+  // List every restorable snapshot: current Master, older Masters, and H1/H2
+  // archives so the user can pick All-time / half-year / period data to restore.
+  const mapFile = (file: any) => {
+    const name = String(file?.name || "Ortho Logbook Backup");
+    let period = "all-time";
+    if (isHalfYearArchiveName(name) || isSixMonthMasterName(name)) {
+      const m = name.match(/(H[12])\s*(\d{4})|(\d{4})-(H[12])/i);
+      if (m) period = (m[1] && m[2]) ? (m[2] + "-" + m[1].toUpperCase()) : (m[3] + "-" + String(m[4] || "").toUpperCase());
+      else period = "half-year";
+    }
+    return {
+      id: String(file.id),
+      name,
+      modifiedTime: String(file.modifiedTime || ""),
+      size: file.size == null ? undefined : String(file.size),
+      period,
+    };
+  };
   const sharedStatus = await getSharedWorkspaceStatus();
   if (sharedStatus && !sharedStatus.connected) {
     throw new Error(sharedStatus.error || "The shared workspace is unavailable. Reconnect Drive before listing its latest backup.");
   }
   if (sharedStatus?.connected) {
-    const master = await findWorkspaceMasterFile(String(sharedStatus.folderId));
-    if (!master?.id) throw new Error("No complete master backup was found in the connected shared workspace.");
-    return [{
-      id: String(master.id),
-      name: String(master.name || "Ortho Logbook Backup"),
-      modifiedTime: String(master.modifiedTime || ""),
-      size: master.size == null ? undefined : String(master.size),
-    }];
+    const folderFiles = await listFilesInDriveFolder(String(sharedStatus.folderId), "name contains 'Ortho Logbook Backup'");
+    const backups = folderFiles
+      .filter((file: any) => file?.id && (
+        isMasterBackupName(String(file.name || "")) ||
+        isHalfYearArchiveName(String(file.name || "")) ||
+        String(file.name || "") === "Ortho Logbook Backup - All Time.orbackup"
+      ))
+      .map(mapFile)
+      .sort((a: any, b: any) => Date.parse(b.modifiedTime || "") - Date.parse(a.modifiedTime || ""));
+    if (!backups.length) throw new Error("No complete master backup was found in the connected shared workspace.");
+    return backups;
   }
   const files = await findLatestBackupCandidates();
-  // The normal restore picker must expose only the newest complete, all-time
-  // master. H1/H2 archives are partial-period snapshots and older masters are
-  // recovery copies; showing them beside the current master made it too easy
-  // to restore stale clinic data on a new phone.
   const backups = files.filter((file: any) =>
     file?.id && (
       isMasterBackupName(String(file.name || "")) ||
+      isHalfYearArchiveName(String(file.name || "")) ||
       String(file.name || "") === "Ortho Logbook Backup - All Time.orbackup"
     )
-  ).map((file: any) => ({
-    id: String(file.id),
-    name: String(file.name || "Ortho Logbook Backup"),
-    modifiedTime: String(file.modifiedTime || ""),
-    size: file.size == null ? undefined : String(file.size),
-  })).sort((a, b) =>
+  ).map(mapFile).sort((a: any, b: any) =>
     Date.parse(b.modifiedTime || "") - Date.parse(a.modifiedTime || "")
   );
-  return backups.length ? [backups[0]] : [];
+  return backups;
 }
 
 export async function restoreGoogleDriveBackupById(fileId: string, onProgress?: (message: string) => void) {
