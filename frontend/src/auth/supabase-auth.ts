@@ -41,11 +41,17 @@ export async function linkOrthoLocalAccountToCloud(
 ): Promise<CloudLinkResult> {
   const email = identity.email.trim().toLowerCase();
   try {
-    let cloudUser = (await supabase.auth.getUser()).data.user;
-    if (!cloudUser || String(cloudUser.email || "").toLowerCase() !== email) {
+    const { data: sessionData } = await supabase.auth.getSession();
+    let cloudUser = sessionData.session?.user || null;
+    if (cloudUser && String(cloudUser.email || "").toLowerCase() !== email) {
       stopOrthoCloudSync();
       await storage.secureRemove(WORKSPACE_KEY);
       await supabase.auth.signOut();
+      cloudUser = null;
+    }
+    if (!cloudUser) {
+      stopOrthoCloudSync();
+      await storage.secureRemove(WORKSPACE_KEY);
       const signedIn = await supabase.auth.signInWithPassword({ email, password });
       if (signedIn.error || !signedIn.data.user) {
         const registered = await supabase.auth.signUp({
@@ -63,6 +69,10 @@ export async function linkOrthoLocalAccountToCloud(
       }
     }
 
+    const deviceId = await getOrthoDeviceId(cloudUser.id);
+    const cachedWorkspace = String(await storage.secureGet(WORKSPACE_KEY, "") || "");
+    if (cachedWorkspace) startOrthoCloudSync(cachedWorkspace, deviceId, identity.role, cloudUser.id);
+
     await acceptOrthoWorkspaceInvitation();
     const { data: membership, error: membershipError } = await supabase
       .from("workspace_members")
@@ -78,10 +88,11 @@ export async function linkOrthoLocalAccountToCloud(
       workspaceId = await createOrthoWorkspace("Ortho Logbook");
     }
     if (!workspaceId) {
+      stopOrthoCloudSync();
+      await storage.secureRemove(WORKSPACE_KEY);
       return { status: "waiting_for_admin_invitation", userId: cloudUser.id };
     }
 
-    const deviceId = await getOrthoDeviceId(cloudUser.id);
     await storage.secureSet(WORKSPACE_KEY, workspaceId);
     if (identity.role === "admin") await inviteExistingLocalUsers(workspaceId);
     const cloudRole = (membership?.role || identity.role) as OrthoRole;
@@ -93,7 +104,6 @@ export async function linkOrthoLocalAccountToCloud(
     return { status: "offline_or_unavailable", message };
   }
 }
-
 /** Resume an existing encrypted Supabase session when the app is reopened. */
 export async function resumeOrthoCloudSession(identity: LocalCloudIdentity): Promise<CloudLinkResult> {
   let sessionUser: any = null;
