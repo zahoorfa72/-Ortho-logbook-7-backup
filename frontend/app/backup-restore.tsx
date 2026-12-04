@@ -434,9 +434,11 @@ export default function BackupRestoreScreen() {
             ))}
           </View>
         ) : null}
-        <Pressable style={styles.secondaryButton} onPress={pullSharedChanges} disabled={driveLoading}>
-          <Text style={styles.secondaryText}>Sync Approved Changes Now</Text>
-        </Pressable>
+        {!supabaseCutoverActive ? (
+          <Pressable style={styles.secondaryButton} onPress={pullSharedChanges} disabled={driveLoading}>
+            <Text style={styles.secondaryText}>Sync Approved Changes Now</Text>
+          </Pressable>
+        ) : null}
         {driveStatus ? <Text style={styles.meta}>{driveStatus}</Text> : null}
 
         <Text style={[styles.section, { marginTop: spacing.xl }]}>Backup to phone</Text>
