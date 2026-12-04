@@ -2,7 +2,7 @@ import * as Crypto from "expo-crypto";
 import { db } from "@/src/db/database";
 import { storage } from "@/src/utils/storage";
 import { supabase } from "@/src/lib/supabase";
-import { createOrthoWorkspace, registerOrthoDevice } from "@/src/utils/sync/supabase-sync";
+import { createOrthoWorkspace } from "@/src/utils/sync/supabase-sync";
 import { startOrthoCloudSync, stopOrthoCloudSync } from "@/src/utils/sync/supabase-local-sync";
 import { acceptOrthoWorkspaceInvitation, inviteOrthoWorkspaceMemberByEmail, setOrthoWorkspaceMemberActiveByEmail } from "@/src/utils/sync/supabase-sync";
 import type { OrthoRole } from "@/src/utils/sync/supabase-sync";
@@ -82,16 +82,10 @@ export async function linkOrthoLocalAccountToCloud(
     }
 
     const deviceId = await getOrthoDeviceId(cloudUser.id);
-    await registerOrthoDevice({
-      workspaceId,
-      userId: cloudUser.id,
-      deviceId,
-      label: "Ortho Logbook mobile device",
-    });
     await storage.secureSet(WORKSPACE_KEY, workspaceId);
     if (identity.role === "admin") await inviteExistingLocalUsers(workspaceId);
     const cloudRole = (membership?.role || identity.role) as OrthoRole;
-    startOrthoCloudSync(workspaceId, deviceId, cloudRole);
+    startOrthoCloudSync(workspaceId, deviceId, cloudRole, cloudUser.id);
     return { status: "connected", userId: cloudUser.id, workspaceId };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -102,37 +96,56 @@ export async function linkOrthoLocalAccountToCloud(
 
 /** Resume an existing encrypted Supabase session when the app is reopened. */
 export async function resumeOrthoCloudSession(identity: LocalCloudIdentity): Promise<CloudLinkResult> {
+  let sessionUser: any = null;
+  let cachedWorkspace = "";
+  let deviceId = "";
   try {
-    const { data, error } = await supabase.auth.getUser();
-    if (error || !data.user || String(data.user.email || "").toLowerCase() !== identity.email.trim().toLowerCase()) {
-      return { status: "offline_or_unavailable", message: "No matching saved cloud session." };
+    const { data: sessionData } = await supabase.auth.getSession();
+    sessionUser = sessionData.session?.user || null;
+    if (!sessionUser) {
+      stopOrthoCloudSync();
+      await storage.secureRemove(WORKSPACE_KEY);
+      return { status: "offline_or_unavailable", message: "No saved Supabase session." };
     }
-    const cloudUser = data.user;
+    if (String(sessionUser.email || "").toLowerCase() !== identity.email.trim().toLowerCase()) {
+      stopOrthoCloudSync();
+      await storage.secureRemove(WORKSPACE_KEY);
+      await supabase.auth.signOut();
+      return { status: "offline_or_unavailable", message: "The saved cloud account does not match the local account." };
+    }
+
+    deviceId = await getOrthoDeviceId(sessionUser.id);
+    cachedWorkspace = String(await storage.secureGet(WORKSPACE_KEY, "") || "");
+    // Resume the persistent queue immediately from cached workspace metadata.
+    // If the phone is offline, the worker keeps retrying until connectivity returns.
+    if (cachedWorkspace) startOrthoCloudSync(cachedWorkspace, deviceId, identity.role, sessionUser.id);
+
     await acceptOrthoWorkspaceInvitation();
     const { data: membership, error: membershipError } = await supabase
       .from("workspace_members")
       .select("workspace_id,role,active")
-      .eq("user_id", cloudUser.id)
+      .eq("user_id", sessionUser.id)
       .eq("active", true)
       .limit(1)
       .maybeSingle();
     if (membershipError) throw membershipError;
     let workspaceId = membership?.workspace_id ? String(membership.workspace_id) : "";
     if (!workspaceId && identity.role === "admin") workspaceId = await createOrthoWorkspace("Ortho Logbook");
-    if (!workspaceId) return { status: "waiting_for_admin_invitation", userId: cloudUser.id };
-    const deviceId = await getOrthoDeviceId(cloudUser.id);
-    await registerOrthoDevice({
-      workspaceId,
-      userId: cloudUser.id,
-      deviceId,
-      label: "Ortho Logbook mobile device",
-    });
+    if (!workspaceId) {
+      stopOrthoCloudSync();
+      await storage.secureRemove(WORKSPACE_KEY);
+      return { status: "waiting_for_admin_invitation", userId: sessionUser.id };
+    }
     await storage.secureSet(WORKSPACE_KEY, workspaceId);
     if (identity.role === "admin") await inviteExistingLocalUsers(workspaceId);
-    startOrthoCloudSync(workspaceId, deviceId, (membership?.role || identity.role) as OrthoRole);
-    return { status: "connected", userId: cloudUser.id, workspaceId };
+    const cloudRole = (membership?.role || identity.role) as OrthoRole;
+    startOrthoCloudSync(workspaceId, deviceId, cloudRole, sessionUser.id);
+    return { status: "connected", userId: sessionUser.id, workspaceId };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
+    if (cachedWorkspace && sessionUser?.id && deviceId) {
+      startOrthoCloudSync(cachedWorkspace, deviceId, identity.role, sessionUser.id);
+    }
     console.warn("[supabase-auth] saved cloud session could not resume:", message);
     return { status: "offline_or_unavailable", message };
   }
