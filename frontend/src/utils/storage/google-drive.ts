@@ -40,7 +40,9 @@ function previousCompletedHalfYear(date: Date = new Date()): { year: number; hal
   return date.getMonth() >= 6 ? { year: date.getFullYear(), half: "H1" } : { year: date.getFullYear() - 1, half: "H2" };
 }
 function isMasterBackupName(name: string): boolean {
-  return name === BACKUP_NAME || isSixMonthMasterName(name);
+  return name === BACKUP_NAME ||
+    name === "Ortho Logbook Backup - All Time.orbackup" ||
+    isSixMonthMasterName(name);
 }
 const BACKUP_FOLDER_NAME = "Ortho Logbook Backups";
 const PATIENT_IMAGE_PDF_FOLDER = "Patient Image PDFs";
@@ -338,7 +340,11 @@ export async function listGoogleDriveBackups(): Promise<Array<{id:string;name:st
   const mapFile = (file: any) => {
     const name = String(file?.name || "Ortho Logbook Backup");
     let period = "all-time";
-    if (isHalfYearArchiveName(name) || isSixMonthMasterName(name)) {
+    const monthMatch = /^Ortho Logbook Backup - Month (\d{4}-\d{2})\.orbackup$/i.exec(name);
+    const yearMatch = /^Ortho Logbook Backup - Year (\d{4})\.orbackup$/i.exec(name);
+    if (monthMatch) period = monthMatch[1];
+    else if (yearMatch) period = yearMatch[1];
+    else if (isHalfYearArchiveName(name) || isSixMonthMasterName(name)) {
       const m = name.match(/(H[12])\s*(\d{4})|(\d{4})-(H[12])/i);
       if (m) period = (m[1] && m[2]) ? (m[2] + "-" + m[1].toUpperCase()) : (m[3] + "-" + String(m[4] || "").toUpperCase());
       else period = "half-year";
@@ -361,19 +367,32 @@ export async function listGoogleDriveBackups(): Promise<Array<{id:string;name:st
       .filter((file: any) => file?.id && (
         isMasterBackupName(String(file.name || "")) ||
         isHalfYearArchiveName(String(file.name || "")) ||
-        String(file.name || "") === "Ortho Logbook Backup - All Time.orbackup"
+        /^Ortho Logbook Backup - Month \d{4}-\d{2}\.orbackup$/i.test(String(file.name || "")) ||
+        /^Ortho Logbook Backup - Year \d{4}\.orbackup$/i.test(String(file.name || ""))
       ))
       .map(mapFile)
       .sort((a: any, b: any) => Date.parse(b.modifiedTime || "") - Date.parse(a.modifiedTime || ""));
-    if (!backups.length) throw new Error("No complete master backup was found in the connected shared workspace.");
-    return backups;
+    if (backups.length) return backups;
+    // Older builds placed the existing master in My Drive root rather than
+    // inside the shared folder. Expose it for manual recovery without creating
+    // or overwriting another backup file.
+    const legacyFiles = await findLatestBackupCandidates();
+    return legacyFiles.filter((file: any) => file?.id && (
+      isMasterBackupName(String(file.name || "")) ||
+      isHalfYearArchiveName(String(file.name || "")) ||
+      /^Ortho Logbook Backup - Month \d{4}-\d{2}\.orbackup$/i.test(String(file.name || "")) ||
+      /^Ortho Logbook Backup - Year \d{4}\.orbackup$/i.test(String(file.name || ""))
+    )).map(mapFile).sort((a: any, b: any) =>
+      Date.parse(b.modifiedTime || "") - Date.parse(a.modifiedTime || "")
+    );
   }
   const files = await findLatestBackupCandidates();
   const backups = files.filter((file: any) =>
     file?.id && (
       isMasterBackupName(String(file.name || "")) ||
       isHalfYearArchiveName(String(file.name || "")) ||
-      String(file.name || "") === "Ortho Logbook Backup - All Time.orbackup"
+      /^Ortho Logbook Backup - Month \d{4}-\d{2}\.orbackup$/i.test(String(file.name || "")) ||
+      /^Ortho Logbook Backup - Year \d{4}\.orbackup$/i.test(String(file.name || ""))
     )
   ).map(mapFile).sort((a: any, b: any) =>
     Date.parse(b.modifiedTime || "") - Date.parse(a.modifiedTime || "")
@@ -438,9 +457,23 @@ export async function restoreGoogleDriveBackupById(fileId: string, onProgress?: 
   }
   // Monthly files contain full snapshots. Apply only the journal for the same
   // month and exact baseline file; never mix other months into this restore.
-  const monthlyMatch = /^Ortho Logbook Backup - Month (\d{4}-\d{2})\.orbackup$/.exec(String(metadata.name || ""));
+  const monthlyMatch = /^Ortho Logbook Backup - Month (\d{4}-\d{2})\.orbackup$/i.exec(String(metadata.name || ""));
+  const yearlyMatch = /^Ortho Logbook Backup - Year (\d{4})\.orbackup$/i.exec(String(metadata.name || ""));
   const isRollingMaster = isMasterBackupName(String(metadata.name || ""));
-  if (monthlyMatch || isRollingMaster) {
+  if (monthlyMatch || yearlyMatch) {
+    parsed.filter = monthlyMatch
+      ? { type: "month", value: monthlyMatch[1] }
+      : { type: "year", value: yearlyMatch![1] };
+    parsed.incremental = false;
+    delete parsed.changedTables; delete parsed._rowDelta; delete parsed.deletedIds;
+    delete parsed.fullTables; delete parsed._baselineKey; delete parsed._updateCount;
+    void downloadPatientImageArchivesFromDrive(parsed, onProgress).catch((error: any) => {
+      onProgress?.("The selected period's patient records are ready, but patient-PDF recovery had a problem: " + String(error?.message || error));
+    });
+    return { name: String(metadata.name), modifiedTime: String(metadata.modifiedTime || ""),
+      backupText: JSON.stringify(parsed), appliedIncrementals: 0, recoveryWarnings: [] };
+  }
+  if (isRollingMaster) {
     const warnings: string[] = [];
     let applied = 0;
     // The monthly snapshot's Drive modifiedTime does not change when its
