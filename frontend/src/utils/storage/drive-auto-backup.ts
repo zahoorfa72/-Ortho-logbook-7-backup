@@ -18,7 +18,7 @@ import {
 } from "@/src/utils/storage/google-drive";
 import { setDriveSyncState, setDriveSyncRefreshHandler } from "@/src/utils/storage/drive-sync-status";
 import { storage } from "@/src/utils/storage";
-import { restoreBackup, exportIncrementalBackupData, commitIncrementalSnapshotCache } from "@/src/utils/storage/backup";
+import { restoreBackup, commitIncrementalSnapshotCache } from "@/src/utils/storage/backup";
 import { queryClient } from "@/src/query-client";
 
 let pullingApprovedSnapshot: Promise<boolean> | null = null;
@@ -270,36 +270,16 @@ async function runBackup(options: { verifyPatientPdfs?: boolean } = {}): Promise
   const batch = Array.from(pendingTables);
   batch.forEach((name) => { pendingTables.delete(name); inFlightTables.add(name); });
   await persistPendingTables();
-  setDriveSyncState({ phase: "uploading", updates: batch.length, message: "Checking saved records for changes…" });
+    // Do NOT run a separate full export probe. It duplicated the incremental
+  // export and left the UI stuck on "Checking saved records for changes...".
+  // backupIncrementalToGoogleDrive already diffs once and skips when empty.
+  setDriveSyncState({ phase: "uploading", updates: batch.length, message: "Checking saved records for changes..." });
   try {
-    let actualChangedTables = batch;
-    try {
-      const probe = await exportIncrementalBackupData(batch);
-      if (Array.isArray(probe?.changedTables)) {
-        actualChangedTables = probe.changedTables.map(String);
-      } else if ((probe as { skipped?: boolean } | null)?.skipped) {
-        actualChangedTables = [];
-      }
-    } catch (probeError) {
-      throw new Error(
-        "Could not verify whether local records changed: " +
-        String((probeError as any)?.message || probeError)
-      );
-    }
+    const actualChangedTables = batch;
 
-    if (!actualChangedTables.length) {
-      retryAttempt = 0;
-      batch.forEach((name) => inFlightTables.delete(name));
-      await persistPendingTables();
-      setDriveSyncState({
-        phase: "success",
-        updates: 0,
-        message: "Saved data checked · no new changes to upload",
-      });
-      return true;
-    }
-
+    setDriveSyncState({ phase: "uploading", updates: batch.length, message: "Checking workspace connection..." });
     const sharedStatus = await getSharedWorkspaceStatus();
+    setDriveSyncState({ phase: "uploading", updates: batch.length, message: "Preparing changed records..." });
     if (sharedStatus) {
       if (!sharedStatus.connected) throw new Error(sharedStatus.error || "Shared workspace is offline. Changes remain queued on this phone.");
       if (!sharedStatus.isOwner) {
