@@ -128,7 +128,7 @@ export function SupabaseSyncStatus() {
       maxWidth: Math.min(138, width - 16), minHeight: 28,
       flexDirection: "row", alignItems: "center", gap: 5,
       paddingHorizontal: 9, paddingVertical: 5, borderRadius: 16,
-      borderWidth: 1, borderColor: colors.border, backgroundColor,
+      borderWidth: 1, borderColor: colors.border, backgroundColor: background,
       opacity: 0.96, transform: position.getTranslateTransform(),
     }}>
       <Ionicons name={icon as any} size={13} color={color} />
