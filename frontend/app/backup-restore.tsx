@@ -35,7 +35,11 @@ import { pullApprovedSharedChanges, refreshAutomaticDriveBackup, triggerAutomati
      inventoryMovements: (backup.inventoryMovements || []).filter((row: any) => inPeriod(row, "created_at")),
      inventoryPurchaseReceipts: (backup.inventoryPurchaseReceipts || []).filter((row: any) => inPeriod(row, "added_date", "created_at")),
      stockReceipts: (backup.stockReceipts || []).filter((row: any) => inPeriod(row, "added_date", "created_at")),
-     inventory: [],
+     // Inventory and category rows describe the current stock snapshot, not
+     // dated transactions. Keep them so a period restore never wipes stock.
+     inventory: backup.inventory || [],
+     inventoryCategories: backup.inventoryCategories || [],
+     yearlyRequirements: backup.yearlyRequirements || [],
      filter: { type, value: prefix },
      incremental: false,
      changedTables: undefined,
@@ -145,7 +149,8 @@ export default function BackupRestoreScreen() {
           const request = await submitSharedChangeRequest([
             "patients", "procedures", "inventoryCategories", "inventory", "patientImplants",
             "patientCustomFields", "implantRecords", "expenses", "patientHistory",
-            "inventoryMovements", "inventoryPurchaseReceipts", "stockReceipts", "trash",
+            "inventoryMovements", "inventoryPurchaseReceipts", "stockReceipts", "yearlyRequirements", "trash",
+            "intelligenceRecords", "intelligenceRevisions", "knowledgeArticles", "intelligenceSettings",
             "branding", "appSettings",
           ], setDriveStatus);
           Alert.alert(request?.requestId ? "Approval request sent" : "No changes to submit",
@@ -156,7 +161,8 @@ export default function BackupRestoreScreen() {
       const result = await backupIncrementalToGoogleDrive([
         "patients", "procedures", "inventoryCategories", "inventory", "patientImplants",
         "patientCustomFields", "implantRecords", "expenses", "users", "patientHistory",
-        "inventoryMovements", "inventoryPurchaseReceipts", "stockReceipts", "trash",
+        "inventoryMovements", "inventoryPurchaseReceipts", "stockReceipts", "yearlyRequirements", "trash",
+        "intelligenceRecords", "intelligenceRevisions", "knowledgeArticles", "intelligenceSettings",
         "branding", "appSettings",
       ], setDriveStatus);
       const baselineCreated = (result as any).baselineCreated === true;
@@ -233,6 +239,7 @@ export default function BackupRestoreScreen() {
             ["patients", "procedures", "inventoryCategories", "inventory", "patientImplants",
               "patientCustomFields", "implantRecords", "expenses", "patientHistory",
               "inventoryMovements", "inventoryPurchaseReceipts", "stockReceipts", "yearlyRequirements", "trash",
+              "intelligenceRecords", "intelligenceRevisions", "knowledgeArticles", "intelligenceSettings",
               "branding", "appSettings"],
             (message: string) => setDriveStatus(message),
           );
