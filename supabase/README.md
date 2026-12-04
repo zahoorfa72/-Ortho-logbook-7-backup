@@ -48,6 +48,7 @@ These versions are present in the live project and must match the source-control
 - `20261204175311_ortho_logbook_final_member_disable_consistency`
 - `20261204175402_ortho_logbook_validate_invitation_email_without_escape`
 - `20261204175552_ortho_logbook_guard_raw_secret_settings`
+- `20261204180152_ortho_logbook_update_permissions_without_reactivation`
 
 The schema is already exposed through the project's PostgREST configuration for the authenticated role. Do not expose it to `anon`.
 
