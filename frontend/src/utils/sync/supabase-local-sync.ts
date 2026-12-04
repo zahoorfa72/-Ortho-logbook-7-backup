@@ -466,6 +466,14 @@ async function runSync(workspaceId: string, deviceId: string, userId: string) {
         .maybeSingle();
       if (membershipError) throw membershipError;
       if (!membership) {
+        const { data: inactiveSession } = await supabase.auth.getSession();
+        const inactiveEmail = String(inactiveSession.session?.user?.email || "").trim().toLowerCase();
+        if (inactiveEmail) {
+          db.runSync(
+            "UPDATE users SET can_edit_patients=0,full_app_access=0 WHERE lower(email)=?",
+            [inactiveEmail],
+          );
+        }
         await storage.secureSet("ortho_supabase_status_v1", "waiting_for_admin_invitation");
         registeredDeviceKey = "";
         return;
