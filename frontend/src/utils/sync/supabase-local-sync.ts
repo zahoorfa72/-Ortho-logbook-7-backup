@@ -358,9 +358,9 @@ async function runSync(workspaceId: string, deviceId: string, role: OrthoRole, u
       if (seedMarker?.value !== "done") await seedExistingLocalData(workspaceId, role);
       await pushPendingChanges(workspaceId, deviceId, role);
       await pullApprovedChanges(workspaceId, deviceId);
-      await storage.secureSet("ortho_supabase_status_v1", "connected");
+      if (runningWorkspace === workspaceId) await storage.secureSet("ortho_supabase_status_v1", "connected");
     } catch (error) {
-      await storage.secureSet("ortho_supabase_status_v1", "offline_or_unavailable");
+      if (runningWorkspace === workspaceId) await storage.secureSet("ortho_supabase_status_v1", "offline_or_unavailable");
       console.warn("[ortho-supabase-sync] sync pass deferred; local data remains queued:", error);
     } finally {
       syncInFlight = null;
