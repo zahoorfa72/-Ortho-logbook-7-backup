@@ -108,10 +108,11 @@ export default function UserManagement() {
         if (disabled) {
           await setOrthoLocalUserActive(u.email, false);
         } else {
-          await inviteOrthoLocalUser({
+          const invitation = await inviteOrthoLocalUser({
             email: u.email, role: u.role as "admin" | "doctor" | "staff",
             canEditPatients: u.canEditPatients, fullAppAccess: Boolean(u.fullAppAccess),
           });
+          if (!invitation.pdfShared) return { result, cloudSynced: true, cloudError: "Member enabled, but patient-PDF folder sharing is pending." };
         }
         return { result, cloudSynced: true, cloudError: "" };
       } catch (error: any) {
@@ -149,7 +150,7 @@ export default function UserManagement() {
       qc.invalidateQueries({ queryKey: ["users"] });
       qc.invalidateQueries({ queryKey: ["ortho-cloud-members"] });
       qc.invalidateQueries({ queryKey: ["ortho-cloud-invitations"] });
-      toast(outcome.cloudSynced ? "Full app access updated." : "Local access updated. Cloud permission update is pending: " + outcome.cloudError, outcome.cloudSynced ? "success" : "error");
+      toast(outcome.cloudSynced && !outcome.cloudError ? "Full app access updated." : "Permission update needs attention: " + outcome.cloudError, outcome.cloudSynced && !outcome.cloudError ? "success" : "error");
     },
     onError: (e: any) => toast(e?.message || "Could not update full app access.", "error"),
   });
