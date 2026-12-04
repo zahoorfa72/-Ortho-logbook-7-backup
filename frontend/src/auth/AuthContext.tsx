@@ -107,7 +107,30 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const s=r.password_hash.indexOf(":");
     if(s<=0) throw new Error("Invalid account password data.");
     const hash=await hashPassword(password,r.password_hash.slice(0,s));
-    if(hash!==r.password_hash.slice(s+1)) throw new Error("Invalid email or password.");
+    if(hash!==r.password_hash.slice(s+1)) {
+      // An administrator may have reset this member's cloud password. If the
+      // local cached password no longer matches, authenticate online and update
+      // this phone's local offline credential only after cloud membership passes.
+      try {
+        const cloud = await signInOrthoCloudUser(cleanEmail, password);
+        const salt = id();
+        const newHash = await hashPassword(password, salt);
+        db.runSync(
+          "UPDATE users SET password_hash=?,role=?,can_edit_patients=?,full_app_access=? WHERE id=?",
+          [salt + ":" + newHash, cloud.role, cloud.canEditPatients ? 1 : 0, cloud.fullAppAccess ? 1 : 0, r.id],
+        );
+        const u: User = {
+          id: r.id, email: cloud.email, name: cloud.name, role: cloud.role,
+          canEditPatients: cloud.canEditPatients, fullAppAccess: cloud.fullAppAccess,
+        };
+        await storage.secureSet(CURRENT_USER_KEY, u.id);
+        setUser(u);
+        void resumeOrthoCloudSession({ email: u.email, name: u.name, role: u.role });
+        return;
+      } catch {
+        throw new Error("Invalid email or password.");
+      }
+    }
     const u=toUser(r); await storage.secureSet(CURRENT_USER_KEY,u.id); setUser(u);
     // Never block offline login on Supabase. A successful cloud login links this
     // device and provisions/loads its workspace; failed network attempts retry
