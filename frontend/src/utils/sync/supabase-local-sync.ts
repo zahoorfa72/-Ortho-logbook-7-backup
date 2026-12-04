@@ -322,6 +322,10 @@ function applyApprovedEvent(event: CloudChange, workspaceId: string) {
         "INSERT INTO ortho_sync_conflicts(entity_type,entity_id,local_payload_json,remote_payload_json,remote_version,created_at) VALUES(?,?,?,?,?,?)",
         [event.entity_type, event.entity_id, "{}", JSON.stringify(payload), event.version, new Date().toISOString()],
       );
+      db.runSync(
+        "INSERT OR REPLACE INTO ortho_sync_versions(entity_type,entity_id,version) VALUES(?,?,?)",
+        [event.entity_type, event.entity_id, event.version],
+      );
       console.warn("[ortho-supabase-sync] remote row has a local uniqueness conflict:", error);
       return;
     }
@@ -332,6 +336,10 @@ function applyApprovedEvent(event: CloudChange, workspaceId: string) {
   db.runSync(
     "INSERT OR REPLACE INTO ortho_sync_versions(entity_type,entity_id,version) VALUES(?,?,?)",
     [event.entity_type, event.entity_id, event.version],
+  );
+  db.runSync(
+    "UPDATE ortho_sync_conflicts SET resolved_at=? WHERE entity_type=? AND entity_id=? AND resolved_at IS NULL",
+    [new Date().toISOString(), event.entity_type, event.entity_id],
   );
 }
 
