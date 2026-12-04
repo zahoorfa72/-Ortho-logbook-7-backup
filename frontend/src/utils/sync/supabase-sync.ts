@@ -49,6 +49,29 @@ export async function addOrthoWorkspaceMember(input: {
   if (error) throw new Error(error.message);
 }
 
+export async function inviteOrthoWorkspaceMemberByEmail(input: {
+  workspaceId: string;
+  email: string;
+  role: OrthoRole;
+  canEditPatients?: boolean;
+  fullAppAccess?: boolean;
+}): Promise<string> {
+  const { data, error } = await supabase.rpc("invite_workspace_member_by_email", {
+    p_workspace_id: input.workspaceId,
+    p_email: input.email.trim().toLowerCase(),
+    p_role: input.role,
+    p_can_edit_patients: Boolean(input.canEditPatients),
+    p_full_app_access: Boolean(input.fullAppAccess),
+  });
+  return String(unwrap(data, error));
+}
+
+export async function acceptOrthoWorkspaceInvitation(): Promise<string | null> {
+  const { data, error } = await supabase.rpc("accept_workspace_invitation");
+  if (error) throw new Error(error.message);
+  return data ? String(data) : null;
+}
+
 export async function removeOrthoWorkspaceMember(workspaceId: string, userId: string): Promise<void> {
   const { error } = await supabase.rpc("remove_workspace_member", {
     p_workspace_id: workspaceId,
