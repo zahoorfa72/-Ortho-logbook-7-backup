@@ -1,8 +1,10 @@
 import * as Crypto from "expo-crypto";
+import { db } from "@/src/db/database";
 import { storage } from "@/src/utils/storage";
 import { supabase } from "@/src/lib/supabase";
 import { createOrthoWorkspace, registerOrthoDevice } from "@/src/utils/sync/supabase-sync";
 import { startOrthoCloudSync } from "@/src/utils/sync/supabase-local-sync";
+import { acceptOrthoWorkspaceInvitation, inviteOrthoWorkspaceMemberByEmail } from "@/src/utils/sync/supabase-sync";
 import type { OrthoRole } from "@/src/utils/sync/supabase-sync";
 
 export type LocalCloudIdentity = {
@@ -58,6 +60,7 @@ export async function linkOrthoLocalAccountToCloud(
       }
     }
 
+    await acceptOrthoWorkspaceInvitation();
     const { data: membership, error: membershipError } = await supabase
       .from("workspace_members")
       .select("workspace_id,role,active")
@@ -83,6 +86,7 @@ export async function linkOrthoLocalAccountToCloud(
       label: "Ortho Logbook mobile device",
     });
     await storage.secureSet(WORKSPACE_KEY, workspaceId);
+    if (identity.role === "admin") await inviteExistingLocalUsers(workspaceId);
     const cloudRole = (membership?.role || identity.role) as OrthoRole;
     startOrthoCloudSync(workspaceId, deviceId, cloudRole);
     return { status: "connected", userId: cloudUser.id, workspaceId };
@@ -101,6 +105,7 @@ export async function resumeOrthoCloudSession(identity: LocalCloudIdentity): Pro
       return { status: "offline_or_unavailable", message: "No matching saved cloud session." };
     }
     const cloudUser = data.user;
+    await acceptOrthoWorkspaceInvitation();
     const { data: membership, error: membershipError } = await supabase
       .from("workspace_members")
       .select("workspace_id,role,active")
@@ -120,6 +125,7 @@ export async function resumeOrthoCloudSession(identity: LocalCloudIdentity): Pro
       label: "Ortho Logbook mobile device",
     });
     await storage.secureSet(WORKSPACE_KEY, workspaceId);
+    if (identity.role === "admin") await inviteExistingLocalUsers(workspaceId);
     startOrthoCloudSync(workspaceId, deviceId, (membership?.role || identity.role) as OrthoRole);
     return { status: "connected", userId: cloudUser.id, workspaceId };
   } catch (error) {
@@ -127,4 +133,70 @@ export async function resumeOrthoCloudSession(identity: LocalCloudIdentity): Pro
     console.warn("[supabase-auth] saved cloud session could not resume:", message);
     return { status: "offline_or_unavailable", message };
   }
+}
+
+async function inviteExistingLocalUsers(workspaceId: string) {
+  const localUsers = db.getAllSync<any>(
+    "SELECT email,role,can_edit_patients,full_app_access FROM users WHERE disabled=0 AND role<>'admin'",
+  );
+  for (const localUser of localUsers) {
+    try {
+      await inviteOrthoWorkspaceMemberByEmail({
+        workspaceId,
+        email: String(localUser.email || ""),
+        role: (localUser.role || "doctor") as OrthoRole,
+        canEditPatients: Number(localUser.can_edit_patients ?? 1) === 1,
+        fullAppAccess: Number(localUser.full_app_access ?? 0) === 1,
+      });
+    } catch (error) {
+      console.warn("[supabase-auth] existing local user invitation deferred:", error);
+    }
+  }
+}
+
+export async function inviteOrthoLocalUser(input: {
+  email: string;
+  role: OrthoRole;
+  canEditPatients?: boolean;
+  fullAppAccess?: boolean;
+}): Promise<void> {
+  const workspaceId = await storage.secureGet(WORKSPACE_KEY, "");
+  if (!workspaceId) throw new Error("The administrator must connect this device to the Ortho cloud workspace first.");
+  await inviteOrthoWorkspaceMemberByEmail({
+    workspaceId,
+    email: input.email,
+    role: input.role,
+    canEditPatients: input.canEditPatients,
+    fullAppAccess: input.fullAppAccess,
+  });
+}
+
+export async function signInOrthoCloudUser(email: string, password: string): Promise<{
+  id: string; email: string; name: string; role: OrthoRole;
+  canEditPatients: boolean; fullAppAccess: boolean;
+}> {
+  const { data, error } = await supabase.auth.signInWithPassword({
+    email: email.trim().toLowerCase(),
+    password,
+  });
+  if (error || !data.user) throw new Error(error?.message || "Cloud login failed.");
+  await acceptOrthoWorkspaceInvitation();
+  const { data: membership, error: membershipError } = await supabase
+    .from("workspace_members")
+    .select("workspace_id,role,can_edit_patients,full_app_access,active")
+    .eq("user_id", data.user.id)
+    .eq("active", true)
+    .limit(1)
+    .maybeSingle();
+  if (membershipError) throw membershipError;
+  if (!membership) throw new Error("This account has not been invited to an Ortho Logbook workspace. Ask your administrator to invite this email.");
+  const meta = data.user.user_metadata || {};
+  return {
+    id: data.user.id,
+    email: String(data.user.email || email).toLowerCase(),
+    name: String(meta.display_name || meta.full_name || email),
+    role: membership.role as OrthoRole,
+    canEditPatients: Boolean(membership.can_edit_patients),
+    fullAppAccess: Boolean(membership.full_app_access),
+  };
 }
