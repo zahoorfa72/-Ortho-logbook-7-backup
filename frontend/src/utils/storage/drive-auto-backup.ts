@@ -29,6 +29,8 @@ export function pullApprovedSharedChanges(): Promise<boolean> {
   let pullTask!: Promise<boolean>;
   pullTask = (async (): Promise<boolean> => {
     try {
+      const supabaseWorkspace = await storage.secureGet("ortho_supabase_workspace_id_v1", "");
+      if (supabaseWorkspace) return false; // Supabase is the live sync; Drive is backup-only.
       await loadPendingTables();
       if (uploading || applyingApprovedSnapshot || pendingTables.size > 0 || inFlightTables.size > 0) {
         setDriveSyncState({
@@ -107,6 +109,8 @@ const SHARED_SYNC_POLL_MS = 20_000;
 let sharedPollRunning = false;
 
 async function checkSharedWorkspaceUpdates(allowBackground = false): Promise<void> {
+  const supabaseWorkspace = await storage.secureGet("ortho_supabase_workspace_id_v1", "");
+  if (supabaseWorkspace) return; // Do not run the legacy Drive approval/snapshot sync after cloud cutover.
   const appActive = AppState.currentState === "active";
   const workInFlight = uploading || applyingApprovedSnapshot || pendingTables.size > 0 || inFlightTables.size > 0;
   if (disposed || sharedPollRunning || (!allowBackground && !appActive && !workInFlight)) return;
@@ -278,7 +282,8 @@ async function runBackup(options: { verifyPatientPdfs?: boolean } = {}): Promise
     const actualChangedTables = batch;
 
     setDriveSyncState({ phase: "uploading", updates: batch.length, message: "Checking workspace connection..." });
-    const sharedStatus = await getSharedWorkspaceStatus();
+    const supabaseWorkspace = await storage.secureGet("ortho_supabase_workspace_id_v1", "");
+    const sharedStatus = supabaseWorkspace ? null : await getSharedWorkspaceStatus();
     setDriveSyncState({ phase: "uploading", updates: batch.length, message: "Preparing changed records..." });
     if (sharedStatus) {
       if (!sharedStatus.connected) throw new Error(sharedStatus.error || "Shared workspace is offline. Changes remain queued on this phone.");
