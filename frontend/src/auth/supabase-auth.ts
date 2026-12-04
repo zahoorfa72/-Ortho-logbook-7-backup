@@ -4,7 +4,7 @@ import { storage } from "@/src/utils/storage";
 import { supabase } from "@/src/lib/supabase";
 import { createOrthoWorkspace, registerOrthoDevice } from "@/src/utils/sync/supabase-sync";
 import { startOrthoCloudSync } from "@/src/utils/sync/supabase-local-sync";
-import { acceptOrthoWorkspaceInvitation, inviteOrthoWorkspaceMemberByEmail } from "@/src/utils/sync/supabase-sync";
+import { acceptOrthoWorkspaceInvitation, inviteOrthoWorkspaceMemberByEmail, setOrthoWorkspaceMemberActiveByEmail } from "@/src/utils/sync/supabase-sync";
 import type { OrthoRole } from "@/src/utils/sync/supabase-sync";
 
 export type LocalCloudIdentity = {
@@ -199,4 +199,10 @@ export async function signInOrthoCloudUser(email: string, password: string): Pro
     canEditPatients: Boolean(membership.can_edit_patients),
     fullAppAccess: Boolean(membership.full_app_access),
   };
+}
+
+export async function setOrthoLocalUserActive(email: string, active: boolean): Promise<void> {
+  const workspaceId = await storage.secureGet(WORKSPACE_KEY, "");
+  if (!workspaceId) throw new Error("The administrator must connect this device to the Ortho cloud workspace first.");
+  await setOrthoWorkspaceMemberActiveByEmail(workspaceId, email, active);
 }
