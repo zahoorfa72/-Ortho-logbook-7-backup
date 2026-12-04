@@ -68,7 +68,7 @@ export default function BackupRestoreScreen() {
   const [lastRestoredBackup, setLastRestoredBackup] = useState("");
   const [driveBackups, setDriveBackups] = useState<Array<{id:string;name:string;modifiedTime:string;size?:string}>>([]);
   const [sharedStatus, setSharedStatus] = useState<any>(null);
-  const [supabaseCutoverActive, setSupabaseCutoverActive] = useState(false);
+  const [supabaseCutoverActive, setSupabaseCutoverActive] = useState(true);
   const [sharedRequests, setSharedRequests] = useState<any[]>([]);
   const [sharedInviteEmail, setSharedInviteEmail] = useState("");
   const [selectedBackup, setSelectedBackup] = useState<{
@@ -102,16 +102,11 @@ export default function BackupRestoreScreen() {
         if (projectId) setGoogleCloudProjectId(projectId);
         setGoogleConfigSaved(Boolean(clientId));
         setGoogleAccount(getConnectedGoogleAccount());
-        const cutover = Boolean(await storage.secureGet("ortho_supabase_cutover_done_v1", false));
-        setSupabaseCutoverActive(cutover);
-        if (!cutover) {
-          const shared = await getSharedWorkspaceStatus();
-          setSharedStatus(shared);
-          if (shared?.connected) setSharedRequests(await listSharedChangeRequests());
-        } else {
-          setSharedStatus(null);
-          setSharedRequests([]);
-        }
+        // Supabase owns all live multi-phone sync. Google Drive is used only
+        // for backup snapshots and the separate patient-image PDF archive.
+        setSupabaseCutoverActive(true);
+        setSharedStatus(null);
+        setSharedRequests([]);
       } catch {}
     })();
   }, []);
@@ -150,23 +145,6 @@ export default function BackupRestoreScreen() {
     try {
       setDriveLoading(true);
       setDriveStatus("Preparing backup data…");
-      const cutover = Boolean(await storage.secureGet("ortho_supabase_cutover_done_v1", false));
-      const sharedStatus = cutover ? null : await getSharedWorkspaceStatus();
-      if (sharedStatus) {
-        if (!sharedStatus.connected) throw new Error(sharedStatus.error || "Shared workspace is unavailable. Local data was not uploaded.");
-        if (!sharedStatus.isOwner) {
-          const request = await submitSharedChangeRequest([
-            "patients", "procedures", "inventoryCategories", "inventory", "patientImplants",
-            "patientCustomFields", "implantRecords", "expenses", "patientHistory",
-            "inventoryMovements", "inventoryPurchaseReceipts", "stockReceipts", "yearlyRequirements", "trash",
-            "intelligenceRecords", "intelligenceRevisions", "knowledgeArticles", "intelligenceSettings",
-            "branding", "appSettings",
-          ], setDriveStatus);
-          Alert.alert(request?.requestId ? "Approval request sent" : "No changes to submit",
-            request?.requestId ? "Sent to workspace owner for approval." : "No new shared-data changes were found.");
-          return;
-        }
-      }
       const result = await backupIncrementalToGoogleDrive([
         "patients", "procedures", "inventoryCategories", "inventory", "patientImplants",
         "patientCustomFields", "implantRecords", "expenses", "users", "patientHistory",
@@ -176,8 +154,8 @@ export default function BackupRestoreScreen() {
       ], setDriveStatus);
       const baselineCreated = (result as any).baselineCreated === true;
       const skipped = (result as any).skipped === true;
-      Alert.alert(baselineCreated ? "Master created" : skipped ? "Drive up to date" : "Drive sync complete",
-        baselineCreated ? "Complete master saved to Google Drive." : skipped ? "No changed records needed uploading." : "Changed records synchronized to Google Drive.");
+      Alert.alert(baselineCreated ? "Master backup created" : skipped ? "Drive backup up to date" : "Drive backup complete",
+        baselineCreated ? "Complete master backup saved to Google Drive." : skipped ? "No changed records needed uploading." : "Changed records backed up to Google Drive.");
     } catch (error) {
       Alert.alert("Drive backup failed", error instanceof Error ? error.message : "Unable to back up to Google Drive.");
     } finally {
