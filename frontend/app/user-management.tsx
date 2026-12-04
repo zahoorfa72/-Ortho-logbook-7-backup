@@ -10,6 +10,7 @@ import { Field } from "@/src/components/Field";
 import { PrimaryButton } from "@/src/components/PrimaryButton";
 import { useToast } from "@/src/components/toast";
 import { useAuth } from "@/src/auth/AuthContext";
+import { inviteOrthoLocalUser } from "@/src/auth/supabase-auth";
 import { api } from "@/src/api/client";
 import { fontFamily, fontSize, makeStyles, radius, spacing, useTheme } from "@/src/theme";
 
@@ -48,12 +49,23 @@ export default function UserManagement() {
   });
 
   const add = useMutation({
-    mutationFn: () =>
-      api.post("/users", { name, email, password, role, canEditPatients: true, fullAppAccess: false }),
-    onSuccess: () => {
+    mutationFn: async () => {
+      const result = await api.post("/users", { name, email, password, role, canEditPatients: true, fullAppAccess: false });
+      try {
+        await inviteOrthoLocalUser({ email, role: role as "doctor" | "staff", canEditPatients: true, fullAppAccess: false });
+        return { result, cloudInvited: true, inviteError: "" };
+      } catch (error: any) {
+        return { result, cloudInvited: false, inviteError: String(error?.message || error || "Cloud invitation failed.") };
+      }
+    },
+    onSuccess: (outcome) => {
       setName(""); setEmail(""); setPassword(""); setRole("doctor");
       qc.invalidateQueries({ queryKey: ["users"] });
-      toast("User created.", "success");
+      if (outcome.cloudInvited) {
+        toast("User created and Ortho cloud invitation saved.", "success");
+      } else {
+        toast("User created locally. Cloud invitation is pending: " + outcome.inviteError, "error");
+      }
     },
     onError: (e: any) => toast(e?.message || "Could not create user.", "error"),
   });
