@@ -12,8 +12,8 @@ import { queryClient } from "@/src/query-client";
 import { useAuth } from "@/src/auth/AuthContext";
 import { Segmented } from "@/src/components/Segmented";
 import { fontFamily, fontSize, makeStyles, radius, spacing, useTheme } from "@/src/theme";
-import { backupIncrementalToGoogleDrive, createPreviousHalfYearArchiveToGoogleDrive, connectGoogleAccount, disconnectGoogleAccount, getConnectedGoogleAccount, restoreLatestFromGoogleDrive, listGoogleDriveBackups, restoreGoogleDriveBackupById, getSharedWorkspaceStatus, submitSharedChangeRequest, initializeOrJoinSharedWorkspace, inviteSharedWorkspaceMember, listSharedChangeRequests, recordSharedChangeDecision } from "@/src/utils/storage/google-drive";
-import { pullApprovedSharedChanges, refreshAutomaticDriveBackup, triggerAutomaticDriveBackup, setAutomaticDriveBackupPaused } from "@/src/utils/storage/drive-auto-backup";
+import { backupIncrementalToGoogleDrive, connectGoogleAccount, disconnectGoogleAccount, getConnectedGoogleAccount, listGoogleDriveBackups, restoreGoogleDriveBackupById } from "@/src/utils/storage/google-drive";
+import { refreshAutomaticDriveBackup, setAutomaticDriveBackupPaused } from "@/src/utils/storage/drive-auto-backup";
 
  function filterBackupForPeriod(backup: any, type: "month" | "year", value: string) {
    const prefix = value.trim();
@@ -67,11 +67,7 @@ export default function BackupRestoreScreen() {
   const [driveStatus, setDriveStatus] = useState("");
   const [lastRestoredBackup, setLastRestoredBackup] = useState("");
   const [driveBackups, setDriveBackups] = useState<Array<{id:string;name:string;modifiedTime:string;size?:string}>>([]);
-  const [sharedStatus, setSharedStatus] = useState<any>(null);
-  const [supabaseCutoverActive, setSupabaseCutoverActive] = useState(true);
-  const [sharedRequests, setSharedRequests] = useState<any[]>([]);
-  const [sharedInviteEmail, setSharedInviteEmail] = useState("");
-  const [selectedBackup, setSelectedBackup] = useState<{
+    const [selectedBackup, setSelectedBackup] = useState<{
     name: string;
     backupText: string;
     info: { createdAt: string; encrypted: boolean };
@@ -104,9 +100,6 @@ export default function BackupRestoreScreen() {
         setGoogleAccount(getConnectedGoogleAccount());
         // Supabase owns all live multi-phone sync. Google Drive is used only
         // for backup snapshots and the separate patient-image PDF archive.
-        setSupabaseCutoverActive(true);
-        setSharedStatus(null);
-        setSharedRequests([]);
       } catch {}
     })();
   }, []);
@@ -158,117 +151,6 @@ export default function BackupRestoreScreen() {
         baselineCreated ? "Complete master backup saved to Google Drive." : skipped ? "No changed records needed uploading." : "Changed records backed up to Google Drive.");
     } catch (error) {
       Alert.alert("Drive backup failed", error instanceof Error ? error.message : "Unable to back up to Google Drive.");
-    } finally {
-      setDriveLoading(false);
-      setDriveStatus("");
-    }
-  };
-
-  const refreshSharedWorkspace = async () => {
-    try {
-      setDriveLoading(true);
-      setDriveStatus("Loading change requests…");
-      const status = await getSharedWorkspaceStatus();
-      if (!status || !status.connected) {
-        setSharedStatus(status);
-        setSharedRequests([]);
-        setDriveStatus("");
-        Alert.alert(
-          "Workspace not connected",
-          status?.error || "Connect Google and open the shared workspace before refreshing requests.",
-        );
-        return [];
-      }
-      const requests = await listSharedChangeRequests(status);
-      setSharedStatus(status);
-      setSharedRequests(Array.isArray(requests) ? requests : []);
-      setDriveStatus(requests.length ? requests.length + " request(s) loaded" : "No change requests on Drive");
-      return requests;
-    } catch (e) {
-      console.warn("[shared] refreshSharedWorkspace:", e);
-      setSharedRequests([]);
-      Alert.alert("Could not refresh requests", e instanceof Error ? e.message : String(e));
-      return [];
-    } finally {
-      setDriveLoading(false);
-    }
-  };
-
-  const decideSharedRequest = async (requestId: string, decision: "approve" | "reject") => {
-    try {
-      setDriveLoading(true);
-      let pendingDelta: any = null;
-      try {
-        const pending = await listSharedChangeRequests();
-        const row = pending.find((item: any) => String(item.requestId) === String(requestId));
-        pendingDelta = row?.request?.delta || row?.delta || null;
-      } catch {}
-
-      setDriveStatus(decision === "approve" ? "Saving admin approval…" : "Saving rejection…");
-      await recordSharedChangeDecision(requestId, decision);
-
-      if (decision === "approve") {
-        let applied = false;
-        if (pendingDelta && typeof pendingDelta === "object") {
-          try {
-            setDriveStatus("Applying staff changes on this phone…");
-            await mergeBackup(pendingDelta);
-            queryClient.invalidateQueries();
-            applied = true;
-          } catch (deltaError) {
-            console.warn("[shared] local delta apply after approve:", deltaError);
-          }
-        }
-        let published = false;
-        try {
-          setDriveStatus("Publishing shared Master to Google Drive…");
-          await backupIncrementalToGoogleDrive(
-            ["patients", "procedures", "inventoryCategories", "inventory", "patientImplants",
-              "patientCustomFields", "implantRecords", "expenses", "patientHistory",
-              "inventoryMovements", "inventoryPurchaseReceipts", "stockReceipts", "yearlyRequirements", "trash",
-              "intelligenceRecords", "intelligenceRevisions", "knowledgeArticles", "intelligenceSettings",
-              "branding", "appSettings"],
-            (message: string) => setDriveStatus(message),
-          );
-          published = true;
-        } catch (publishError) {
-          console.warn("[shared] master publish after approve:", publishError);
-        }
-        await refreshSharedWorkspace();
-        setSharedRequests((current) => current.map((item) =>
-          item.requestId === requestId ? { ...item, status: "approved" } : item
-        ));
-        queryClient.invalidateQueries();
-        Alert.alert(
-          applied || published ? "Approved" : "Approval saved",
-          applied && published
-            ? "Staff changes are on this phone and the shared Master was published. Other phones update when they open the app or tap Sync Approved Changes Now."
-            : applied
-              ? "Staff changes are on this phone. Publish failed — use Wi‑Fi and tap Backup to Google Drive."
-              : published
-                ? "Master published. If patients are still missing here, the request had no patient delta; ask staff to save again."
-                : "Approval is on Drive. Check the network, then Approve once more.",
-        );
-      } else {
-        await refreshSharedWorkspace();
-        setSharedRequests((current) => current.map((item) =>
-          item.requestId === requestId ? { ...item, status: "rejected" } : item
-        ));
-        Alert.alert("Declined", "Change was not added to shared data.");
-      }
-    } catch (e) { Alert.alert("Decision failed", e instanceof Error ? e.message : String(e)); }
-    finally { setDriveLoading(false); setDriveStatus(""); }
-  };
-
-  const pullSharedChanges = async () => {
-    try {
-      setDriveLoading(true);
-      setDriveStatus("Checking approved changes…");
-      const ok = await pullApprovedSharedChanges();
-      Alert.alert(ok ? "Shared data checked" : "No new approved changes",
-        ok ? "Approved changes applied when available." : "Could not apply yet. Try again after admin finishes publishing.");
-    } catch (e) {
-      Alert.alert("Sync failed", e instanceof Error ? e.message : String(e));
     } finally {
       setDriveLoading(false);
       setDriveStatus("");
@@ -412,11 +294,6 @@ export default function BackupRestoreScreen() {
             ))}
           </View>
         ) : null}
-        {!supabaseCutoverActive ? (
-          <Pressable style={styles.secondaryButton} onPress={pullSharedChanges} disabled={driveLoading}>
-            <Text style={styles.secondaryText}>Sync Approved Changes Now</Text>
-          </Pressable>
-        ) : null}
         {driveStatus ? <Text style={styles.meta}>{driveStatus}</Text> : null}
 
         <Text style={[styles.section, { marginTop: spacing.xl }]}>Backup to phone</Text>
@@ -461,48 +338,11 @@ export default function BackupRestoreScreen() {
           </View>
         ) : null}
 
-        {supabaseCutoverActive ? (
-          <View style={{ marginTop: spacing.xl }}>
-            <Text style={styles.section}>Supabase Multi-Phone Live Sync</Text>
-            <Text style={styles.meta}>Supabase handles shared patient, inventory, history and settings data with administrator approval. Google Drive is reserved for backup snapshots and the separate Patient Image PDFs folder.</Text>
-          </View>
-        ) : null}
-        {!supabaseCutoverActive && sharedStatus?.connected ? (
-          <View style={{ marginTop: spacing.xl }}>
-            <Text style={styles.section}>Multi-Phone Sync & Admin Approval</Text>
-            <Text style={styles.meta}>Owner: {String(sharedStatus.ownerEmail || "")}</Text>
-            <Pressable style={styles.secondaryButton} onPress={() => void refreshSharedWorkspace()} disabled={driveLoading}>
-              <Text style={styles.secondaryText}>Refresh requests</Text>
-            </Pressable>
-            {!sharedRequests.length ? (
-              <Text style={styles.meta}>No pending or recent requests. Staff must save a patient while online so a change request is uploaded.</Text>
-            ) : null}
-            {sharedRequests.map((item, index) => {
-              const id = String(item?.requestId || item?.fileId || "req-" + index);
-              const status = String(item?.status || "unknown");
-              const tables = Array.isArray(item?.tables) ? item.tables.join(", ") : "";
-              return (
-                <View key={id + "-" + status} style={styles.card}>
-                  <Text style={styles.meta}>{id} · {status}</Text>
-                  {tables ? <Text style={styles.meta}>Tables: {tables}</Text> : null}
-                  {item?.error ? <Text style={styles.meta}>Note: {String(item.error)}</Text> : null}
-                  {status === "pending" ? (
-                    <View style={{ flexDirection: "row", gap: spacing.sm, marginTop: spacing.sm }}>
-                      <Pressable style={[styles.primaryButton, { flex: 1 }]} onPress={() => decideSharedRequest(id, "approve")} disabled={driveLoading}>
-                        <Text style={styles.primaryText}>Approve</Text>
-                      </Pressable>
-                      <Pressable style={[styles.secondaryButton, { flex: 1 }]} onPress={() => decideSharedRequest(id, "reject")} disabled={driveLoading}>
-                        <Text style={styles.secondaryText}>Reject</Text>
-                      </Pressable>
-                    </View>
-                  ) : null}
-                </View>
-              );
-            })}
-          </View>
-        ) : null}
-
-        {(loading || driveLoading) ? <ActivityIndicator color={colors.brandPrimary} style={{ marginTop: spacing.lg }} /> : null}
+        <View style={{ marginTop: spacing.xl }}>
+          <Text style={styles.section}>Supabase Multi-Phone Live Sync</Text>
+          <Text style={styles.meta}>Supabase handles shared patient, inventory, history and settings data with administrator approval. Google Drive is reserved for backup snapshots and the separate Patient Image PDFs folder.</Text>
+        </View>
+                {(loading || driveLoading) ? <ActivityIndicator color={colors.brandPrimary} style={{ marginTop: spacing.lg }} /> : null}
       </ScrollView>
     </View>
   );
