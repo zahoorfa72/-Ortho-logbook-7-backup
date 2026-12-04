@@ -80,7 +80,8 @@ function cleanPayload(value: any): any {
   const result: Record<string, any> = {};
   for (const [key, child] of Object.entries(value)) {
     if (isSensitiveFieldKey(key)) continue;
-    if (typeof child === "string" && /^[\\s]*[\\[{]/.test(child)) {
+    const trimmed = typeof child === "string" ? child.trim() : "";
+    if (typeof child === "string" && (trimmed.startsWith("{") || trimmed.startsWith("["))) {
       try {
         const parsed = JSON.parse(child);
         result[key] = parsed && typeof parsed === "object"
