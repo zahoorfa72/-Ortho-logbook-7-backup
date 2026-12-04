@@ -29,7 +29,7 @@ export function pullApprovedSharedChanges(): Promise<boolean> {
   let pullTask!: Promise<boolean>;
   pullTask = (async (): Promise<boolean> => {
     try {
-      const supabaseWorkspace = await storage.secureGet("ortho_supabase_workspace_id_v1", "");
+      const supabaseWorkspace = await storage.secureGet("ortho_supabase_cutover_done_v1", false);
       if (supabaseWorkspace) return false; // Supabase is the live sync; Drive is backup-only.
       await loadPendingTables();
       if (uploading || applyingApprovedSnapshot || pendingTables.size > 0 || inFlightTables.size > 0) {
