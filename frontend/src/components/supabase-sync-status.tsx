@@ -3,7 +3,7 @@ import { Animated, AppState, PanResponder, Text, View, useWindowDimensions } fro
 import Ionicons from "@react-native-vector-icons/ionicons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAuth } from "@/src/auth/AuthContext";
-import { useTheme, fontFamily, fontSize, radius, spacing } from "@/src/theme";
+import { useTheme, fontFamily, radius } from "@/src/theme";
 import { storage } from "@/src/utils/storage";
 import { db } from "@/src/db/database";
 import { checkSupabaseReachability } from "@/src/lib/supabase";
@@ -127,7 +127,7 @@ export function SupabaseSyncStatus() {
       position: "absolute", left: 0, top: 0, zIndex: 9998, elevation: 10,
       maxWidth: Math.min(138, width - 16), minHeight: 28,
       flexDirection: "row", alignItems: "center", gap: 5,
-      paddingHorizontal: 9, paddingVertical: 5, borderRadius: radius.full || 16,
+      paddingHorizontal: 9, paddingVertical: 5, borderRadius: 16,
       borderWidth: 1, borderColor: colors.border, backgroundColor,
       opacity: 0.96, transform: position.getTranslateTransform(),
     }}>
