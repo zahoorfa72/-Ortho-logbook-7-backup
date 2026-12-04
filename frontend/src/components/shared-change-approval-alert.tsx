@@ -4,6 +4,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import Ionicons from "@react-native-vector-icons/ionicons";
 import { useAuth } from "@/src/auth/AuthContext";
 import { useTheme, fontFamily, fontSize, radius, spacing } from "@/src/theme";
+import { storage } from "@/src/utils/storage";
 import {
   getSharedWorkspaceStatus,
   getSharedWorkspaceChangeSignal,
@@ -31,6 +32,11 @@ export function SharedChangeApprovalAlert() {
     if (!user || String(user.role || "").toLowerCase() !== "admin" || checking.current || AppState.currentState !== "active") return;
     checking.current = true;
     try {
+      const supabaseWorkspace = await storage.secureGet("ortho_supabase_workspace_id_v1", "");
+      if (supabaseWorkspace) {
+        if (mounted.current) { requestRef.current = null; setRequest(null); }
+        return; // Supabase now owns live approvals; Drive is backup-only.
+      }
       const status = await getSharedWorkspaceStatus();
       const canApprove = Boolean(status?.connected && (status.isOwner || status.canApprove || status.driveOwner) && String(user.role || "").toLowerCase() === "admin");
       if (!canApprove) {
