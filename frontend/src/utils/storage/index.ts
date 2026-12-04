@@ -24,7 +24,9 @@ import { AssertNoExtras, StorageBase, StorageItemValue } from "./storage-base";
 
 function shouldBackupSettingChange(key: string): boolean {
   if (!String(key || "").startsWith("ortho_")) return false;
-  return !/(pending_tables|last_successful_backup|last_uploaded_content_hash|incremental_snapshot|delta_cache|backup_reminder|backup_cursor|last_backup|last_drive_restore)/i.test(key);
+  // Drive/sync cursors and fingerprints must never re-queue a backup.
+  // Writing ortho_drive_last_journal_fp_v1 after upload was restarting endless uploads.
+  return !/(pending_tables|last_successful_backup|last_uploaded_content_hash|incremental_snapshot|delta_cache|backup_reminder|backup_cursor|last_backup|last_drive_restore|drive_last|journal_fp|shared_|workspace|request_fingerprint|approved_snapshot|content_hash|master_local|baseline)/i.test(key);
 }
 
 export class Storage extends StorageBase {
