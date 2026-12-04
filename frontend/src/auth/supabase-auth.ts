@@ -221,7 +221,7 @@ async function inviteExistingLocalUsers(workspaceId: string) {
       if (!email) continue;
       knownEmails.add(email);
       try {
-        if (member.active) await drive.sharePatientImagePdfFolderWithEmail(email, Boolean(member.can_edit_patients));
+        if (member.active) await drive.sharePatientImagePdfFolderWithEmail(email, member.role === "admin" || Boolean(member.can_edit_patients));
         else await drive.revokePatientImagePdfFolderAccess(email);
       } catch (driveError) {
         pdfSharingPending = true;
@@ -233,7 +233,7 @@ async function inviteExistingLocalUsers(workspaceId: string) {
       if (!email) continue;
       knownEmails.add(email);
       try {
-        if (invitation.active) await drive.sharePatientImagePdfFolderWithEmail(email, Boolean(invitation.can_edit_patients));
+        if (invitation.active) await drive.sharePatientImagePdfFolderWithEmail(email, invitation.role === "admin" || Boolean(invitation.can_edit_patients));
         else await drive.revokePatientImagePdfFolderAccess(email);
       } catch (driveError) {
         pdfSharingPending = true;
@@ -258,7 +258,7 @@ async function inviteExistingLocalUsers(workspaceId: string) {
         });
         knownEmails.add(email);
         try {
-          await drive.sharePatientImagePdfFolderWithEmail(email, canEditPatients);
+          await drive.sharePatientImagePdfFolderWithEmail(email, localUser.role === "admin" || canEditPatients);
         } catch (driveError) {
           pdfSharingPending = true;
           console.warn("[supabase-auth] new member patient-PDF sharing deferred:", driveError);
@@ -292,7 +292,7 @@ export async function inviteOrthoLocalUser(input: {
   let pdfShared = true;
   try {
     const drive = await import("@/src/utils/storage/google-drive");
-    await drive.sharePatientImagePdfFolderWithEmail(input.email, Boolean(input.canEditPatients));
+    await drive.sharePatientImagePdfFolderWithEmail(input.email, input.role === "admin" || Boolean(input.canEditPatients));
   } catch (driveError) {
     pdfShared = false;
     await storage.secureSet(PDF_SHARING_PENDING_KEY, true);
@@ -366,7 +366,7 @@ export async function updateOrthoLocalUserPermissions(input: {
   }
   try {
     const drive = await import("@/src/utils/storage/google-drive");
-    await drive.sharePatientImagePdfFolderWithEmail(input.email, input.canEditPatients);
+    await drive.sharePatientImagePdfFolderWithEmail(input.email, input.role === "admin" || input.canEditPatients);
     return { active: true, pdfShared: true };
   } catch (error) {
     await storage.secureSet(PDF_SHARING_PENDING_KEY, true);
