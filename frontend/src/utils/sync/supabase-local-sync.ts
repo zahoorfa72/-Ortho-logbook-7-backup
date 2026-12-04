@@ -481,6 +481,14 @@ async function runSync(workspaceId: string, deviceId: string, userId: string) {
         permissionSignature = signature;
       }
       currentRole = liveRole;
+      const { data: authSession } = await supabase.auth.getSession();
+      const memberEmail = String(authSession.session?.user?.email || "").trim().toLowerCase();
+      if (memberEmail) {
+        db.runSync(
+          "UPDATE users SET role=?,can_edit_patients=?,full_app_access=? WHERE lower(email)=?",
+          [liveRole, livePermissions.can_edit_patients ? 1 : 0, livePermissions.full_app_access ? 1 : 0, memberEmail],
+        );
+      }
       const registrationKey = workspaceId + ":" + deviceId + ":" + userId;
       if (registeredDeviceKey !== registrationKey) {
         await registerOrthoDevice({ workspaceId, userId, deviceId, label: "Ortho Logbook mobile device" });
