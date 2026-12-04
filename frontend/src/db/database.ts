@@ -281,6 +281,107 @@ export function initializeDatabase(options?: { skipInventoryReset?: boolean }) {
   // Run after schema/category setup and any one-time seed handling so the same
   // repair also covers newly restored inventory snapshots.
   mergeDuplicateInventoryRowsOnce();
+  initializeOrthoSyncOutbox();
+}
+
+type OrthoSyncTable = { name: string; key: string[]; omit?: string[] };
+
+// These are the durable shared records. Authentication secrets and local file
+// paths are deliberately excluded; patient image PDFs remain a separate asset.
+const ORTHO_SYNC_TABLES: OrthoSyncTable[] = [
+  { name: "patients", key: ["id"], omit: ["photo_uri", "photos_json"] },
+  { name: "procedures", key: ["id"] },
+  { name: "inventory_categories", key: ["id"] },
+  { name: "inventory", key: ["id"], omit: ["bill_image"] },
+  { name: "patient_implants", key: ["id"] },
+  { name: "patient_custom_fields", key: ["id"] },
+  { name: "implant_records", key: ["id"], omit: ["bill_files_json"] },
+  { name: "expenses", key: ["id"] },
+  { name: "users", key: ["id"], omit: ["password_hash", "recovery_code"] },
+  { name: "deleted_records", key: ["id"] },
+  { name: "patient_history", key: ["id"] },
+  { name: "inventory_movements", key: ["id"] },
+  { name: "inventory_purchase_receipts", key: ["id"], omit: ["bill_image"] },
+  { name: "stock_receipts", key: ["id"], omit: ["bill_image", "attachments_json"] },
+  { name: "inventory_yearly_requirements", key: ["year", "inventory_id"] },
+  { name: "ortho_intelligence_records", key: ["id"], omit: ["media_uri"] },
+  { name: "ortho_intelligence_revisions", key: ["id"] },
+  { name: "ortho_knowledge_articles", key: ["id"] },
+  { name: "ortho_intelligence_settings", key: ["module_id"] },
+];
+
+function initializeOrthoSyncOutbox() {
+  db.execSync(`
+    CREATE TABLE IF NOT EXISTS ortho_sync_outbox (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      entity_type TEXT NOT NULL,
+      entity_id TEXT NOT NULL,
+      operation TEXT NOT NULL CHECK(operation IN ('upsert','delete')),
+      payload_json TEXT NOT NULL DEFAULT '{}',
+      status TEXT NOT NULL DEFAULT 'pending',
+      cloud_request_id TEXT,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_ortho_sync_outbox_pending
+      ON ortho_sync_outbox(status,id);
+    CREATE TABLE IF NOT EXISTS ortho_sync_versions (
+      entity_type TEXT NOT NULL,
+      entity_id TEXT NOT NULL,
+      version INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY(entity_type,entity_id)
+    );
+    CREATE TABLE IF NOT EXISTS ortho_sync_conflicts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      entity_type TEXT NOT NULL,
+      entity_id TEXT NOT NULL,
+      local_payload_json TEXT NOT NULL,
+      remote_payload_json TEXT NOT NULL,
+      remote_version INTEGER NOT NULL,
+      created_at TEXT NOT NULL,
+      resolved_at TEXT
+    );
+  `);
+
+  for (const table of ORTHO_SYNC_TABLES) {
+    const columns = db.getAllSync<any>(`PRAGMA table_info("${table.name}")`);
+    if (!columns.length) continue;
+    const included = columns
+      .map((column: any) => String(column.name))
+      .filter((name: string) => !(table.omit || []).includes(name));
+    if (!included.length) continue;
+    const primary = table.key.filter((key) => columns.some((column: any) => String(column.name) === key));
+    if (!primary.length) continue;
+    const keyExpression = primary.length === 1
+      ? `CAST(NEW."${primary[0]}" AS TEXT)`
+      : primary.map((key) => `CAST(NEW."${key}" AS TEXT)`).join(` || ':' || `);
+    const oldKeyExpression = primary.length === 1
+      ? `CAST(OLD."${primary[0]}" AS TEXT)`
+      : primary.map((key) => `CAST(OLD."${key}" AS TEXT)`).join(` || ':' || `);
+    const newObject = included.map((name) => `'${name.replace(/'/g, "''")}', NEW."${name}"`).join(",");
+    const oldObject = included.map((name) => `'${name.replace(/'/g, "''")}', OLD."${name}"`).join(",");
+    const safeName = table.name.replace(/[^a-zA-Z0-9_]/g, "_");
+    const suppress = `COALESCE((SELECT value FROM app_meta WHERE key='ortho_sync_suppressed'),'0') <> '1'`;
+    db.execSync(`
+      CREATE TRIGGER IF NOT EXISTS "ortho_sync_${safeName}_insert"
+      AFTER INSERT ON "${table.name}" WHEN ${suppress}
+      BEGIN
+        INSERT INTO ortho_sync_outbox(entity_type,entity_id,operation,payload_json,created_at)
+        VALUES('${table.name}',${keyExpression},'upsert',json_object(${newObject}),strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+      END;
+      CREATE TRIGGER IF NOT EXISTS "ortho_sync_${safeName}_update"
+      AFTER UPDATE ON "${table.name}" WHEN ${suppress}
+      BEGIN
+        INSERT INTO ortho_sync_outbox(entity_type,entity_id,operation,payload_json,created_at)
+        VALUES('${table.name}',${keyExpression},'upsert',json_object(${newObject}),strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+      END;
+      CREATE TRIGGER IF NOT EXISTS "ortho_sync_${safeName}_delete"
+      AFTER DELETE ON "${table.name}" WHEN ${suppress}
+      BEGIN
+        INSERT INTO ortho_sync_outbox(entity_type,entity_id,operation,payload_json,created_at)
+        VALUES('${table.name}',${oldKeyExpression},'delete',json_object(${oldObject}),strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+      END;
+    `);
+  }
 }
 
 const INVENTORY_RESET_MARKER = "hold-inventory-reset-available-v5";
