@@ -20,21 +20,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Apply loop fixes
-        run: python3 scripts/fix_changes_loop.py
-
-      - name: Commit and push
+      - name: Confirm loop fix is present
         run: |
           set -euo pipefail
-          if git diff --quiet -- frontend/src/utils/storage/backup.ts frontend/src/utils/storage/google-drive.ts frontend/src/utils/storage/drive-auto-backup.ts; then
-            echo "No source change"
-            exit 0
-          fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add frontend/src/utils/storage/backup.ts frontend/src/utils/storage/google-drive.ts frontend/src/utils/storage/drive-auto-backup.ts
-          git commit -m "fix: stop Changes.orbackup + Master download loop (H1/H2, journal fast path)"
-          git push
+          grep -q "FAST PATH: local delta cache is healthy" frontend/src/utils/storage/google-drive.ts
+          grep -q "canDiff = !!previous && !!previous.tables" frontend/src/utils/storage/backup.ts
+          grep -q "lastBackupSuccessAt" frontend/src/utils/storage/drive-auto-backup.ts
+          echo "Loop fix confirmed on main"
