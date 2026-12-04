@@ -15,6 +15,7 @@ export function SupabaseSyncStatus() {
   const [hasWorkspace, setHasWorkspace] = useState(false);
   const [localConflictCount, setLocalConflictCount] = useState(0);
   const [blockedCount, setBlockedCount] = useState(0);
+  const [blockedPayloadCount, setBlockedPayloadCount] = useState(0);
   const [queuedCount, setQueuedCount] = useState(0);
 
   const refresh = useCallback(async () => {
@@ -27,9 +28,11 @@ export function SupabaseSyncStatus() {
     setHasWorkspace(Boolean(workspaceId));
     const conflictRow = db.getFirstSync<any>("SELECT COUNT(*) AS count FROM ortho_sync_conflicts WHERE resolved_at IS NULL");
     const blockedRow = db.getFirstSync<any>("SELECT COUNT(*) AS count FROM ortho_sync_outbox WHERE status='blocked_permission'");
+    const blockedPayloadRow = db.getFirstSync<any>("SELECT COUNT(*) AS count FROM ortho_sync_outbox WHERE status='blocked_payload'");
     const queuedRow = db.getFirstSync<any>("SELECT COUNT(*) AS count FROM ortho_sync_outbox WHERE status IN ('pending','submitted')");
     setLocalConflictCount(Number(conflictRow?.count || 0));
     setBlockedCount(Number(blockedRow?.count || 0));
+    setBlockedPayloadCount(Number(blockedPayloadRow?.count || 0));
     setQueuedCount(Number(queuedRow?.count || 0));
   }, [user?.id]);
 
@@ -68,7 +71,11 @@ export function SupabaseSyncStatus() {
     color = colors.warning;
   }
 
-  if (blockedCount > 0) {
+  if (blockedPayloadCount > 0) {
+    message = blockedPayloadCount + " local change(s) were held back because they contain credentials, local file paths or oversized data. Local records are preserved."; 
+    icon = "shield-alert";
+    color = colors.warning;
+  } else if (blockedCount > 0) {
     message = blockedCount + " local change(s) are blocked by workspace permissions. Ask the administrator to review your access.";
     icon = "lock-closed-outline";
     color = colors.warning;
