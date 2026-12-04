@@ -60,17 +60,25 @@ function entityId(table: string, row: Record<string, any>): string {
   const keys = TABLES[table]?.key || ["id"];
   return keys.map((key) => String(row[key] ?? "")).join(":");
 }
+const SENSITIVE_FIELD_NAMES = new Set([
+  "photouri", "photosjson", "mediauri", "billimage", "attachmentsjson", "billfilesjson",
+  "password", "passwordhash", "passphrase", "recoverycode", "token", "accesstoken",
+  "refreshtoken", "apikey", "clientid", "clientsecret", "secret", "credential",
+  "credentials", "authorization", "privatekey",
+]);
+function isSensitiveFieldKey(key: string): boolean {
+  const normalized = key.toLowerCase().replace(/[^a-z0-9]/g, "");
+  return SENSITIVE_FIELD_NAMES.has(normalized) ||
+    normalized.endsWith("password") || normalized.endsWith("token") ||
+    normalized.endsWith("secret") || normalized.endsWith("apikey");
+}
+
 function cleanPayload(value: any): any {
   if (Array.isArray(value)) return value.map(cleanPayload);
   if (!value || typeof value !== "object") return value;
-  const omitted = new Set([
-    "photo_uri", "photos_json", "media_uri", "bill_image", "attachments_json", "bill_files_json",
-    "password_hash", "recovery_code", "password", "passphrase", "token", "access_token", "refresh_token",
-    "api_key", "client_id", "client_secret", "secret", "credentials", "authorization", "private_key",
-  ]);
   const result: Record<string, any> = {};
   for (const [key, child] of Object.entries(value)) {
-    if (omitted.has(key.toLowerCase())) continue;
+    if (isSensitiveFieldKey(key)) continue;
     if ((key === "snapshot_json" || key === "payload_json" || key === "value_json") && typeof child === "string") {
       try { result[key] = JSON.stringify(cleanPayload(JSON.parse(child))); } catch { result[key] = child; }
     } else {
@@ -366,16 +374,12 @@ async function refreshSubmittedRequestStatuses(workspaceId: string, userId: stri
 }
 
 function mergeLocalSecretsIntoSetting(localRaw: string | null, remoteRaw: string): string {
-  const sensitive = new Set([
-    "password", "passphrase", "token", "access_token", "refresh_token", "api_key",
-    "client_id", "client_secret", "secret", "credentials", "authorization", "private_key",
-  ]);
   const merge = (local: any, remote: any): any => {
     if (!remote || typeof remote !== "object" || Array.isArray(remote)) return remote;
     const result: Record<string, any> = { ...remote };
     if (local && typeof local === "object" && !Array.isArray(local)) {
       for (const [key, value] of Object.entries(local)) {
-        if (sensitive.has(key.toLowerCase())) result[key] = value;
+        if (isSensitiveFieldKey(key)) result[key] = value;
         else if (result[key] && typeof result[key] === "object" && value && typeof value === "object") result[key] = merge(value, result[key]);
       }
     }
