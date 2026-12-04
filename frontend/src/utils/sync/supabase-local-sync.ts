@@ -467,7 +467,7 @@ async function runSync(workspaceId: string, deviceId: string, userId: string) {
       if (membershipError) throw membershipError;
       if (!membership) {
         await storage.secureSet("ortho_supabase_status_v1", "waiting_for_admin_invitation");
-        stopOrthoCloudSync();
+        registeredDeviceKey = "";
         return;
       }
       const liveRole = membership.role as OrthoRole;
