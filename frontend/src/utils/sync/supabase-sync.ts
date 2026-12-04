@@ -32,6 +32,34 @@ export async function createOrthoWorkspace(name = "Ortho Logbook"): Promise<stri
   return String(unwrap(data, error));
 }
 
+export type OrthoWorkspaceMember = {
+  user_id: string;
+  email: string;
+  display_name: string;
+  role: OrthoRole;
+  can_edit_patients: boolean;
+  full_app_access: boolean;
+  active: boolean;
+  created_at: string;
+};
+
+export async function listOrthoWorkspaceMembers(workspaceId: string): Promise<OrthoWorkspaceMember[]> {
+  const { data, error } = await supabase.rpc("list_workspace_members", { p_workspace_id: workspaceId });
+  return unwrap((data ?? []) as OrthoWorkspaceMember[], error);
+}
+
+export async function listOrthoPendingInvitations(workspaceId: string): Promise<Array<{
+  id: string; email: string; role: OrthoRole; active: boolean; created_at: string;
+}>> {
+  const { data, error } = await supabase
+    .from("workspace_invitations")
+    .select("id,email,role,active,created_at")
+    .eq("workspace_id", workspaceId)
+    .is("accepted_at", null)
+    .order("created_at", { ascending: true });
+  return unwrap((data ?? []) as Array<{ id: string; email: string; role: OrthoRole; active: boolean; created_at: string }>, error);
+}
+
 export async function addOrthoWorkspaceMember(input: {
   workspaceId: string;
   userId: string;
