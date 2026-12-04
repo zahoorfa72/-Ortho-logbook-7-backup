@@ -20,13 +20,14 @@ export type CloudLinkResult =
   | { status: "offline_or_unavailable"; message: string };
 
 const WORKSPACE_KEY = "ortho_supabase_workspace_id_v1";
-const DEVICE_KEY = "ortho_supabase_device_id_v1";
+const DEVICE_KEY_PREFIX = "ortho_supabase_device_id_v1:";
 
-export async function getOrthoDeviceId(): Promise<string> {
-  const saved = await storage.secureGet(DEVICE_KEY, "");
+export async function getOrthoDeviceId(userId: string): Promise<string> {
+  const key = DEVICE_KEY_PREFIX + userId;
+  const saved = await storage.secureGet(key, "");
   if (typeof saved === "string" && /^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(saved)) return saved;
   const created = Crypto.randomUUID();
-  await storage.secureSet(DEVICE_KEY, created);
+  await storage.secureSet(key, created);
   return created;
 }
 
@@ -78,7 +79,7 @@ export async function linkOrthoLocalAccountToCloud(
       return { status: "waiting_for_admin_invitation", userId: cloudUser.id };
     }
 
-    const deviceId = await getOrthoDeviceId();
+    const deviceId = await getOrthoDeviceId(cloudUser.id);
     await registerOrthoDevice({
       workspaceId,
       userId: cloudUser.id,
@@ -175,26 +176,39 @@ export async function signInOrthoCloudUser(email: string, password: string): Pro
   id: string; email: string; name: string; role: OrthoRole;
   canEditPatients: boolean; fullAppAccess: boolean;
 }> {
-  const { data, error } = await supabase.auth.signInWithPassword({
-    email: email.trim().toLowerCase(),
-    password,
-  });
-  if (error || !data.user) throw new Error(error?.message || "Cloud login failed.");
+  const cleanEmail = email.trim().toLowerCase();
+  let cloudUser: any = null;
+  const signedIn = await supabase.auth.signInWithPassword({ email: cleanEmail, password });
+  if (!signedIn.error && signedIn.data.user) {
+    cloudUser = signedIn.data.user;
+  } else {
+    const registered = await supabase.auth.signUp({
+      email: cleanEmail,
+      password,
+      options: { data: { display_name: cleanEmail } },
+    });
+    if (registered.error) throw new Error(registered.error.message);
+    if (!registered.data.session || !registered.data.user) {
+      throw new Error("A cloud account was created or already exists. Verify the email address, then sign in again.");
+    }
+    cloudUser = registered.data.user;
+  }
+
   await acceptOrthoWorkspaceInvitation();
   const { data: membership, error: membershipError } = await supabase
     .from("workspace_members")
     .select("workspace_id,role,can_edit_patients,full_app_access,active")
-    .eq("user_id", data.user.id)
+    .eq("user_id", cloudUser.id)
     .eq("active", true)
     .limit(1)
     .maybeSingle();
   if (membershipError) throw membershipError;
   if (!membership) throw new Error("This account has not been invited to an Ortho Logbook workspace. Ask your administrator to invite this email.");
-  const meta = data.user.user_metadata || {};
+  const meta = cloudUser.user_metadata || {};
   return {
-    id: data.user.id,
-    email: String(data.user.email || email).toLowerCase(),
-    name: String(meta.display_name || meta.full_name || email),
+    id: cloudUser.id,
+    email: String(cloudUser.email || cleanEmail).toLowerCase(),
+    name: String(meta.display_name || meta.full_name || cleanEmail),
     role: membership.role as OrthoRole,
     canEditPatients: Boolean(membership.can_edit_patients),
     fullAppAccess: Boolean(membership.full_app_access),
