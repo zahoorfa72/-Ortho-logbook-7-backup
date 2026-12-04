@@ -53,7 +53,6 @@ let currentDeviceId = "";
 let currentUserId = "";
 let registeredDeviceKey = "";
 let currentRole: OrthoRole = "doctor";
-let currentPermissions: SyncPermissions = { can_edit_patients: false, full_app_access: false };
 let permissionSignature = "";
 
 function quoteIdentifier(value: string) { return '"' + value.replace(/"/g, '""') + '"'; }
@@ -357,7 +356,7 @@ async function pullApprovedChanges(workspaceId: string, deviceId: string) {
   await saveOrthoSyncCursor(workspaceId, deviceId, events[events.length - 1].id);
 }
 
-async function runSync(workspaceId: string, deviceId: string, role: OrthoRole, userId: string) {
+async function runSync(workspaceId: string, deviceId: string, userId: string) {
   if (syncInFlight) return syncInFlight;
   syncInFlight = (async () => {
     try {
@@ -386,7 +385,6 @@ async function runSync(workspaceId: string, deviceId: string, role: OrthoRole, u
         permissionSignature = signature;
       }
       currentRole = liveRole;
-      currentPermissions = livePermissions;
       const registrationKey = workspaceId + ":" + deviceId + ":" + userId;
       if (registeredDeviceKey !== registrationKey) {
         await registerOrthoDevice({ workspaceId, userId, deviceId, label: "Ortho Logbook mobile device" });
@@ -416,15 +414,15 @@ export function startOrthoCloudSync(workspaceId: string, deviceId: string, role:
   currentDeviceId = deviceId;
   currentUserId = userId;
   currentRole = role;
-  void runSync(workspaceId, deviceId, role, userId);
+  void runSync(workspaceId, deviceId, userId);
   stopRealtime = subscribeToOrthoApprovedChanges(workspaceId, () => {
-    void runSync(workspaceId, currentDeviceId, currentRole, currentUserId);
+    void runSync(workspaceId, currentDeviceId, currentUserId);
   });
   pollTimer = setInterval(() => {
-    if (AppState.currentState === "active") void runSync(workspaceId, deviceId, role, userId);
+    if (AppState.currentState === "active") void runSync(workspaceId, deviceId, userId);
   }, 20_000);
   appStateListener = AppState.addEventListener("change", (state) => {
-    if (state === "active") void runSync(workspaceId, deviceId, role, userId);
+    if (state === "active") void runSync(workspaceId, deviceId, userId);
   });
 }
 
@@ -438,13 +436,12 @@ export function stopOrthoCloudSync() {
   runningWorkspace = "";
   currentDeviceId = "";
   currentUserId = "";
-  currentPermissions = { can_edit_patients: false, full_app_access: false };
   permissionSignature = "";
   registeredDeviceKey = "";
 }
 
 export function refreshOrthoCloudSync() {
   if (runningWorkspace && currentDeviceId) {
-    void runSync(runningWorkspace, currentDeviceId, currentRole, currentUserId);
+    void runSync(runningWorkspace, currentDeviceId, currentUserId);
   }
 }
