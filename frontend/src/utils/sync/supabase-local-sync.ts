@@ -330,6 +330,7 @@ async function runSync(workspaceId: string, deviceId: string, role: OrthoRole, u
   if (syncInFlight) return syncInFlight;
   syncInFlight = (async () => {
     try {
+      if (runningWorkspace !== workspaceId) return;
       const registrationKey = workspaceId + ":" + deviceId + ":" + userId;
       if (registeredDeviceKey !== registrationKey) {
         await registerOrthoDevice({ workspaceId, userId, deviceId, label: "Ortho Logbook mobile device" });
@@ -345,7 +346,7 @@ async function runSync(workspaceId: string, deviceId: string, role: OrthoRole, u
 }
 
 export function startOrthoCloudSync(workspaceId: string, deviceId: string, role: OrthoRole, userId: string) {
-  if (!workspaceId || !deviceId) return;
+  if (!workspaceId || !deviceId || !userId) return;
   if (runningWorkspace === workspaceId && currentDeviceId === deviceId && currentRole === role && currentUserId === userId && pollTimer) return;
   stopOrthoCloudSync();
   runningWorkspace = workspaceId;
