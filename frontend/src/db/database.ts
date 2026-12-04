@@ -324,6 +324,7 @@ function initializeOrthoSyncOutbox() {
     );
     CREATE INDEX IF NOT EXISTS idx_ortho_sync_outbox_pending
       ON ortho_sync_outbox(status,id);
+    CREATE TABLE IF NOT EXISTS ortho_sync_state (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS ortho_sync_versions (
       entity_type TEXT NOT NULL,
       entity_id TEXT NOT NULL,
