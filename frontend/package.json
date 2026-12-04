@@ -64,7 +64,8 @@
     "expo-ocr-kit": "0.1.4",
     "@uzimandias/react-native-pdf-to-image": "0.1.0",
     "react-native-document-scanner-plugin": "2.0.4",
-    "buffer": "6.0.3"
+    "buffer": "6.0.3",
+    "@supabase/supabase-js": "^2.90.1"
   },
   "devDependencies": {
     "@types/react": "19.2.10",
