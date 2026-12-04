@@ -1,6 +1,7 @@
 import { AppState } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { db } from "@/src/db/database";
+import { storage } from "@/src/utils/storage";
 import { supabase } from "@/src/lib/supabase";
 import {
   pullApprovedOrthoChanges,
@@ -357,7 +358,9 @@ async function runSync(workspaceId: string, deviceId: string, role: OrthoRole, u
       if (seedMarker?.value !== "done") await seedExistingLocalData(workspaceId, role);
       await pushPendingChanges(workspaceId, deviceId, role);
       await pullApprovedChanges(workspaceId, deviceId);
+      await storage.secureSet("ortho_supabase_status_v1", "connected");
     } catch (error) {
+      await storage.secureSet("ortho_supabase_status_v1", "offline_or_unavailable");
       console.warn("[ortho-supabase-sync] sync pass deferred; local data remains queued:", error);
     } finally {
       syncInFlight = null;
