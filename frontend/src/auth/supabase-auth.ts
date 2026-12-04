@@ -23,6 +23,7 @@ const WORKSPACE_KEY = "ortho_supabase_workspace_id_v1";
 const DEVICE_KEY_PREFIX = "ortho_supabase_device_id_v1:";
 const STATUS_KEY = "ortho_supabase_status_v1";
 const CUTOVER_KEY = "ortho_supabase_cutover_done_v1";
+const PDF_SHARING_PENDING_KEY = "ortho_supabase_pdf_sharing_pending_v1";
 
 export async function getOrthoDeviceId(userId: string): Promise<string> {
   const key = DEVICE_KEY_PREFIX + userId;
@@ -206,6 +207,7 @@ function applyCloudMembershipToLocalUser(email: string, membership: any) {
 }
 
 async function inviteExistingLocalUsers(workspaceId: string) {
+  let pdfSharingPending = false;
   try {
     const [members, invitations] = await Promise.all([
       listOrthoWorkspaceMembers(workspaceId),
@@ -222,6 +224,7 @@ async function inviteExistingLocalUsers(workspaceId: string) {
         if (member.active) await drive.sharePatientImagePdfFolderWithEmail(email, Boolean(member.can_edit_patients));
         else await drive.revokePatientImagePdfFolderAccess(email);
       } catch (driveError) {
+        pdfSharingPending = true;
         console.warn("[supabase-auth] existing member patient-PDF permission refresh deferred:", driveError);
       }
     }
@@ -233,6 +236,7 @@ async function inviteExistingLocalUsers(workspaceId: string) {
         if (invitation.active) await drive.sharePatientImagePdfFolderWithEmail(email, Boolean(invitation.can_edit_patients));
         else await drive.revokePatientImagePdfFolderAccess(email);
       } catch (driveError) {
+        pdfSharingPending = true;
         console.warn("[supabase-auth] pending invitation patient-PDF permission refresh deferred:", driveError);
       }
     }
@@ -256,13 +260,16 @@ async function inviteExistingLocalUsers(workspaceId: string) {
         try {
           await drive.sharePatientImagePdfFolderWithEmail(email, canEditPatients);
         } catch (driveError) {
+          pdfSharingPending = true;
           console.warn("[supabase-auth] new member patient-PDF sharing deferred:", driveError);
         }
       } catch (error) {
         console.warn("[supabase-auth] existing local user invitation deferred:", error);
       }
     }
+    await storage.secureSet(PDF_SHARING_PENDING_KEY, pdfSharingPending);
   } catch (error) {
+    await storage.secureSet(PDF_SHARING_PENDING_KEY, true);
     console.warn("[supabase-auth] existing user reconciliation deferred:", error);
   }
 }
@@ -288,6 +295,7 @@ export async function inviteOrthoLocalUser(input: {
     await drive.sharePatientImagePdfFolderWithEmail(input.email, Boolean(input.canEditPatients));
   } catch (driveError) {
     pdfShared = false;
+    await storage.secureSet(PDF_SHARING_PENDING_KEY, true);
     console.warn("[supabase-auth] patient-PDF folder sharing deferred:", driveError);
   }
   return { pdfShared };
@@ -361,6 +369,7 @@ export async function updateOrthoLocalUserPermissions(input: {
     await drive.sharePatientImagePdfFolderWithEmail(input.email, input.canEditPatients);
     return { active: true, pdfShared: true };
   } catch (error) {
+    await storage.secureSet(PDF_SHARING_PENDING_KEY, true);
     console.warn("[supabase-auth] member permissions updated but patient-PDF sharing is pending:", error);
     return { active: true, pdfShared: false };
   }
