@@ -76,6 +76,22 @@ function setLocalCursor(workspaceId: string, eventId: number) {
   db.runSync("INSERT OR REPLACE INTO ortho_sync_state(key,value) VALUES(?,?)", ["cursor:" + workspaceId, String(eventId)]);
 }
 
+export function queueRawOrthoSettingChange(key: string, rawValue: string | null) {
+  if (!isCloudSyncableSetting(key)) return;
+  try {
+    if (rawValue === null) {
+      db.runSync("DELETE FROM ortho_sync_settings WHERE key=?", [key]);
+    } else {
+      db.runSync(
+        "INSERT OR REPLACE INTO ortho_sync_settings(key,value_json,updated_at) VALUES(?,?,?)",
+        [key, rawValue, new Date().toISOString()],
+      );
+    }
+  } catch (error) {
+    console.warn("[ortho-supabase-sync] restored setting could not be queued:", error);
+  }
+}
+
 export function queueOrthoSettingChange(key: string, value: unknown | null) {
   if (!isCloudSyncableSetting(key)) return;
   try {
