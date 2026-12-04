@@ -3,6 +3,7 @@ import * as Crypto from "expo-crypto";
 import { queryClient } from "@/src/query-client";
 import { storage } from "@/src/utils/storage";
 import { db, initializeDatabase } from "@/src/db/database";
+import { linkOrthoLocalAccountToCloud } from "@/src/auth/supabase-auth";
 
 export type User = { id: string; email: string; name: string; role: "admin" | "doctor" | "staff"; canEditPatients: boolean; fullAppAccess: boolean };
 type AuthState = {
@@ -69,6 +70,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       [userId,cleanEmail,cleanName,`${salt}:${passwordHash}`,recoveryCode,"admin",1,1,new Date().toISOString()]);
     await storage.secureSet(CURRENT_USER_KEY,userId);
     setUser({id:userId,email:cleanEmail,name:cleanName,role:"admin",canEditPatients:true,fullAppAccess:true});
+    // Cloud linking is best-effort: a new install can still be set up offline.
+    void linkOrthoLocalAccountToCloud({ email: cleanEmail, name: cleanName, role: "admin" }, password);
     return recoveryCode;
   };
 
@@ -82,6 +85,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const hash=await hashPassword(password,r.password_hash.slice(0,s));
     if(hash!==r.password_hash.slice(s+1)) throw new Error("Invalid email or password.");
     const u=toUser(r); await storage.secureSet(CURRENT_USER_KEY,u.id); setUser(u);
+    // Never block offline login on Supabase. A successful cloud login links this
+    // device and provisions/loads its workspace; failed network attempts retry
+    // on the next sign-in without changing local records.
+    void linkOrthoLocalAccountToCloud({ email: u.email, name: u.name, role: u.role }, password);
   };
 
   const resetPassword = async (email:string, recoveryCode:string, newPassword:string) => {
