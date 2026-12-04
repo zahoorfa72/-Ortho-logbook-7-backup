@@ -196,6 +196,7 @@ async function pushPendingChanges(workspaceId: string, deviceId: string, role: O
     "SELECT * FROM ortho_sync_outbox WHERE status='pending' ORDER BY id ASC LIMIT 100",
   );
   for (const item of pending) {
+    if (runningWorkspace !== workspaceId) return;
     // Collapse rapid local edits before submission; already-submitted requests
     // are never rewritten or silently discarded.
     const newer = db.getFirstSync<any>(
@@ -220,6 +221,7 @@ async function pushPendingChanges(workspaceId: string, deviceId: string, role: O
         payload: cleanPayload(JSON.parse(String(item.payload_json || "{}"))),
         baseVersion: Number(versionRow?.version || 0),
       });
+      if (runningWorkspace !== workspaceId) return;
       db.runSync("UPDATE ortho_sync_outbox SET status='submitted',cloud_request_id=? WHERE id=?", [requestId, item.id]);
       if (role === "admin" && Number(item.auto_approve || 0) === 1) {
         const decision = await reviewOrthoChange(requestId, "approve", "Approved by workspace administrator");
@@ -298,7 +300,8 @@ function applyApprovedEvent(event: CloudChange, workspaceId: string) {
 
 async function pullApprovedChanges(workspaceId: string, deviceId: string) {
   const events = await pullApprovedOrthoChanges(workspaceId, getLocalCursor(workspaceId), 500);
-  if (!events.length) return;
+  if (runningWorkspace !== workspaceId || !events.length) return;
+  if (runningWorkspace !== workspaceId) return;
   db.withTransactionSync(() => {
     db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES('ortho_sync_suppressed','1')");
     for (const event of events) {
@@ -335,7 +338,7 @@ async function runSync(workspaceId: string, deviceId: string, role: OrthoRole) {
 
 export function startOrthoCloudSync(workspaceId: string, deviceId: string, role: OrthoRole) {
   if (!workspaceId || !deviceId) return;
-  if (runningWorkspace === workspaceId && pollTimer) return;
+  if (runningWorkspace === workspaceId && currentDeviceId === deviceId && currentRole === role && pollTimer) return;
   stopOrthoCloudSync();
   runningWorkspace = workspaceId;
   currentDeviceId = deviceId;
