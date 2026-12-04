@@ -17,6 +17,7 @@ export function SupabaseSyncStatus() {
   const [blockedCount, setBlockedCount] = useState(0);
   const [blockedPayloadCount, setBlockedPayloadCount] = useState(0);
   const [queuedCount, setQueuedCount] = useState(0);
+  const [pdfSharingPending, setPdfSharingPending] = useState(false);
 
   const refresh = useCallback(async () => {
     if (!user) { setStatus(""); setHasWorkspace(false); return; }
@@ -34,6 +35,7 @@ export function SupabaseSyncStatus() {
     setBlockedCount(Number(blockedRow?.count || 0));
     setBlockedPayloadCount(Number(blockedPayloadRow?.count || 0));
     setQueuedCount(Number(queuedRow?.count || 0));
+    setPdfSharingPending(Boolean(await storage.secureGet("ortho_supabase_pdf_sharing_pending_v1", false)));
   }, [user?.id]);
 
   useEffect(() => {
@@ -85,7 +87,11 @@ export function SupabaseSyncStatus() {
     color = colors.warning;
   }
 
-  if (queuedCount > 0 && status === "connected" && hasWorkspace && localConflictCount === 0 && blockedCount === 0) {
+  if (pdfSharingPending && status === "connected" && hasWorkspace && blockedPayloadCount === 0 && blockedCount === 0 && localConflictCount === 0) {
+    message = "Supabase live sync is connected, but patient-image PDF sharing needs attention. Connect the administrator Google Drive and sign in again to retry folder access."; 
+    icon = "folder-open-outline";
+    color = colors.warning;
+  } else if (queuedCount > 0 && status === "connected" && hasWorkspace && localConflictCount === 0 && blockedCount === 0 && blockedPayloadCount === 0) {
     message = queuedCount + " local change(s) are waiting to sync or for administrator approval.";
     icon = "cloud-upload-outline";
     color = colors.brandPrimary;
