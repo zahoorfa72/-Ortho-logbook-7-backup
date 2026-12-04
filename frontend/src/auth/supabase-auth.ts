@@ -118,7 +118,7 @@ export async function resumeOrthoCloudSession(identity: LocalCloudIdentity): Pro
     let workspaceId = membership?.workspace_id ? String(membership.workspace_id) : "";
     if (!workspaceId && identity.role === "admin") workspaceId = await createOrthoWorkspace("Ortho Logbook");
     if (!workspaceId) return { status: "waiting_for_admin_invitation", userId: cloudUser.id };
-    const deviceId = await getOrthoDeviceId();
+    const deviceId = await getOrthoDeviceId(cloudUser.id);
     await registerOrthoDevice({
       workspaceId,
       userId: cloudUser.id,
