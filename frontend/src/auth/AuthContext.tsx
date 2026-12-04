@@ -46,7 +46,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           const restored = getUserById(saved);
           if (restored) {
             setUser(restored);
-            void resumeOrthoCloudSession({ email: restored.email, name: restored.name, role: restored.role });
+            void resumeOrthoCloudSession({ email: restored.email, name: restored.name, role: restored.role }).then(() => {
+              const refreshed = db.getFirstSync<any>("SELECT id,email,name,password_hash,role,can_edit_patients,full_app_access FROM users WHERE id=? AND disabled=0 LIMIT 1", [restored.id]);
+              if (refreshed) setUser(toUser(refreshed));
+            });
           }
           else await storage.secureRemove(CURRENT_USER_KEY);
         }
@@ -125,7 +128,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         };
         await storage.secureSet(CURRENT_USER_KEY, u.id);
         setUser(u);
-        void resumeOrthoCloudSession({ email: u.email, name: u.name, role: u.role });
+        void resumeOrthoCloudSession({ email: u.email, name: u.name, role: u.role }).then(() => {
+          const refreshed = db.getFirstSync<any>("SELECT id,email,name,password_hash,role,can_edit_patients,full_app_access FROM users WHERE id=? AND disabled=0 LIMIT 1", [u.id]);
+          if (refreshed) setUser(toUser(refreshed));
+        });
         return;
       } catch {
         throw new Error("Invalid email or password.");
@@ -135,7 +141,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     // Never block offline login on Supabase. A successful cloud login links this
     // device and provisions/loads its workspace; failed network attempts retry
     // on the next sign-in without changing local records.
-    void linkOrthoLocalAccountToCloud({ email: u.email, name: u.name, role: u.role }, password);
+    void linkOrthoLocalAccountToCloud({ email: u.email, name: u.name, role: u.role }, password).then(() => {
+      const refreshed = db.getFirstSync<any>("SELECT id,email,name,password_hash,role,can_edit_patients,full_app_access FROM users WHERE id=? AND disabled=0 LIMIT 1", [u.id]);
+      if (refreshed) setUser(toUser(refreshed));
+    });
   };
 
   const resetPassword = async (email:string, recoveryCode:string, newPassword:string) => {
