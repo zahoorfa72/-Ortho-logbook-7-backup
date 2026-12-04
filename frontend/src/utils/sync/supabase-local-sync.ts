@@ -317,3 +317,9 @@ export function stopOrthoCloudSync() {
   runningWorkspace = "";
   currentDeviceId = "";
 }
+
+export function refreshOrthoCloudSync() {
+  if (runningWorkspace && currentDeviceId) {
+    void runSync(runningWorkspace, currentDeviceId, currentRole);
+  }
+}
