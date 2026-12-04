@@ -93,39 +93,57 @@ function isCloudSyncableSetting(key: string) {
   return /^ortho_/i.test(key) && !/(token|password|secret|api[_-]?key|client[_-]?id|account_email|oauth|workspace|sync|backup|cursor|baseline|content_hash|pending)/i.test(key);
 }
 
+function stableStringify(value: any): string {
+  if (Array.isArray(value)) return "[" + value.map(stableStringify).join(",") + "]";
+  if (value && typeof value === "object") {
+    return "{" + Object.keys(value).sort().map((key) => JSON.stringify(key) + ":" + stableStringify(value[key])).join(",") + "}";
+  }
+  return JSON.stringify(value);
+}
+
 async function seedExistingLocalData(workspaceId: string, role: OrthoRole) {
-  if (role !== "admin") return;
   const seedKey = "seeded:" + workspaceId;
   const marker = db.getFirstSync<any>("SELECT value FROM ortho_sync_state WHERE key=?", [seedKey]);
   if (marker?.value === "done") return;
 
-  const { count, error } = await supabase.from("records")
-    .select("entity_id", { count: "exact", head: true })
-    .eq("workspace_id", workspaceId);
-  if (error) throw error;
-  if ((count || 0) > 0) {
-    db.runSync("INSERT OR REPLACE INTO ortho_sync_state(key,value) VALUES(?,?)", [seedKey, "done"]);
-    return;
-  }
-
-  // Settings are stored in AsyncStorage rather than SQLite. Copy only durable,
-  // non-secret Ortho preferences into the same local outbox.
-  const settingKeys = await AsyncStorage.getAllKeys();
-  for (const key of settingKeys.filter(isCloudSyncableSetting)) {
-    const value = await AsyncStorage.getItem(key);
-    if (value !== null) {
-      db.runSync(
-        "INSERT OR IGNORE INTO ortho_sync_settings(key,value_json,updated_at) VALUES(?,?,?)",
-        [key, value, new Date().toISOString()],
-      );
+  // Settings live in AsyncStorage. Import only safe, durable preferences into
+  // SQLite while triggers are suppressed; the normal comparison below decides
+  // whether each setting is new, changed, or already present in the cloud.
+  db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES('ortho_sync_suppressed','1')");
+  try {
+    const settingKeys = await AsyncStorage.getAllKeys();
+    for (const key of settingKeys.filter(isCloudSyncableSetting)) {
+      const value = await AsyncStorage.getItem(key);
+      if (value !== null) {
+        db.runSync(
+          "INSERT OR IGNORE INTO ortho_sync_settings(key,value_json,updated_at) VALUES(?,?,?)",
+          [key, value, new Date().toISOString()],
+        );
+      }
     }
+  } finally {
+    db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES('ortho_sync_suppressed','0')");
   }
 
-  // First-device migration: queue the existing local rows once. The owner
-  // admin's changes are auto-approved; staff/doctor edits still need review.
+  const remoteRecords: any[] = [];
+  for (let offset = 0; ; offset += 1000) {
+    const { data, error } = await supabase.from("records")
+      .select("entity_type,entity_id,version,payload,deleted")
+      .eq("workspace_id", workspaceId)
+      .order("entity_type", { ascending: true })
+      .order("entity_id", { ascending: true })
+      .range(offset, offset + 999);
+    if (error) throw error;
+    const page = data || [];
+    remoteRecords.push(...page);
+    if (page.length < 1000) break;
+  }
+  const remoteMap = new Map<string, any>();
+  for (const row of remoteRecords) remoteMap.set(String(row.entity_type) + "::" + String(row.entity_id), row);
+  const isEmptyCloudBaseline = remoteRecords.length === 0 && role === "admin";
+
   db.withTransactionSync(() => {
     for (const [table, config] of Object.entries(TABLES)) {
-      if (table === "ortho_sync_settings") continue; // queued from AsyncStorage above
       const rows = db.getAllSync<any>(`SELECT * FROM ${quoteIdentifier(table)}`);
       const columns = db.getAllSync<any>(`PRAGMA table_info(${quoteIdentifier(table)})`);
       const allowed = new Set(columns.map((column: any) => String(column.name)));
@@ -134,9 +152,38 @@ async function seedExistingLocalData(workspaceId: string, role: OrthoRole) {
         for (const [key, value] of Object.entries(row)) {
           if (allowed.has(key) && !(config.omit || []).includes(key)) payload[key] = value;
         }
+        const clean = cleanPayload(payload);
+        const id = entityId(table, row);
+        const remote = remoteMap.get(table + "::" + id);
+        const pending = db.getFirstSync<any>(
+          "SELECT id FROM ortho_sync_outbox WHERE entity_type=? AND entity_id=? AND status='pending' ORDER BY id DESC LIMIT 1",
+          [table, id],
+        );
+
+        if (remote && remote.deleted !== true && stableStringify(clean) === stableStringify(remote.payload || {})) {
+          if (pending) db.runSync("UPDATE ortho_sync_outbox SET status='superseded' WHERE entity_type=? AND entity_id=? AND status='pending'", [table, id]);
+          db.runSync(
+            "INSERT OR REPLACE INTO ortho_sync_versions(entity_type,entity_id,version) VALUES(?,?,?)",
+            [table, id, Number(remote.version || 0)],
+          );
+          continue;
+        }
+
+        if (remote) {
+          db.runSync(
+            "INSERT OR REPLACE INTO ortho_sync_versions(entity_type,entity_id,version) VALUES(?,?,?)",
+            [table, id, Number(remote.version || 0)],
+          );
+        }
+        if (pending) {
+          if (isEmptyCloudBaseline) {
+            db.runSync("UPDATE ortho_sync_outbox SET auto_approve=1 WHERE id=?", [pending.id]);
+          }
+          continue;
+        }
         db.runSync(
-          "INSERT INTO ortho_sync_outbox(entity_type,entity_id,operation,payload_json,status,created_at) VALUES(?,?, 'upsert', ?, 'pending', ?)",
-          [table, entityId(table, row), JSON.stringify(cleanPayload(payload)), new Date().toISOString()],
+          "INSERT INTO ortho_sync_outbox(entity_type,entity_id,operation,payload_json,status,auto_approve,created_at) VALUES(?,?, 'upsert', ?, 'pending', ?, ?)",
+          [table, id, JSON.stringify(clean), isEmptyCloudBaseline ? 1 : 0, new Date().toISOString()],
         );
       }
     }
@@ -174,7 +221,7 @@ async function pushPendingChanges(workspaceId: string, deviceId: string, role: O
         baseVersion: Number(versionRow?.version || 0),
       });
       db.runSync("UPDATE ortho_sync_outbox SET status='submitted',cloud_request_id=? WHERE id=?", [requestId, item.id]);
-      if (role === "admin") {
+      if (role === "admin" && Number(item.auto_approve || 0) === 1) {
         const decision = await reviewOrthoChange(requestId, "approve", "Approved by workspace administrator");
         if (decision.status === "approved" && Number.isFinite(Number(decision.version))) {
           db.runSync(
