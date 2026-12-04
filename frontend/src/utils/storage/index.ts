@@ -51,6 +51,9 @@ export class Storage extends StorageBase {
   ): Promise<boolean> {
     try {
       await AsyncStorage.setItem(key, JSON.stringify(value));
+      if (key.startsWith("ortho_")) {
+        void import("@/src/utils/sync/supabase-local-sync").then((m) => m.queueOrthoSettingChange(key, value)).catch(() => undefined);
+      }
       if (key === "ortho_branding") {
         void import("./drive-auto-backup").then((m) => m.triggerAutomaticDriveBackup("branding")).catch(() => undefined);
       } else if (shouldBackupSettingChange(key)) {
@@ -66,6 +69,9 @@ export class Storage extends StorageBase {
   async removeItem(key: string): Promise<boolean> {
     try {
       await AsyncStorage.removeItem(key);
+      if (key.startsWith("ortho_")) {
+        void import("@/src/utils/sync/supabase-local-sync").then((m) => m.queueOrthoSettingChange(key, null)).catch(() => undefined);
+      }
       if (key === "ortho_branding") {
         void import("./drive-auto-backup").then((m) => m.triggerAutomaticDriveBackup("branding")).catch(() => undefined);
       } else if (shouldBackupSettingChange(key)) {

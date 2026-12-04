@@ -1127,11 +1127,70 @@ async function ensureDriveFileInFolder(fileId: string, folderId: string): Promis
   return moved;
 }
 async function findPatientImagePdfFolder(): Promise<any | null> {
-  // Keep patient PDFs in their own Drive-root folder, separate from backup files.
-  const q = encodeURIComponent("name = '" + escapeDriveQuery(PATIENT_IMAGE_PDF_FOLDER) + "' and mimeType = '" + DRIVE_FOLDER_MIME + "' and 'root' in parents and trashed = false");
-  const response = await driveRequest(DRIVE_API + "?q=" + q + "&spaces=drive&pageSize=50&includeItemsFromAllDrives=true&supportsAllDrives=true&fields=files(id,name,mimeType,parents)");
-  const data = await response.json();
-  return Array.isArray(data.files) ? data.files.find((x: any) => x?.id && x.mimeType === DRIVE_FOLDER_MIME) || null : null;
+  // Patient PDFs stay separate from backup snapshots. A folder shared by the
+  // workspace administrator may appear under sharedWithMe on staff accounts.
+  const base = "name = '" + escapeDriveQuery(PATIENT_IMAGE_PDF_FOLDER) + "' and mimeType = '" + DRIVE_FOLDER_MIME + "' and trashed = false";
+  for (const scope of ["'root' in parents", "sharedWithMe"]) {
+    const q = encodeURIComponent(base + " and " + scope);
+    const response = await driveRequest(DRIVE_API + "?q=" + q + "&spaces=drive&pageSize=50&includeItemsFromAllDrives=true&supportsAllDrives=true&fields=files(id,name,mimeType,parents)");
+    const data = await response.json();
+    const found = Array.isArray(data.files) ? data.files.find((x: any) => x?.id && x.mimeType === DRIVE_FOLDER_MIME) : null;
+    if (found?.id) return found;
+  }
+  return null;
+}
+
+export async function sharePatientImagePdfFolderWithEmail(email: string, canEdit = true): Promise<void> {
+  const cleanEmail = String(email || "").trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) throw new Error("A valid email is required to share patient PDFs.");
+  const folder = await getOrCreatePatientImagePdfFolder();
+  const desiredRole = canEdit ? "writer" : "reader";
+  const listResponse = await driveRequest(
+    DRIVE_API + "/" + encodeURIComponent(String(folder.id)) + "/permissions?supportsAllDrives=true&fields=permissions(id,emailAddress,role,type)",
+  );
+  const listData = await listResponse.json();
+  const permissions = Array.isArray(listData.permissions) ? listData.permissions : [];
+  const existing = permissions.find((item: any) =>
+    item?.id && item.type === "user" && String(item.emailAddress || "").toLowerCase() === cleanEmail
+  );
+  if (existing?.id) {
+    if (existing.role !== desiredRole) {
+      const update = await driveRequest(
+        DRIVE_API + "/" + encodeURIComponent(String(folder.id)) + "/permissions/" + encodeURIComponent(String(existing.id)) + "?supportsAllDrives=true&fields=id,emailAddress,role",
+        { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ role: desiredRole }) },
+      );
+      const updated = await update.json();
+      if (!updated?.id || updated.role !== desiredRole) throw new Error("Google Drive did not confirm the updated patient-PDF permission.");
+    }
+    return;
+  }
+  const createdResponse = await driveRequest(
+    DRIVE_API + "/" + encodeURIComponent(String(folder.id)) + "/permissions?sendNotificationEmail=true&supportsAllDrives=true&fields=id,emailAddress,role",
+    { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ type: "user", role: desiredRole, emailAddress: cleanEmail }) },
+  );
+  const created = await createdResponse.json();
+  if (!created?.id || String(created.emailAddress || "").toLowerCase() !== cleanEmail) {
+    throw new Error("Google Drive did not confirm sharing the patient-PDF folder with " + cleanEmail + ".");
+  }
+}
+
+export async function revokePatientImagePdfFolderAccess(email: string): Promise<void> {
+  const cleanEmail = String(email || "").trim().toLowerCase();
+  if (!cleanEmail) return;
+  const folder = await findPatientImagePdfFolder();
+  if (!folder?.id) return;
+  const listResponse = await driveRequest(
+    DRIVE_API + "/" + encodeURIComponent(String(folder.id)) + "/permissions?supportsAllDrives=true&fields=permissions(id,emailAddress,role,type)",
+  );
+  const listData = await listResponse.json();
+  const existing = (Array.isArray(listData.permissions) ? listData.permissions : []).find((item: any) =>
+    item?.id && item.type === "user" && String(item.emailAddress || "").toLowerCase() === cleanEmail
+  );
+  if (!existing?.id || existing.role === "owner") return;
+  await driveRequest(
+    DRIVE_API + "/" + encodeURIComponent(String(folder.id)) + "/permissions/" + encodeURIComponent(String(existing.id)) + "?supportsAllDrives=true",
+    { method: "DELETE" },
+  );
 }
 async function getOrCreatePatientImagePdfFolder(): Promise<any> {
   const existing = await findPatientImagePdfFolder();

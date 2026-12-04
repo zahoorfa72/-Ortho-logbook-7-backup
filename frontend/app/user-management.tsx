@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { router } from "expo-router";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Alert, Modal, Pressable, Text, View } from "react-native";
 import Ionicons from "@react-native-vector-icons/ionicons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -10,6 +10,9 @@ import { Field } from "@/src/components/Field";
 import { PrimaryButton } from "@/src/components/PrimaryButton";
 import { useToast } from "@/src/components/toast";
 import { useAuth } from "@/src/auth/AuthContext";
+import { inviteOrthoLocalUser, setOrthoLocalUserActive, updateOrthoLocalUserPermissions, resetOrthoCloudMemberPassword } from "@/src/auth/supabase-auth";
+import { storage } from "@/src/utils/storage";
+import { listOrthoPendingInvitations, listOrthoWorkspaceMembers } from "@/src/utils/sync/supabase-sync";
 import { api } from "@/src/api/client";
 import { fontFamily, fontSize, makeStyles, radius, spacing, useTheme } from "@/src/theme";
 
@@ -40,6 +43,32 @@ export default function UserManagement() {
   const [resetTarget, setResetTarget] = useState<User | null>(null);
   const [resetPwd, setResetPwd] = useState("");
   const [resetPwd2, setResetPwd2] = useState("");
+  const [cloudWorkspaceId, setCloudWorkspaceId] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    const loadWorkspace = () => {
+      void storage.secureGet("ortho_supabase_workspace_id_v1", "").then((value) => {
+        if (active) setCloudWorkspaceId(typeof value === "string" ? value : "");
+      });
+    };
+    loadWorkspace();
+    const timer = setInterval(loadWorkspace, 3_000);
+    return () => { active = false; clearInterval(timer); };
+  }, [user?.id]);
+
+  const cloudMembersQuery = useQuery({
+    queryKey: ["ortho-cloud-members", cloudWorkspaceId],
+    queryFn: () => listOrthoWorkspaceMembers(cloudWorkspaceId),
+    enabled: user?.role === "admin" && Boolean(cloudWorkspaceId),
+    refetchInterval: 15_000,
+  });
+  const cloudInvitationsQuery = useQuery({
+    queryKey: ["ortho-cloud-invitations", cloudWorkspaceId],
+    queryFn: () => listOrthoPendingInvitations(cloudWorkspaceId),
+    enabled: user?.role === "admin" && Boolean(cloudWorkspaceId),
+    refetchInterval: 15_000,
+  });
 
   const { data = [], isLoading } = useQuery({
     queryKey: ["users"],
@@ -48,37 +77,108 @@ export default function UserManagement() {
   });
 
   const add = useMutation({
-    mutationFn: () =>
-      api.post("/users", { name, email, password, role, canEditPatients: true, fullAppAccess: false }),
-    onSuccess: () => {
+    mutationFn: async () => {
+      const result = await api.post("/users", { name, email, password, role, canEditPatients: true, fullAppAccess: false });
+      try {
+        const invitation = await inviteOrthoLocalUser({ email, role: role as "doctor" | "staff", canEditPatients: true, fullAppAccess: false });
+        return { result, cloudInvited: true, inviteError: invitation.pdfShared ? "" : "Cloud invitation saved, but Google Drive patient-PDF folder sharing is pending." };
+      } catch (error: any) {
+        return { result, cloudInvited: false, inviteError: String(error?.message || error || "Cloud invitation failed.") };
+      }
+    },
+    onSuccess: (outcome) => {
       setName(""); setEmail(""); setPassword(""); setRole("doctor");
       qc.invalidateQueries({ queryKey: ["users"] });
-      toast("User created.", "success");
+      qc.invalidateQueries({ queryKey: ["ortho-cloud-invitations"] });
+      qc.invalidateQueries({ queryKey: ["ortho-cloud-members"] });
+      if (outcome.cloudInvited && !outcome.inviteError) {
+        toast("User created and Ortho cloud invitation saved.", "success");
+      } else if (outcome.cloudInvited) {
+        toast("User created and cloud invitation saved. " + outcome.inviteError, "error");
+      } else {
+        toast("User created locally. Cloud invitation is pending: " + outcome.inviteError, "error");
+      }
     },
     onError: (e: any) => toast(e?.message || "Could not create user.", "error"),
   });
 
   const toggleDisabled = useMutation({
-    mutationFn: (u: User) => api.put("/users/" + u.id, { ...u, disabled: !u.disabled }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["users"] }),
+    mutationFn: async (u: User) => {
+      const disabled = !u.disabled;
+      const result = await api.put("/users/" + u.id, { ...u, disabled });
+      try {
+        if (disabled) {
+          await setOrthoLocalUserActive(u.email, false);
+        } else {
+          const invitation = await inviteOrthoLocalUser({
+            email: u.email, role: u.role as "admin" | "doctor" | "staff",
+            canEditPatients: u.canEditPatients, fullAppAccess: Boolean(u.fullAppAccess),
+          });
+          if (!invitation.pdfShared) return { result, cloudSynced: true, cloudError: "Member enabled, but patient-PDF folder sharing is pending." };
+        }
+        return { result, cloudSynced: true, cloudError: "" };
+      } catch (error: any) {
+        return { result, cloudSynced: false, cloudError: String(error?.message || error || "Cloud permission update failed.") };
+      }
+    },
+    onSuccess: (outcome) => {
+      qc.invalidateQueries({ queryKey: ["users"] });
+      qc.invalidateQueries({ queryKey: ["ortho-cloud-members"] });
+      qc.invalidateQueries({ queryKey: ["ortho-cloud-invitations"] });
+      if (outcome.cloudError) toast("Access update needs attention: " + outcome.cloudError, "error");
+      else toast("User access updated.", "success");
+    },
     onError: (e: any) => toast(e?.message || "Could not update user.", "error"),
   });
 
   const toggleFullApp = useMutation({
-    mutationFn: (u: User) => api.put("/users/" + u.id, { ...u, fullAppAccess: !u.fullAppAccess }),
-    onSuccess: () => {
+    mutationFn: async (u: User) => {
+      const fullAppAccess = !u.fullAppAccess;
+      const result = await api.put("/users/" + u.id, { ...u, fullAppAccess });
+      if (u.disabled) return { result, cloudSynced: true, cloudError: "" };
+      try {
+        const cloud = await updateOrthoLocalUserPermissions({
+          email: u.email, role: u.role as "admin" | "doctor" | "staff",
+          canEditPatients: u.canEditPatients, fullAppAccess,
+        });
+        const cloudError = !cloud.active
+          ? "Permissions saved, but the cloud member remains disabled."
+          : !cloud.pdfShared ? "Permissions saved, but Google Drive patient-PDF sharing is pending." : "";
+        return { result, cloudSynced: true, cloudError };
+      } catch (error: any) {
+        return { result, cloudSynced: false, cloudError: String(error?.message || error || "Cloud permission update failed.") };
+      }
+    },
+    onSuccess: (outcome) => {
       qc.invalidateQueries({ queryKey: ["users"] });
-      toast("Full app access updated.", "success");
+      qc.invalidateQueries({ queryKey: ["ortho-cloud-members"] });
+      qc.invalidateQueries({ queryKey: ["ortho-cloud-invitations"] });
+      toast(outcome.cloudSynced && !outcome.cloudError ? "Full app access updated." : "Permission update needs attention: " + outcome.cloudError, outcome.cloudSynced && !outcome.cloudError ? "success" : "error");
     },
     onError: (e: any) => toast(e?.message || "Could not update full app access.", "error"),
   });
 
   const resetPassword = useMutation({
-    mutationFn: (payload: { id: string; password: string }) =>
-      api.post(`/users/${payload.id}/reset-password`, { password: payload.password }),
-    onSuccess: () => {
+    mutationFn: async (payload: { id: string; email: string; password: string }) => {
+      const localUser = data.find((item) => item.email.toLowerCase() === payload.email.toLowerCase());
+      const result = localUser
+        ? await api.post(`/users/${localUser.id}/reset-password`, { password: payload.password })
+        : null;
+      try {
+        await resetOrthoCloudMemberPassword(payload.email, payload.password);
+        return { result, cloudReset: true, cloudMessage: "" };
+      } catch (error: any) {
+        return { result, cloudReset: false, cloudMessage: String(error?.message || error || "Cloud password reset is pending.") };
+      }
+    },
+    onSuccess: (outcome) => {
       setResetTarget(null); setResetPwd(""); setResetPwd2("");
-      toast("Password reset. Share the new password with the staff.", "success");
+      toast(
+        outcome.cloudReset
+          ? "Password reset on this phone and in the Ortho cloud. Share the new password with the staff."
+          : "Local password reset completed. Cloud update: " + outcome.cloudMessage,
+        outcome.cloudReset ? "success" : "error",
+      );
     },
     onError: (e: any) => toast(e?.message || "Could not reset password.", "error"),
   });
@@ -126,6 +226,129 @@ export default function UserManagement() {
           ))}
         </View>
         <PrimaryButton title="Create User" testID="create-user-button" onPress={() => add.mutate()} loading={add.isPending} />
+
+        <Text style={[styles.section, { marginTop: spacing.xl }]}>Cloud workspace members</Text>
+        {!cloudWorkspaceId ? <Text style={styles.meta}>Connect the administrator account to Supabase to see shared members here.</Text> : null}
+        {cloudMembersQuery.isLoading ? <Text style={styles.meta}>Loading cloud members…</Text> : null}
+        {(cloudMembersQuery.data || []).map((member) => (
+          <View key={member.user_id} style={styles.card}>
+            <Text style={styles.name} numberOfLines={1}>{member.display_name || member.email}</Text>
+            <Text style={styles.meta} numberOfLines={1}>{member.email}</Text>
+            <View style={styles.badges}>
+              <View style={[styles.badge, { backgroundColor: colors.brandTertiary }]}>
+                <Text style={[styles.badgeText, { color: colors.onBrandTertiary }]}>{member.role}</Text>
+              </View>
+              <View style={[styles.badge, { backgroundColor: member.active ? colors.surfaceTertiary : colors.warning }]}>
+                <Text style={[styles.badgeText, { color: member.active ? colors.onSurface : colors.onWarning }]}>{member.active ? "Active" : "Disabled"}</Text>
+              </View>
+              {member.full_app_access ? (
+                <View style={[styles.badge, { backgroundColor: colors.brandTertiary }]}>
+                  <Text style={[styles.badgeText, { color: colors.onBrandTertiary }]}>Full app</Text>
+                </View>
+              ) : null}
+              {!member.can_edit_patients && member.role !== "admin" ? (
+                <View style={[styles.badge, { backgroundColor: colors.surfaceTertiary }]}>
+                  <Text style={[styles.badgeText, { color: colors.onSurface }]}>Read-only patients</Text>
+                </View>
+              ) : null}
+            </View>
+            <View style={styles.actions}>
+              {member.user_id !== user?.id ? (
+                <>
+                  <Pressable
+                    onPress={() => setResetTarget({
+                      id: member.user_id, email: member.email, name: member.display_name || member.email,
+                      role: member.role, canEditPatients: member.can_edit_patients,
+                      fullAppAccess: member.full_app_access, disabled: member.active ? 0 : 1,
+                    })}
+                    style={styles.actionBtn}
+                  >
+                    <Ionicons name="key-outline" size={16} color={colors.brandPrimary} />
+                    <Text style={styles.actionText}>Reset password</Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={() => {
+                      const action = member.active
+                        ? setOrthoLocalUserActive(member.email, false)
+                        : inviteOrthoLocalUser({ email: member.email, role: member.role, canEditPatients: member.can_edit_patients, fullAppAccess: member.full_app_access });
+                      void action.then(() => {
+                        qc.invalidateQueries({ queryKey: ["ortho-cloud-members"] });
+                        qc.invalidateQueries({ queryKey: ["ortho-cloud-invitations"] });
+                        toast(member.active ? "Cloud member disabled." : "Cloud member enabled.", "success");
+                      }).catch((error: any) => toast(error?.message || "Could not update cloud member access.", "error"));
+                    }}
+                    style={styles.actionBtn}
+                  >
+                    <Ionicons name={member.active ? "close-circle-outline" : "checkmark-circle-outline"} size={16} color={member.active ? colors.error : colors.brandPrimary} />
+                    <Text style={[styles.actionText, member.active ? { color: colors.error } : undefined]}>{member.active ? "Disable" : "Enable"}</Text>
+                  </Pressable>
+                  {member.active ? (
+                    <>
+                      <Pressable
+                        onPress={() => {
+                          void updateOrthoLocalUserPermissions({
+                            email: member.email, role: member.role,
+                            canEditPatients: member.can_edit_patients, fullAppAccess: !member.full_app_access,
+                          }).then((result) => {
+                            qc.invalidateQueries({ queryKey: ["ortho-cloud-members"] });
+                            toast(result.pdfShared ? "Cloud full-app permission updated." : "Permission updated; patient-PDF sharing is pending.", result.pdfShared ? "success" : "error");
+                          }).catch((error: any) => toast(error?.message || "Could not update permission.", "error"));
+                        }}
+                        style={styles.actionBtn}
+                      >
+                        <Ionicons name={member.full_app_access ? "lock-open-outline" : "lock-closed-outline"} size={16} color={colors.brandPrimary} />
+                        <Text style={styles.actionText}>{member.full_app_access ? "Limit to patients" : "Allow full app"}</Text>
+                      </Pressable>
+                      <Pressable
+                        onPress={() => {
+                          void updateOrthoLocalUserPermissions({
+                            email: member.email, role: member.role,
+                            canEditPatients: !member.can_edit_patients, fullAppAccess: member.full_app_access,
+                          }).then((result) => {
+                            qc.invalidateQueries({ queryKey: ["ortho-cloud-members"] });
+                            toast(result.pdfShared ? "Patient edit permission updated." : "Permission updated; patient-PDF sharing is pending.", result.pdfShared ? "success" : "error");
+                          }).catch((error: any) => toast(error?.message || "Could not update permission.", "error"));
+                        }}
+                        style={styles.actionBtn}
+                      >
+                        <Ionicons name={member.can_edit_patients ? "eye-outline" : "create-outline"} size={16} color={colors.brandPrimary} />
+                        <Text style={styles.actionText}>{member.can_edit_patients ? "Make patients read-only" : "Allow patient edits"}</Text>
+                      </Pressable>
+                    </>
+                  ) : null}
+                </>
+              ) : null}
+            </View>
+          </View>
+        ))}
+        <Text style={[styles.section, { marginTop: spacing.lg }]}>Pending cloud invitations</Text>
+        {cloudInvitationsQuery.isLoading ? <Text style={styles.meta}>Loading invitations…</Text> : null}
+        {(cloudInvitationsQuery.data || []).map((invitation) => (
+          <View key={invitation.id} style={styles.card}>
+            <Text style={styles.name}>{invitation.email}</Text>
+            <Text style={styles.meta}>{invitation.role} · {invitation.active ? "Waiting for first cloud login" : "Invitation paused"}</Text>
+            <View style={styles.actions}>
+              <Pressable
+                onPress={() => {
+                  const action = invitation.active
+                    ? setOrthoLocalUserActive(invitation.email, false)
+                    : inviteOrthoLocalUser({
+                        email: invitation.email, role: invitation.role,
+                        canEditPatients: invitation.can_edit_patients, fullAppAccess: invitation.full_app_access,
+                      });
+                  void action.then(() => {
+                    qc.invalidateQueries({ queryKey: ["ortho-cloud-invitations"] });
+                    toast(invitation.active ? "Invitation paused." : "Invitation reactivated.", "success");
+                  }).catch((error: any) => toast(error?.message || "Could not update invitation.", "error"));
+                }}
+                style={styles.actionBtn}
+              >
+                <Ionicons name={invitation.active ? "pause-circle-outline" : "play-circle-outline"} size={16} color={colors.brandPrimary} />
+                <Text style={styles.actionText}>{invitation.active ? "Pause invitation" : "Reactivate"}</Text>
+              </Pressable>
+            </View>
+          </View>
+        ))}
 
         <Text style={[styles.section, { marginTop: spacing.xl }]}>Accounts</Text>
         {isLoading ? <Text style={styles.meta}>Loading…</Text> : null}
@@ -196,7 +419,7 @@ export default function UserManagement() {
               onPress={() => {
                 if (resetPwd.length < 6) { toast("Password must be at least 6 characters.", "error"); return; }
                 if (resetPwd !== resetPwd2) { toast("Passwords do not match.", "error"); return; }
-                if (resetTarget) resetPassword.mutate({ id: resetTarget.id, password: resetPwd });
+                if (resetTarget) resetPassword.mutate({ id: resetTarget.id, email: resetTarget.email, password: resetPwd });
               }}
             />
             <Pressable onPress={() => setResetTarget(null)} style={{ marginTop: spacing.md, alignItems: "center" }}>

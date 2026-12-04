@@ -54,8 +54,13 @@ async function restoreLabSettings(settings: BackupData["appSettings"] | undefine
   for (const [field, key] of mappings) {
     if (!(field in settings)) continue;
     const value = settings[field];
-    if (typeof value === "string") await AsyncStorage.setItem(key, value);
-    else await AsyncStorage.removeItem(key);
+    if (typeof value === "string") {
+      await AsyncStorage.setItem(key, value);
+      if (key.startsWith("ortho_")) void import("@/src/utils/sync/supabase-local-sync").then((m) => m.queueRawOrthoSettingChange(key, value)).catch(() => undefined);
+    } else {
+      await AsyncStorage.removeItem(key);
+      if (key.startsWith("ortho_")) void import("@/src/utils/sync/supabase-local-sync").then((m) => m.queueRawOrthoSettingChange(key, null)).catch(() => undefined);
+    }
   }
 }
 
@@ -83,8 +88,13 @@ async function restoreAsyncStorageSettings(settings: BackupData["appSettings"] |
   if (!saved || typeof saved !== "object" || Array.isArray(saved)) return;
   for (const [key, value] of Object.entries(saved)) {
     if (!isBackupableSettingKey(key) || (value !== null && typeof value !== "string")) continue;
-    if (value === null) await AsyncStorage.removeItem(key);
-    else await AsyncStorage.setItem(key, value);
+    if (value === null) {
+      await AsyncStorage.removeItem(key);
+      if (key.startsWith("ortho_")) void import("@/src/utils/sync/supabase-local-sync").then((m) => m.queueRawOrthoSettingChange(key, null)).catch(() => undefined);
+    } else {
+      await AsyncStorage.setItem(key, value);
+      if (key.startsWith("ortho_")) void import("@/src/utils/sync/supabase-local-sync").then((m) => m.queueRawOrthoSettingChange(key, value)).catch(() => undefined);
+    }
   }
 }
 

@@ -1,0 +1,10 @@
+revoke all on all routines in schema ortho_logbook from public, anon;
+grant execute on function ortho_logbook.is_member(uuid) to authenticated;
+grant execute on function ortho_logbook.is_admin(uuid) to authenticated;
+grant execute on function ortho_logbook.create_workspace(text) to authenticated;
+grant execute on function ortho_logbook.add_workspace_member(uuid,uuid,text,boolean,boolean) to authenticated;
+grant execute on function ortho_logbook.remove_workspace_member(uuid,uuid) to authenticated;
+grant execute on function ortho_logbook.submit_change_request(uuid,uuid,text,text,text,jsonb,bigint) to authenticated;
+grant execute on function ortho_logbook.review_change_request(uuid,text,text,boolean) to authenticated;
+grant execute on function ortho_logbook.get_changes(uuid,bigint,integer) to authenticated;
+grant execute on function ortho_logbook.save_sync_cursor(uuid,uuid,bigint) to authenticated;

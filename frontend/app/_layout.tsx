@@ -18,6 +18,8 @@ import { startAutomaticDriveBackup } from "@/src/utils/storage/drive-auto-backup
 import { attemptDueLowStockReport, checkAndSendImmediateLowStockAlerts } from "@/src/utils/low-stock-auto-report";
 import { DriveSyncIndicator } from "@/src/utils/storage/drive-sync-status";
 import { SharedChangeApprovalAlert } from "@/src/components/shared-change-approval-alert";
+import { SupabaseChangeApprovalAlert } from "@/src/components/supabase-change-approval-alert";
+import { SupabaseSyncStatus } from "@/src/components/supabase-sync-status";
 import { installGlobalErrorCapture } from "@/src/utils/problem-report";
 
 LogBox.ignoreAllLogs(true);
@@ -136,6 +138,8 @@ export default function RootLayout() {
                     <StatusBar style="dark" />
                     <DriveSyncIndicator />
                     <SharedChangeApprovalAlert />
+                    <SupabaseSyncStatus />
+                    <SupabaseChangeApprovalAlert />
 
                   <KeyboardAvoidingView
                     style={{ flex: 1 }}

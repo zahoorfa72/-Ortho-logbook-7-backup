@@ -3,6 +3,7 @@ import * as Crypto from "expo-crypto";
 import { queryClient } from "@/src/query-client";
 import { storage } from "@/src/utils/storage";
 import { db, initializeDatabase } from "@/src/db/database";
+import { linkOrthoLocalAccountToCloud, resumeOrthoCloudSession, signInOrthoCloudUser, logoutOrthoCloudSession } from "@/src/auth/supabase-auth";
 
 export type User = { id: string; email: string; name: string; role: "admin" | "doctor" | "staff"; canEditPatients: boolean; fullAppAccess: boolean };
 type AuthState = {
@@ -43,7 +44,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         const saved = await storage.secureGet(CURRENT_USER_KEY, null);
         if (typeof saved === "string" && saved) {
           const restored = getUserById(saved);
-          if (restored) setUser(restored);
+          if (restored) {
+            setUser(restored);
+            void resumeOrthoCloudSession({ email: restored.email, name: restored.name, role: restored.role }).then(() => {
+              const refreshed = db.getFirstSync<any>("SELECT id,email,name,password_hash,role,can_edit_patients,full_app_access FROM users WHERE id=? AND disabled=0 LIMIT 1", [restored.id]);
+              if (refreshed) setUser(toUser(refreshed));
+            });
+          }
           else await storage.secureRemove(CURRENT_USER_KEY);
         }
       } catch (e) {
@@ -54,6 +61,29 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
     })();
   }, []);
+
+  useEffect(() => {
+    if (!user) return;
+    const refreshLocalPermissions = () => {
+      try {
+        const refreshed = db.getFirstSync<any>(
+          "SELECT id,email,name,password_hash,role,can_edit_patients,full_app_access FROM users WHERE id=? AND disabled=0 LIMIT 1",
+          [user.id],
+        );
+        if (!refreshed) return;
+        const next = toUser(refreshed);
+        if (
+          next.role !== user.role ||
+          next.canEditPatients !== user.canEditPatients ||
+          Boolean(next.fullAppAccess) !== Boolean(user.fullAppAccess)
+        ) setUser(next);
+      } catch (error) {
+        console.warn("[auth] local permission refresh deferred:", error);
+      }
+    };
+    const timer = setInterval(refreshLocalPermissions, 5_000);
+    return () => clearInterval(timer);
+  }, [user?.id, user?.role, user?.canEditPatients, user?.fullAppAccess]);
 
   const signup = async (name: string, email: string, password: string) => {
     initializeDatabase();
@@ -69,19 +99,75 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       [userId,cleanEmail,cleanName,`${salt}:${passwordHash}`,recoveryCode,"admin",1,1,new Date().toISOString()]);
     await storage.secureSet(CURRENT_USER_KEY,userId);
     setUser({id:userId,email:cleanEmail,name:cleanName,role:"admin",canEditPatients:true,fullAppAccess:true});
+    // Cloud linking is best-effort: a new install can still be set up offline.
+    void linkOrthoLocalAccountToCloud({ email: cleanEmail, name: cleanName, role: "admin" }, password);
     return recoveryCode;
   };
 
   const login = async (email:string,password:string) => {
     initializeDatabase();
     ensureFullAppAccessColumn();
-    const r=db.getFirstSync<any>("SELECT id,email,name,password_hash,role,can_edit_patients,full_app_access FROM users WHERE email=? AND disabled=0 LIMIT 1",[email.trim().toLowerCase()]);
-    if(!r) throw new Error("Invalid email or password.");
+    const cleanEmail = email.trim().toLowerCase();
+    const r=db.getFirstSync<any>("SELECT id,email,name,password_hash,role,can_edit_patients,full_app_access,disabled FROM users WHERE email=? LIMIT 1",[cleanEmail]);
+    if (r && Number(r.disabled) === 1) throw new Error("This account is disabled. Contact your administrator.");
+    if (!r) {
+      // A staff account may be logging in on a phone that has never stored its
+      // local SQLite profile. Authenticate with Supabase, verify workspace
+      // membership, then create a local offline-capable credential record.
+      const cloud = await signInOrthoCloudUser(cleanEmail, password);
+      const salt = id();
+      const hash = await hashPassword(password, salt);
+      db.runSync(
+        "INSERT INTO users (id,email,name,password_hash,recovery_code,role,can_edit_patients,disabled,created_at,full_app_access) VALUES (?,?,?,?,?,?,?,?,?,?)",
+        [cloud.id, cloud.email, cloud.name, salt + ":" + hash, null, cloud.role, cloud.canEditPatients ? 1 : 0, 0, new Date().toISOString(), cloud.fullAppAccess ? 1 : 0],
+      );
+      const u: User = {
+        id: cloud.id, email: cloud.email, name: cloud.name, role: cloud.role,
+        canEditPatients: cloud.canEditPatients, fullAppAccess: cloud.fullAppAccess,
+      };
+      await storage.secureSet(CURRENT_USER_KEY, u.id);
+      setUser(u);
+      void resumeOrthoCloudSession({ email: u.email, name: u.name, role: u.role });
+      return;
+    }
     const s=r.password_hash.indexOf(":");
     if(s<=0) throw new Error("Invalid account password data.");
     const hash=await hashPassword(password,r.password_hash.slice(0,s));
-    if(hash!==r.password_hash.slice(s+1)) throw new Error("Invalid email or password.");
+    if(hash!==r.password_hash.slice(s+1)) {
+      // An administrator may have reset this member's cloud password. If the
+      // local cached password no longer matches, authenticate online and update
+      // this phone's local offline credential only after cloud membership passes.
+      try {
+        const cloud = await signInOrthoCloudUser(cleanEmail, password);
+        const salt = id();
+        const newHash = await hashPassword(password, salt);
+        db.runSync(
+          "UPDATE users SET password_hash=?,role=?,can_edit_patients=?,full_app_access=? WHERE id=?",
+          [salt + ":" + newHash, cloud.role, cloud.canEditPatients ? 1 : 0, cloud.fullAppAccess ? 1 : 0, r.id],
+        );
+        const u: User = {
+          id: r.id, email: cloud.email, name: cloud.name, role: cloud.role,
+          canEditPatients: cloud.canEditPatients, fullAppAccess: cloud.fullAppAccess,
+        };
+        await storage.secureSet(CURRENT_USER_KEY, u.id);
+        setUser(u);
+        void resumeOrthoCloudSession({ email: u.email, name: u.name, role: u.role }).then(() => {
+          const refreshed = db.getFirstSync<any>("SELECT id,email,name,password_hash,role,can_edit_patients,full_app_access FROM users WHERE id=? AND disabled=0 LIMIT 1", [u.id]);
+          if (refreshed) setUser(toUser(refreshed));
+        });
+        return;
+      } catch {
+        throw new Error("Invalid email or password.");
+      }
+    }
     const u=toUser(r); await storage.secureSet(CURRENT_USER_KEY,u.id); setUser(u);
+    // Never block offline login on Supabase. A successful cloud login links this
+    // device and provisions/loads its workspace; failed network attempts retry
+    // on the next sign-in without changing local records.
+    void linkOrthoLocalAccountToCloud({ email: u.email, name: u.name, role: u.role }, password).then(() => {
+      const refreshed = db.getFirstSync<any>("SELECT id,email,name,password_hash,role,can_edit_patients,full_app_access FROM users WHERE id=? AND disabled=0 LIMIT 1", [u.id]);
+      if (refreshed) setUser(toUser(refreshed));
+    });
   };
 
   const resetPassword = async (email:string, recoveryCode:string, newPassword:string) => {
@@ -93,7 +179,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     db.runSync("UPDATE users SET password_hash=? WHERE id=?",[salt+":"+hash,r.id]);
   };
 
-  const logout = async () => { await storage.secureRemove(CURRENT_USER_KEY); setUser(null); queryClient.clear(); };
+  const logout = async () => { await logoutOrthoCloudSession(); await storage.secureRemove(CURRENT_USER_KEY); setUser(null); queryClient.clear(); };
   return <AuthContext.Provider value={{user,initializing,login,signup,resetPassword,logout}}>{children}</AuthContext.Provider>;
 }
 export function useAuth(){ const ctx=useContext(AuthContext); if(!ctx) throw new Error("useAuth must be used within AuthProvider"); return ctx; }

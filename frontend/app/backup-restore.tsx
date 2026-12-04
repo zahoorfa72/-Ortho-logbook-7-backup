@@ -68,6 +68,7 @@ export default function BackupRestoreScreen() {
   const [lastRestoredBackup, setLastRestoredBackup] = useState("");
   const [driveBackups, setDriveBackups] = useState<Array<{id:string;name:string;modifiedTime:string;size?:string}>>([]);
   const [sharedStatus, setSharedStatus] = useState<any>(null);
+  const [supabaseCutoverActive, setSupabaseCutoverActive] = useState(false);
   const [sharedRequests, setSharedRequests] = useState<any[]>([]);
   const [sharedInviteEmail, setSharedInviteEmail] = useState("");
   const [selectedBackup, setSelectedBackup] = useState<{
@@ -101,9 +102,16 @@ export default function BackupRestoreScreen() {
         if (projectId) setGoogleCloudProjectId(projectId);
         setGoogleConfigSaved(Boolean(clientId));
         setGoogleAccount(getConnectedGoogleAccount());
-        const shared = await getSharedWorkspaceStatus();
-        setSharedStatus(shared);
-        if (shared?.connected) setSharedRequests(await listSharedChangeRequests());
+        const cutover = Boolean(await storage.secureGet("ortho_supabase_cutover_done_v1", false));
+        setSupabaseCutoverActive(cutover);
+        if (!cutover) {
+          const shared = await getSharedWorkspaceStatus();
+          setSharedStatus(shared);
+          if (shared?.connected) setSharedRequests(await listSharedChangeRequests());
+        } else {
+          setSharedStatus(null);
+          setSharedRequests([]);
+        }
       } catch {}
     })();
   }, []);
@@ -142,7 +150,8 @@ export default function BackupRestoreScreen() {
     try {
       setDriveLoading(true);
       setDriveStatus("Preparing backup data…");
-      const sharedStatus = await getSharedWorkspaceStatus();
+      const cutover = Boolean(await storage.secureGet("ortho_supabase_cutover_done_v1", false));
+      const sharedStatus = cutover ? null : await getSharedWorkspaceStatus();
       if (sharedStatus) {
         if (!sharedStatus.connected) throw new Error(sharedStatus.error || "Shared workspace is unavailable. Local data was not uploaded.");
         if (!sharedStatus.isOwner) {
@@ -425,9 +434,11 @@ export default function BackupRestoreScreen() {
             ))}
           </View>
         ) : null}
-        <Pressable style={styles.secondaryButton} onPress={pullSharedChanges} disabled={driveLoading}>
-          <Text style={styles.secondaryText}>Sync Approved Changes Now</Text>
-        </Pressable>
+        {!supabaseCutoverActive ? (
+          <Pressable style={styles.secondaryButton} onPress={pullSharedChanges} disabled={driveLoading}>
+            <Text style={styles.secondaryText}>Sync Approved Changes Now</Text>
+          </Pressable>
+        ) : null}
         {driveStatus ? <Text style={styles.meta}>{driveStatus}</Text> : null}
 
         <Text style={[styles.section, { marginTop: spacing.xl }]}>Backup to phone</Text>
@@ -472,7 +483,13 @@ export default function BackupRestoreScreen() {
           </View>
         ) : null}
 
-        {sharedStatus?.connected ? (
+        {supabaseCutoverActive ? (
+          <View style={{ marginTop: spacing.xl }}>
+            <Text style={styles.section}>Supabase Multi-Phone Live Sync</Text>
+            <Text style={styles.meta}>Supabase handles shared patient, inventory, history and settings data with administrator approval. Google Drive is reserved for backup snapshots and the separate Patient Image PDFs folder.</Text>
+          </View>
+        ) : null}
+        {!supabaseCutoverActive && sharedStatus?.connected ? (
           <View style={{ marginTop: spacing.xl }}>
             <Text style={styles.section}>Multi-Phone Sync & Admin Approval</Text>
             <Text style={styles.meta}>Owner: {String(sharedStatus.ownerEmail || "")}</Text>
