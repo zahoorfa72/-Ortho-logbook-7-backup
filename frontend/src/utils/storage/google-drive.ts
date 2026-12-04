@@ -3002,16 +3002,19 @@ async function backupIncrementalToGoogleDriveUnlocked(changedTables: string[], o
   const LAST_JOURNAL_FINGERPRINT_KEY = "ortho_drive_last_journal_fp_v1";
   const fingerprintDelta = (payload: any): string => {
     try {
+      // Include row content, not only ids. A second edit to the same patient or
+      // inventory row must not look identical and skip upload as "no changes".
       const tables = Array.isArray(payload?.changedTables) ? payload.changedTables.slice().sort() : [];
       const parts: string[] = [String(payload?._baselineKey || ""), tables.join(",")];
       for (const table of tables) {
         const rows = Array.isArray(payload?.[table]) ? payload[table] : [];
         parts.push(table + ":" + rows.length);
         const deleted = Array.isArray(payload?.deletedIds?.[table]) ? payload.deletedIds[table] : [];
-        parts.push("del:" + deleted.length);
-        for (let i = 0; i < Math.min(rows.length, 20); i++) {
-          parts.push(String(rows[i]?.id ?? rows[i]?.patient_id ?? ""));
-        }
+        parts.push("del:" + deleted.join(","));
+        const slice = rows.slice(0, 50).map((row: any) => {
+          try { return JSON.stringify(row); } catch { return String(row?.id ?? ""); }
+        });
+        parts.push(slice.join("||"));
       }
       return parts.join("|");
     } catch {

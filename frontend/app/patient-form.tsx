@@ -28,6 +28,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { api } from "@/src/api/client";
 import { checkAndSendImmediateLowStockAlerts } from "@/src/utils/low-stock-auto-report";
+import { triggerAutomaticDriveBackup } from "@/src/utils/storage/drive-auto-backup";
 import { useAuth } from "@/src/auth/AuthContext";
 import { AutocompleteField, type Suggestion } from "@/src/components/AutocompleteField";
 import { Field } from "@/src/components/Field";
@@ -804,12 +805,13 @@ export default function PatientForm() {
   // the same trimmed lowercased name + MR number? This is only for the header
   // badge preview so users know they're about to log a repeat operation.
   const duplicate = useMemo(() => {
-    const rawName = p.name.trim().toLowerCase();
-    const rawMr = p.mrNo.trim().toLowerCase();
+    const rawName = String(p?.name || "").trim().toLowerCase();
+    const rawMr = String(p?.mrNo || "").trim().toLowerCase();
     if (!rawName || !rawMr || !patients?.length) return null;
     const matches = patients.filter(
       (x) =>
-        String(x.id ?? "") !== String(p.id ?? "") &&
+        !!x &&
+        String(x.id ?? "") !== String(p?.id ?? "") &&
         String(x.name || "").trim().toLowerCase() === rawName &&
         String(x.mrNo || "").trim().toLowerCase() === rawMr,
     );
@@ -1898,6 +1900,15 @@ export default function PatientForm() {
       return isEdit ? api.put("/patients/" + id, payload) : api.post("/patients", payload);
     },
     onSuccess: async (savedPatient: Patient) => {
+      // Explicit dirty flags so new/edited patients always enter Drive upload
+      // even if the SQLite change listener is delayed on some devices.
+      try {
+        triggerAutomaticDriveBackup("patients");
+        triggerAutomaticDriveBackup("patientHistory");
+        triggerAutomaticDriveBackup("patientImplants");
+        triggerAutomaticDriveBackup("inventory");
+        triggerAutomaticDriveBackup("inventoryMovements");
+      } catch {}
       if (!isEdit && savedPatient?.id) {
         try {
           const queueKey = "ortho_lab_ocr_new_patient_queue_v1";

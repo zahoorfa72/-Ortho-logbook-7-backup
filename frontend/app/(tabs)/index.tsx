@@ -1090,7 +1090,7 @@ export default function Logbook() {
       if (procedureFilter === "missing" && String(p.procedure || "").trim()) return false;
       if (!q) return true;
       const implants = (Array.isArray(p.implants) ? p.implants : []).filter(value => !!value && typeof value === "object");
-      return [p.mrNo, p.name, p.diagnosis, p.procedure, p.procedureII, p.implant, p.implantII, ...implants.flatMap(x => [x.category, x.name, x.size])]
+      return [p.mrNo, p.name, p.diagnosis, p.procedure, p.procedureII, p.implant, p.implantII, ...implants.flatMap((x: any) => [x?.category, x?.name, x?.size])]
         .map(value => String(value || "")).join(" ").toLowerCase().includes(q);
     });
     list = [...list].sort((a, b) => {
