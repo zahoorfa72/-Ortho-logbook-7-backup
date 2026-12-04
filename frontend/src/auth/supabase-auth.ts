@@ -22,6 +22,7 @@ export type CloudLinkResult =
 const WORKSPACE_KEY = "ortho_supabase_workspace_id_v1";
 const DEVICE_KEY_PREFIX = "ortho_supabase_device_id_v1:";
 const STATUS_KEY = "ortho_supabase_status_v1";
+const CUTOVER_KEY = "ortho_supabase_cutover_done_v1";
 
 export async function getOrthoDeviceId(userId: string): Promise<string> {
   const key = DEVICE_KEY_PREFIX + userId;
@@ -73,7 +74,10 @@ export async function linkOrthoLocalAccountToCloud(
 
     const deviceId = await getOrthoDeviceId(cloudUser.id);
     const cachedWorkspace = String(await storage.secureGet(WORKSPACE_KEY, "") || "");
-    if (cachedWorkspace) startOrthoCloudSync(cachedWorkspace, deviceId, identity.role, cloudUser.id);
+    if (cachedWorkspace) {
+      await storage.secureSet(CUTOVER_KEY, true);
+      startOrthoCloudSync(cachedWorkspace, deviceId, identity.role, cloudUser.id);
+    }
 
     await acceptOrthoWorkspaceInvitation();
     const { data: membership, error: membershipError } = await supabase
@@ -97,6 +101,7 @@ export async function linkOrthoLocalAccountToCloud(
     }
 
     await storage.secureSet(WORKSPACE_KEY, workspaceId);
+    await storage.secureSet(CUTOVER_KEY, true);
     if (identity.role === "admin") await inviteExistingLocalUsers(workspaceId);
     const cloudRole = (membership?.role || identity.role) as OrthoRole;
     startOrthoCloudSync(workspaceId, deviceId, cloudRole, cloudUser.id);
@@ -136,7 +141,11 @@ export async function resumeOrthoCloudSession(identity: LocalCloudIdentity): Pro
     cachedWorkspace = String(await storage.secureGet(WORKSPACE_KEY, "") || "");
     // Resume the persistent queue immediately from cached workspace metadata.
     // If the phone is offline, the worker keeps retrying until connectivity returns.
-    if (cachedWorkspace) startOrthoCloudSync(cachedWorkspace, deviceId, identity.role, sessionUser.id);
+    if (cachedWorkspace) {
+      await storage.secureSet(CUTOVER_KEY, true);
+      await storage.secureSet(CUTOVER_KEY, true);
+      startOrthoCloudSync(cachedWorkspace, deviceId, identity.role, sessionUser.id);
+    }
 
     await acceptOrthoWorkspaceInvitation();
     const { data: membership, error: membershipError } = await supabase
@@ -156,6 +165,7 @@ export async function resumeOrthoCloudSession(identity: LocalCloudIdentity): Pro
       return { status: "waiting_for_admin_invitation", userId: sessionUser.id };
     }
     await storage.secureSet(WORKSPACE_KEY, workspaceId);
+    await storage.secureSet(CUTOVER_KEY, true);
     if (identity.role === "admin") await inviteExistingLocalUsers(workspaceId);
     const cloudRole = (membership?.role || identity.role) as OrthoRole;
     startOrthoCloudSync(workspaceId, deviceId, cloudRole, sessionUser.id);
