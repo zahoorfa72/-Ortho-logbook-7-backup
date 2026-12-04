@@ -206,3 +206,13 @@ export async function setOrthoLocalUserActive(email: string, active: boolean): P
   if (!workspaceId) throw new Error("The administrator must connect this device to the Ortho cloud workspace first.");
   await setOrthoWorkspaceMemberActiveByEmail(workspaceId, email, active);
 }
+
+export async function resetOrthoCloudMemberPassword(email: string, password: string): Promise<void> {
+  const workspaceId = await storage.secureGet(WORKSPACE_KEY, "");
+  if (!workspaceId) throw new Error("The administrator must connect this device to the Ortho cloud workspace first.");
+  const { data, error } = await supabase.functions.invoke("reset-workspace-member-password", {
+    body: { email: email.trim().toLowerCase(), password, workspaceId },
+  });
+  if (error) throw new Error(error.message);
+  if (data?.error) throw new Error(String(data.error));
+}
