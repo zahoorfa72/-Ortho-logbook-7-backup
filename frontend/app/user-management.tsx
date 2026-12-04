@@ -10,7 +10,7 @@ import { Field } from "@/src/components/Field";
 import { PrimaryButton } from "@/src/components/PrimaryButton";
 import { useToast } from "@/src/components/toast";
 import { useAuth } from "@/src/auth/AuthContext";
-import { inviteOrthoLocalUser, setOrthoLocalUserActive, resetOrthoCloudMemberPassword } from "@/src/auth/supabase-auth";
+import { inviteOrthoLocalUser, setOrthoLocalUserActive, updateOrthoLocalUserPermissions, resetOrthoCloudMemberPassword } from "@/src/auth/supabase-auth";
 import { storage } from "@/src/utils/storage";
 import { listOrthoPendingInvitations, listOrthoWorkspaceMembers } from "@/src/utils/sync/supabase-sync";
 import { api } from "@/src/api/client";
@@ -133,11 +133,14 @@ export default function UserManagement() {
       const result = await api.put("/users/" + u.id, { ...u, fullAppAccess });
       if (u.disabled) return { result, cloudSynced: true, cloudError: "" };
       try {
-        await inviteOrthoLocalUser({
+        const cloud = await updateOrthoLocalUserPermissions({
           email: u.email, role: u.role as "admin" | "doctor" | "staff",
           canEditPatients: u.canEditPatients, fullAppAccess,
         });
-        return { result, cloudSynced: true, cloudError: "" };
+        const cloudError = !cloud.active
+          ? "Permissions saved, but the cloud member remains disabled."
+          : !cloud.pdfShared ? "Permissions saved, but Google Drive patient-PDF sharing is pending." : "";
+        return { result, cloudSynced: true, cloudError };
       } catch (error: any) {
         return { result, cloudSynced: false, cloudError: String(error?.message || error || "Cloud permission update failed.") };
       }
@@ -279,12 +282,12 @@ export default function UserManagement() {
                     <>
                       <Pressable
                         onPress={() => {
-                          void inviteOrthoLocalUser({
+                          void updateOrthoLocalUserPermissions({
                             email: member.email, role: member.role,
                             canEditPatients: member.can_edit_patients, fullAppAccess: !member.full_app_access,
-                          }).then(() => {
+                          }).then((result) => {
                             qc.invalidateQueries({ queryKey: ["ortho-cloud-members"] });
-                            toast("Cloud full-app permission updated.", "success");
+                            toast(result.pdfShared ? "Cloud full-app permission updated." : "Permission updated; patient-PDF sharing is pending.", result.pdfShared ? "success" : "error");
                           }).catch((error: any) => toast(error?.message || "Could not update permission.", "error"));
                         }}
                         style={styles.actionBtn}
@@ -294,12 +297,12 @@ export default function UserManagement() {
                       </Pressable>
                       <Pressable
                         onPress={() => {
-                          void inviteOrthoLocalUser({
+                          void updateOrthoLocalUserPermissions({
                             email: member.email, role: member.role,
                             canEditPatients: !member.can_edit_patients, fullAppAccess: member.full_app_access,
-                          }).then(() => {
+                          }).then((result) => {
                             qc.invalidateQueries({ queryKey: ["ortho-cloud-members"] });
-                            toast("Patient edit permission updated.", "success");
+                            toast(result.pdfShared ? "Patient edit permission updated." : "Permission updated; patient-PDF sharing is pending.", result.pdfShared ? "success" : "error");
                           }).catch((error: any) => toast(error?.message || "Could not update permission.", "error"));
                         }}
                         style={styles.actionBtn}
