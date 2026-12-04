@@ -288,6 +288,10 @@ function applyApprovedEvent(event: CloudChange, workspaceId: string) {
       "INSERT INTO ortho_sync_conflicts(entity_type,entity_id,local_payload_json,remote_payload_json,remote_version,created_at) VALUES(?,?,?,?,?,?)",
       [event.entity_type, event.entity_id, String(localPending.payload_json || "{}"), JSON.stringify(event.payload || {}), event.version, new Date().toISOString()],
     );
+    db.runSync(
+      "INSERT OR REPLACE INTO ortho_sync_versions(entity_type,entity_id,version) VALUES(?,?,?)",
+      [event.entity_type, event.entity_id, event.version],
+    );
     return;
   }
 
