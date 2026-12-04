@@ -82,12 +82,13 @@ export async function linkOrthoLocalAccountToCloud(
     await acceptOrthoWorkspaceInvitation();
     const { data: membership, error: membershipError } = await supabase
       .from("workspace_members")
-      .select("workspace_id,role,active")
+      .select("workspace_id,role,can_edit_patients,full_app_access,active")
       .eq("user_id", cloudUser.id)
       .eq("active", true)
       .limit(1)
       .maybeSingle();
     if (membershipError) throw membershipError;
+    applyCloudMembershipToLocalUser(email, membership);
 
     let workspaceId = membership?.workspace_id ? String(membership.workspace_id) : "";
     if (!workspaceId && identity.role === "admin") {
@@ -156,6 +157,7 @@ export async function resumeOrthoCloudSession(identity: LocalCloudIdentity): Pro
       .limit(1)
       .maybeSingle();
     if (membershipError) throw membershipError;
+    applyCloudMembershipToLocalUser(identity.email, membership);
     let workspaceId = membership?.workspace_id ? String(membership.workspace_id) : "";
     if (!workspaceId && identity.role === "admin") workspaceId = await createOrthoWorkspace("Ortho Logbook");
     if (!workspaceId) {
@@ -179,6 +181,23 @@ export async function resumeOrthoCloudSession(identity: LocalCloudIdentity): Pro
     console.warn("[supabase-auth] saved cloud session could not resume:", message);
     await storage.secureSet(STATUS_KEY, "offline_or_unavailable");
     return { status: "offline_or_unavailable", message };
+  }
+}
+
+function applyCloudMembershipToLocalUser(email: string, membership: any) {
+  if (!membership) return;
+  try {
+    db.runSync(
+      "UPDATE users SET role=?,can_edit_patients=?,full_app_access=? WHERE lower(email)=?",
+      [
+        membership.role,
+        membership.can_edit_patients ? 1 : 0,
+        membership.full_app_access ? 1 : 0,
+        email.trim().toLowerCase(),
+      ],
+    );
+  } catch (error) {
+    console.warn("[supabase-auth] local role cache refresh deferred:", error);
   }
 }
 
