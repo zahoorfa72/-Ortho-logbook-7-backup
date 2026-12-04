@@ -10,7 +10,7 @@ import { Field } from "@/src/components/Field";
 import { PrimaryButton } from "@/src/components/PrimaryButton";
 import { useToast } from "@/src/components/toast";
 import { useAuth } from "@/src/auth/AuthContext";
-import { inviteOrthoLocalUser, setOrthoLocalUserActive } from "@/src/auth/supabase-auth";
+import { inviteOrthoLocalUser, setOrthoLocalUserActive, resetOrthoCloudMemberPassword } from "@/src/auth/supabase-auth";
 import { api } from "@/src/api/client";
 import { fontFamily, fontSize, makeStyles, radius, spacing, useTheme } from "@/src/theme";
 
@@ -118,11 +118,23 @@ export default function UserManagement() {
   });
 
   const resetPassword = useMutation({
-    mutationFn: (payload: { id: string; password: string }) =>
-      api.post(`/users/${payload.id}/reset-password`, { password: payload.password }),
-    onSuccess: () => {
+    mutationFn: async (payload: { id: string; email: string; password: string }) => {
+      const result = await api.post(`/users/${payload.id}/reset-password`, { password: payload.password });
+      try {
+        await resetOrthoCloudMemberPassword(payload.email, payload.password);
+        return { result, cloudReset: true, cloudMessage: "" };
+      } catch (error: any) {
+        return { result, cloudReset: false, cloudMessage: String(error?.message || error || "Cloud password reset is pending.") };
+      }
+    },
+    onSuccess: (outcome) => {
       setResetTarget(null); setResetPwd(""); setResetPwd2("");
-      toast("Password reset. Share the new password with the staff.", "success");
+      toast(
+        outcome.cloudReset
+          ? "Password reset on this phone and in the Ortho cloud. Share the new password with the staff."
+          : "Local password reset completed. Cloud update: " + outcome.cloudMessage,
+        outcome.cloudReset ? "success" : "error",
+      );
     },
     onError: (e: any) => toast(e?.message || "Could not reset password.", "error"),
   });
@@ -240,7 +252,7 @@ export default function UserManagement() {
               onPress={() => {
                 if (resetPwd.length < 6) { toast("Password must be at least 6 characters.", "error"); return; }
                 if (resetPwd !== resetPwd2) { toast("Passwords do not match.", "error"); return; }
-                if (resetTarget) resetPassword.mutate({ id: resetTarget.id, password: resetPwd });
+                if (resetTarget) resetPassword.mutate({ id: resetTarget.id, email: resetTarget.email, password: resetPwd });
               }}
             />
             <Pressable onPress={() => setResetTarget(null)} style={{ marginTop: spacing.md, alignItems: "center" }}>
