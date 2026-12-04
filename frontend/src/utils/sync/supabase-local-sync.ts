@@ -1,6 +1,5 @@
 import { AppState } from "react-native";
 import { db } from "@/src/db/database";
-import { storage } from "@/src/utils/storage";
 import { supabase } from "@/src/lib/supabase";
 import {
   pullApprovedOrthoChanges,
