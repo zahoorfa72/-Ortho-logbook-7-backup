@@ -73,7 +73,7 @@ export function SupabaseSyncStatus() {
 
   if (blockedPayloadCount > 0) {
     message = blockedPayloadCount + " local change(s) were held back because they contain credentials, local file paths or oversized data. Local records are preserved."; 
-    icon = "shield-alert";
+    icon = "alert-circle-outline";
     color = colors.warning;
   } else if (blockedCount > 0) {
     message = blockedCount + " local change(s) are blocked by workspace permissions. Ask the administrator to review your access.";
