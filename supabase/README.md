@@ -20,7 +20,7 @@ The Ortho schema is separate from all existing `public` objects. Do not move, re
 - Expo Supabase client stores Auth sessions in SecureStore.
 - Local SQLite stays the primary/offline database. Triggers write changes to a persistent outbox; the sync worker submits requests and replays approved events.
 - Existing patient images and local image paths are excluded from cloud record payloads. Patient image PDFs remain separate Drive assets.
-- Safe `ortho_*` preferences and branding can be synchronized; credential-like settings, tokens, passwords, API keys, and local image/file paths are stripped recursively on the client and rejected recursively by the server.
+- Safe `ortho_*` preferences and branding can be synchronized; credential-like settings, tokens, passwords, API keys, and local image/document paths are stripped recursively on the client and rejected recursively by the server.
 - After a Supabase workspace is linked, the legacy Google Drive shared approval/live-sync path is bypassed. Google Drive incremental backup and patient image PDF storage remain enabled.
 
 ## Applied migrations
@@ -41,6 +41,7 @@ These versions are present in the live project and must match the source-control
 - `20261204173833_ortho_logbook_scope_reads_by_member_permissions`
 - `20261204173833_ortho_logbook_scope_reads_by_member_permissions`
 - `20261204174820_ortho_logbook_recursive_sync_payload_guard`
+- `20261204174912_ortho_logbook_block_local_file_paths`
 
 The schema is already exposed through the project's PostgREST configuration for the authenticated role. Do not expose it to `anon`.
 
