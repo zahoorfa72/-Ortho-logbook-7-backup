@@ -165,6 +165,7 @@ let disposed = false;
 let initialized = false;
 let pendingTablesLoadPromise: Promise<void> | null = null;
 const pendingTables = new Set<string>();
+let lastBackupSuccessAt = 0;
 let pendingWriteQueue: Promise<void> = Promise.resolve();
 let retryAttempt = 0;
 const BACKGROUND_SYNC_TASK = "ortho-logbook-drive-backup";
@@ -248,6 +249,9 @@ function scheduleBackup(tableName?: string) {
   if (tableName) { pendingTables.add(tableName); retryAttempt = 0; }
   void persistPendingTables();
   if (!pendingTables.size || uploading || applyingApprovedSnapshot || backupPaused) return;
+  if (!tableName && lastBackupSuccessAt && Date.now() - lastBackupSuccessAt < 90_000) {
+    return;
+  }
   if (timer) clearTimeout(timer);
   setDriveSyncState({ phase: "waiting", updates: pendingTables.size, message: "Checking whether saved data changed…" });
   timer = setTimeout(() => { timer = null; void runBackup(); }, DEBOUNCE_MS);
@@ -334,17 +338,23 @@ async function runBackup(options: { verifyPatientPdfs?: boolean } = {}): Promise
         return { ...second, baselineCreated: !!first?.baselineCreated || !!second?.baselineCreated, skipped: !!first?.skipped && !!second?.skipped };
       }
     };
-    const result = await syncBatch(actualChangedTables);
+        const result = await syncBatch(actualChangedTables);
     retryAttempt = 0;
     batch.forEach((name) => inFlightTables.delete(name));
+    if (result?.skipped || result?.journalOnly || result?.completedAt) {
+      lastBackupSuccessAt = Date.now();
+      for (const name of batch) pendingTables.delete(name);
+    }
     await persistPendingTables();
     const completedAt = result.completedAt ? new Date(result.completedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
-    const successMessage = (result.baselineCreated ? "Monthly full backup uploaded and confirmed" : result.skipped ? "Drive checked · no changed records" : "Changed data uploaded to Google Drive") + (completedAt ? " · " + completedAt : "");
-    if (pendingTables.size) {
-      setDriveSyncState({ phase: "waiting", updates: pendingTables.size, message: successMessage + " · " + pendingTables.size + " newer change group(s) queued" });
+    const successMessage = (result.baselineCreated ? "Monthly full backup uploaded and confirmed" : result.skipped ? "Drive checked - no changed records" : "Changed data uploaded to Google Drive") + (completedAt ? " - " + completedAt : "");
+    if (pendingTables.size && !(result?.skipped || result?.journalOnly)) {
+      setDriveSyncState({ phase: "waiting", updates: pendingTables.size, message: successMessage + " - " + pendingTables.size + " newer change group(s) queued" });
     } else {
       retryAttempt = 0;
-      setDriveSyncState({ phase: "success", updates: 0, message: successMessage + " · waiting for new edits only" });
+      pendingTables.clear();
+      await persistPendingTables();
+      setDriveSyncState({ phase: "success", updates: 0, message: successMessage + " - waiting for new edits only" });
     }
     return true;
   } catch (error) {

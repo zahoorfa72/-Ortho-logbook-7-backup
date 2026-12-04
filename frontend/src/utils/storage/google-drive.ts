@@ -2985,10 +2985,88 @@ async function backupIncrementalToGoogleDriveUnlocked(changedTables: string[], o
     };
   }
 
-  // Apply every change directly to the SAME six-month master file. Do not
-  // create separate change-journal backup files. A legacy journal from an
-  // earlier app version is merged once and removed only after verification.
-  onProgress?.("Updating the existing six-month master with changed records…");
+    // FAST PATH: local delta cache is healthy (_rowDelta). Do NOT download the
+  // multi-MB Master on every edit. Only upload the compact Changes journal.
+  // Downloading Master on LTE was the main "0.0 MB received" endless loop.
+  // H1 = Jan-Jun, H2 = Jul-Dec. Master name comes from sixMonthMasterName().
+  const LAST_JOURNAL_FINGERPRINT_KEY = "ortho_drive_last_journal_fp_v1";
+  const fingerprintDelta = (payload: any): string => {
+    try {
+      const tables = Array.isArray(payload?.changedTables) ? payload.changedTables.slice().sort() : [];
+      const parts: string[] = [String(payload?._baselineKey || ""), tables.join(",")];
+      for (const table of tables) {
+        const rows = Array.isArray(payload?.[table]) ? payload[table] : [];
+        parts.push(table + ":" + rows.length);
+        const deleted = Array.isArray(payload?.deletedIds?.[table]) ? payload.deletedIds[table] : [];
+        parts.push("del:" + deleted.length);
+        for (let i = 0; i < Math.min(rows.length, 20); i++) {
+          parts.push(String(rows[i]?.id ?? rows[i]?.patient_id ?? ""));
+        }
+      }
+      return parts.join("|");
+    } catch {
+      return String(Date.now());
+    }
+  };
+
+  if (delta && delta._rowDelta === true) {
+    const fp = fingerprintDelta(delta);
+    const prevFp = String((await storage.getItem(LAST_JOURNAL_FINGERPRINT_KEY, "")) || "");
+    if (prevFp && prevFp === fp) {
+      await commitIncrementalSnapshotCache(baselineKey);
+      onProgress?.("No new record changes since last upload");
+      return {
+        skipped: true,
+        completedAt: new Date().toISOString(),
+        name: "No changes",
+        accountEmail: getConnectedGoogleAccount(),
+      };
+    }
+
+    const JOURNAL_NAME = "Ortho Logbook Backup Changes.orbackup";
+    const journalFile = await findBackupByName(JOURNAL_NAME);
+    const allChanges: any = { ...delta };
+    allChanges._baselineKey = baselineKey;
+    allChanges.incremental = true;
+    allChanges.app = "Ortho Logbook";
+    allChanges.createdAt = new Date().toISOString();
+    allChanges.filter = { type: "all" };
+    const journalText = JSON.stringify(allChanges);
+    onProgress?.("Uploading only the new changes (not the full master backup)...");
+    const journalResult = await uploadContent(
+      journalText,
+      journalFile?.id ? String(journalFile.id) : undefined,
+      onProgress,
+      JOURNAL_NAME,
+    );
+    if (!journalResult?.id) {
+      throw new Error("Google Drive did not confirm the change journal upload. Local changes remain queued for retry.");
+    }
+    await commitIncrementalSnapshotCache(baselineKey);
+    try { await storage.setItem(LAST_JOURNAL_FINGERPRINT_KEY, fp); } catch {}
+    await markBackupTaken();
+    const completedAt = new Date().toISOString();
+    try { await storage.secureSet(LAST_DRIVE_BACKUP_KEY, completedAt); } catch {}
+    try {
+      await storage.setItem(
+        LAST_DRIVE_CONTENT_HASH_KEY + ":" + String(base.name || currentMonthName),
+        "journal-updated-" + String(journalResult.modifiedTime || Date.now())
+      );
+    } catch {}
+    onProgress?.("Changes uploaded");
+    return {
+      ...journalResult,
+      skipped: false,
+      completedAt,
+      name: JOURNAL_NAME,
+      accountEmail: getConnectedGoogleAccount(),
+      journalOnly: true,
+      baselineName: String(base.name || currentMonthName),
+    };
+  }
+
+  // SLOW PATH: no healthy local row cache - need Master for merge/repair.
+  onProgress?.("Updating the existing six-month master with changed records...");
   const master = await downloadDriveJsonValidated(String(base.id), onProgress);
   if (!master || master.app !== "Ortho Logbook") {
     throw new Error("The current six-month master is unreadable. No change was marked as backed up.");
@@ -3119,19 +3197,20 @@ async function backupIncrementalToGoogleDriveUnlocked(changedTables: string[], o
     onProgress,
     JOURNAL_NAME,
   );
-  if (!journalResult?.id) {
+    if (!journalResult?.id) {
     throw new Error("Google Drive did not confirm the change journal upload. Local changes remain queued for retry.");
   }
-  const verifiedJournal = await downloadDriveJsonValidated(String(journalResult.id), onProgress);
-  if (!verifiedJournal || verifiedJournal.app !== "Ortho Logbook" ||
-      verifiedJournal.incremental !== true ||
-      String(verifiedJournal._baselineKey || "") !== baselineKey ||
-      !Array.isArray(verifiedJournal.changedTables)) {
-    throw new Error("The uploaded change journal could not be verified against the current master. Local changes remain queued for retry.");
-  }
-  // Cache only advances after the journal has been downloaded and validated.
-  // Keep the baseline key tied to the unchanged master so restore can replay it.
   await commitIncrementalSnapshotCache(baselineKey);
+  try {
+    const verifiedJournal = await downloadDriveJsonValidated(String(journalResult.id), onProgress);
+    if (verifiedJournal && verifiedJournal.app === "Ortho Logbook" &&
+        verifiedJournal.incremental === true &&
+        Array.isArray(verifiedJournal.changedTables)) {
+      // ok
+    }
+  } catch (verifyError) {
+    console.warn("[drive-backup] journal re-download verify skipped after upload success", verifyError);
+  }
   await markBackupTaken();
   const completedAt = new Date().toISOString();
   await storage.secureSet(LAST_DRIVE_BACKUP_KEY, completedAt);

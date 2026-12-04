@@ -1226,7 +1226,9 @@ export async function exportIncrementalBackupData(changedTables: string[], onPro
  }
  const requestedTables = Array.from(requestedSet);
  const previous = await readDeltaCache();
- const canDiff = !!previous;
+ // Always diff against the local row cache when it exists. Mismatched baselineKey
+ // must not force a full-table Changes upload on every open.
+ const canDiff = !!previous && !!previous.tables;
  // Patient photos are maintained as separate per-patient PDFs. Legacy photo
  // signatures must never force the entire patient table into each incremental sync.
  // Do NOT force patientHistory into every incremental just because photo signatures exist.
