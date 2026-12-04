@@ -7,6 +7,7 @@ import {
   saveOrthoSyncCursor,
   submitOrthoChange,
   reviewOrthoChange,
+  registerOrthoDevice,
   subscribeToOrthoApprovedChanges,
   type CloudChange,
   type OrthoRole,
@@ -41,6 +42,8 @@ let pollTimer: ReturnType<typeof setInterval> | null = null;
 let appStateListener: { remove: () => void } | null = null;
 let syncInFlight: Promise<void> | null = null;
 let currentDeviceId = "";
+let currentUserId = "";
+let registeredDeviceKey = "";
 let currentRole: OrthoRole = "doctor";
 
 function quoteIdentifier(value: string) { return '"' + value.replace(/"/g, '""') + '"'; }
@@ -323,10 +326,15 @@ async function pullApprovedChanges(workspaceId: string, deviceId: string) {
   await saveOrthoSyncCursor(workspaceId, deviceId, events[events.length - 1].id);
 }
 
-async function runSync(workspaceId: string, deviceId: string, role: OrthoRole) {
+async function runSync(workspaceId: string, deviceId: string, role: OrthoRole, userId: string) {
   if (syncInFlight) return syncInFlight;
   syncInFlight = (async () => {
     try {
+      const registrationKey = workspaceId + ":" + deviceId + ":" + userId;
+      if (registeredDeviceKey !== registrationKey) {
+        await registerOrthoDevice({ workspaceId, userId, deviceId, label: "Ortho Logbook mobile device" });
+        registeredDeviceKey = registrationKey;
+      }
       await pushPendingChanges(workspaceId, deviceId, role);
       await pullApprovedChanges(workspaceId, deviceId);
     } finally {
@@ -336,24 +344,25 @@ async function runSync(workspaceId: string, deviceId: string, role: OrthoRole) {
   return syncInFlight;
 }
 
-export function startOrthoCloudSync(workspaceId: string, deviceId: string, role: OrthoRole) {
+export function startOrthoCloudSync(workspaceId: string, deviceId: string, role: OrthoRole, userId: string) {
   if (!workspaceId || !deviceId) return;
-  if (runningWorkspace === workspaceId && currentDeviceId === deviceId && currentRole === role && pollTimer) return;
+  if (runningWorkspace === workspaceId && currentDeviceId === deviceId && currentRole === role && currentUserId === userId && pollTimer) return;
   stopOrthoCloudSync();
   runningWorkspace = workspaceId;
   currentDeviceId = deviceId;
+  currentUserId = userId;
   currentRole = role;
   void seedExistingLocalData(workspaceId, role)
-    .then(() => runSync(workspaceId, deviceId, role))
+    .then(() => runSync(workspaceId, deviceId, role, userId))
     .catch((error) => console.warn("[ortho-supabase-sync] initial data queue failed:", error));
   stopRealtime = subscribeToOrthoApprovedChanges(workspaceId, () => {
-    void runSync(workspaceId, currentDeviceId, currentRole);
+    void runSync(workspaceId, currentDeviceId, currentRole, currentUserId);
   });
   pollTimer = setInterval(() => {
-    if (AppState.currentState === "active") void runSync(workspaceId, deviceId, role);
+    if (AppState.currentState === "active") void runSync(workspaceId, deviceId, role, userId);
   }, 20_000);
   appStateListener = AppState.addEventListener("change", (state) => {
-    if (state === "active") void runSync(workspaceId, deviceId, role);
+    if (state === "active") void runSync(workspaceId, deviceId, role, userId);
   });
 }
 
@@ -366,10 +375,12 @@ export function stopOrthoCloudSync() {
   appStateListener = null;
   runningWorkspace = "";
   currentDeviceId = "";
+  currentUserId = "";
+  registeredDeviceKey = "";
 }
 
 export function refreshOrthoCloudSync() {
   if (runningWorkspace && currentDeviceId) {
-    void runSync(runningWorkspace, currentDeviceId, currentRole);
+    void runSync(runningWorkspace, currentDeviceId, currentRole, currentUserId);
   }
 }
