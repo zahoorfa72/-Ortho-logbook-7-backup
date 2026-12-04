@@ -66,6 +66,19 @@ export async function inviteOrthoWorkspaceMemberByEmail(input: {
   return String(unwrap(data, error));
 }
 
+export async function setOrthoWorkspaceMemberActiveByEmail(
+  workspaceId: string,
+  email: string,
+  active: boolean,
+): Promise<void> {
+  const { error } = await supabase.rpc("set_workspace_member_active_by_email", {
+    p_workspace_id: workspaceId,
+    p_email: email.trim().toLowerCase(),
+    p_active: active,
+  });
+  if (error) throw new Error(error.message);
+}
+
 export async function acceptOrthoWorkspaceInvitation(): Promise<string | null> {
   const { data, error } = await supabase.rpc("accept_workspace_invitation");
   if (error) throw new Error(error.message);
