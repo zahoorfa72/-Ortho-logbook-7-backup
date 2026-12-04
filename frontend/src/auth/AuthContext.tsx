@@ -62,6 +62,29 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     })();
   }, []);
 
+  useEffect(() => {
+    if (!user) return;
+    const refreshLocalPermissions = () => {
+      try {
+        const refreshed = db.getFirstSync<any>(
+          "SELECT id,email,name,password_hash,role,can_edit_patients,full_app_access FROM users WHERE id=? AND disabled=0 LIMIT 1",
+          [user.id],
+        );
+        if (!refreshed) return;
+        const next = toUser(refreshed);
+        if (
+          next.role !== user.role ||
+          next.canEditPatients !== user.canEditPatients ||
+          Boolean(next.fullAppAccess) !== Boolean(user.fullAppAccess)
+        ) setUser(next);
+      } catch (error) {
+        console.warn("[auth] local permission refresh deferred:", error);
+      }
+    };
+    const timer = setInterval(refreshLocalPermissions, 5_000);
+    return () => clearInterval(timer);
+  }, [user?.id, user?.role, user?.canEditPatients, user?.fullAppAccess]);
+
   const signup = async (name: string, email: string, password: string) => {
     initializeDatabase();
     ensureFullAppAccessColumn();
