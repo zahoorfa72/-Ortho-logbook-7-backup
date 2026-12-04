@@ -32,7 +32,7 @@ export function SharedChangeApprovalAlert() {
     if (!user || String(user.role || "").toLowerCase() !== "admin" || checking.current || AppState.currentState !== "active") return;
     checking.current = true;
     try {
-      const supabaseWorkspace = await storage.secureGet("ortho_supabase_workspace_id_v1", "");
+      const supabaseWorkspace = await storage.secureGet("ortho_supabase_cutover_done_v1", false);
       if (supabaseWorkspace) {
         if (mounted.current) { requestRef.current = null; setRequest(null); }
         return; // Supabase now owns live approvals; Drive is backup-only.
