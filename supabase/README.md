@@ -1,36 +1,63 @@
-# Ortho Logbook Supabase setup
+# Ortho Logbook Supabase live-sync migration
 
-Project: `okxftojoxgqkviiojybe`
-API URL: `https://okxftojoxgqkviiojybe.supabase.co`
-Database namespace: `ortho_logbook`
+- Supabase project: `okxftojoxgqkviiojybe`
+- API URL: `https://okxftojoxgqkviiojybe.supabase.co`
+- Isolated schema: `ortho_logbook`
+- App repository: `zahoorfa72/Ortho-logbook-7`
 
-This namespace is intentionally isolated from existing `public` objects. Do not move, rename, alter, or delete `public.store_documents` or any other non-Ortho object.
+The Ortho schema is separate from all existing `public` objects. Do not move, rename, alter, or delete `public.store_documents` or any other non-Ortho object.
 
-## Current backend foundation
+## Backend and app implementation
 
-- Workspace membership and roles (admin / doctor / staff).
-- Per-device registration.
-- Offline change request queue on the server.
-- Admin-only approval/decline RPC.
-- Approved canonical record store and append-only event cursor.
-- RLS enabled on every Ortho table; direct writes to records, requests, memberships and events are not granted.
-- Realtime publication includes change requests and approved events when the publication exists.
+- Workspace membership: admin, doctor, staff; patient-edit and full-app permissions are checked server-side.
+- Per-user/per-install device registration.
+- Email invitations that can be accepted when a user first signs in.
+- Server-side change requests; direct writes to canonical records are denied.
+- Admin approve/decline flow, version-conflict detection, and explicit force resolution.
+- Approved canonical records, append-only events, per-device cursors, and Realtime notifications.
+- RLS enabled on all eight Ortho tables.
+- Expo Supabase client stores Auth sessions in SecureStore.
+- Local SQLite stays the primary/offline database. Triggers write changes to a persistent outbox; the sync worker submits requests and replays approved events.
+- Existing patient images and local image paths are excluded from cloud record payloads. Patient image PDFs remain separate Drive assets.
+- Safe `ortho_*` preferences and branding can be synchronized; credential-like settings, tokens, passwords, and API keys are excluded.
+- After a Supabase workspace is linked, the legacy Google Drive shared approval/live-sync path is bypassed. Google Drive incremental backup and patient image PDF storage remain enabled.
 
-## Required Supabase dashboard setting
+## Applied migrations
 
-Before a client can call this custom schema through PostgREST, add `ortho_logbook` to **Project Settings → API → Exposed schemas**. Do not add `public` or any unrelated schema as part of this task. The schema is not yet exposed, so the mobile app must not attempt to use it yet.
+These versions are present in the live project and must match the source-controlled migration filenames:
 
-## Important migration sequencing
-
-The live database migrations were applied directly and are recorded as:
 - `20261204164912_create_ortho_logbook_namespace`
 - `20261204165220_ortho_logbook_cloud_sync_foundation`
+- `20261204165403_ortho_logbook_workspace_member_management`
+- `20261204165544_ortho_logbook_rls_helper_function_grants`
+- `20261204165702_ortho_logbook_version_conflict_protection`
+- `20261204165741_ortho_logbook_lock_down_rpc_permissions`
+- `20261204171221_ortho_logbook_email_invitations`
+- `20261204171550_ortho_logbook_member_permissions_and_payload_guard`
+- `20261204171613_ortho_logbook_manage_pending_invitation_access`
+- `20261204172014_ortho_logbook_admin_member_directory`
 
-The matching SQL files are kept in `supabase/migrations` for source control. Do not rerun them against a different project without reviewing the target project first.
+The schema is already exposed through the project's PostgREST configuration for the authenticated role. Do not expose it to `anon`.
 
-## Safety
+## First-time account flow
 
-- Supabase Auth users must be provisioned before workspace membership can be created.
-- The existing app still authenticates locally. Do not switch login or turn off Drive shared sync until Supabase Auth migration, local outbox migration, backup verification and two-device tests pass.
-- Never store service-role keys, passwords, OAuth access tokens or refresh tokens in the app or backup.
-- Google Drive remains backup/PDF storage only after the new sync is fully tested; do not delete existing Drive data.
+1. The existing local administrator signs in while online. The app creates or signs into the matching Supabase Auth account.
+2. If email confirmation is enabled, the user must confirm the email and sign in again before cloud sync starts.
+3. The first admin creates the Ortho workspace. Existing local doctor/staff emails are invited.
+4. Staff sign in online on their own phones. Their Supabase Auth account accepts the email invitation and receives its workspace role.
+5. SQLite continues to work offline. Outbox changes wait locally and are submitted when connectivity returns. Non-admin changes require admin review.
+
+## Verification and release gate
+
+The database permissions and RLS configuration have been queried and verified. The initial Supabase typecheck workflow passed, and later integration changes are being checked in CI.
+
+**This is not yet a production-ready release.** The project currently has no Supabase Auth users, so real login, invitation acceptance, password reset, two-device approval/replay, offline replay, and large-dataset restore tests have not yet been performed. Do not merge/install this branch as the final migration or remove the old Drive data until those tests pass.
+
+Keep existing SQLite data, Drive backups, and patient image PDFs. Never clear app data or overwrite unsynced local changes during migration.
+
+## Security notes
+
+- Never put a Supabase secret/service-role key in the mobile app.
+- Never sync local password hashes, recovery codes, access/refresh tokens, API keys, or local image paths.
+- Admin-only operations run through checked RPCs or the JWT-protected password-reset Edge Function.
+- The existing Security Advisor warning for `public.store_documents` is unrelated and was intentionally left untouched.
