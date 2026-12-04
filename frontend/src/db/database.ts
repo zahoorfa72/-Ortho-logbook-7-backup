@@ -307,6 +307,7 @@ const ORTHO_SYNC_TABLES: OrthoSyncTable[] = [
   { name: "ortho_intelligence_revisions", key: ["id"] },
   { name: "ortho_knowledge_articles", key: ["id"] },
   { name: "ortho_intelligence_settings", key: ["module_id"] },
+  { name: "ortho_sync_settings", key: ["key"] },
 ];
 
 function initializeOrthoSyncOutbox() {
@@ -323,6 +324,7 @@ function initializeOrthoSyncOutbox() {
     );
     CREATE INDEX IF NOT EXISTS idx_ortho_sync_outbox_pending
       ON ortho_sync_outbox(status,id);
+    CREATE TABLE IF NOT EXISTS ortho_sync_settings (key TEXT PRIMARY KEY NOT NULL, value_json TEXT NOT NULL, updated_at TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS ortho_sync_state (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS ortho_sync_versions (
       entity_type TEXT NOT NULL,
