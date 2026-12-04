@@ -316,6 +316,26 @@ export default function UserManagement() {
           <View key={invitation.id} style={styles.card}>
             <Text style={styles.name}>{invitation.email}</Text>
             <Text style={styles.meta}>{invitation.role} · {invitation.active ? "Waiting for first cloud login" : "Invitation paused"}</Text>
+            <View style={styles.actions}>
+              <Pressable
+                onPress={() => {
+                  const action = invitation.active
+                    ? setOrthoLocalUserActive(invitation.email, false)
+                    : inviteOrthoLocalUser({
+                        email: invitation.email, role: invitation.role,
+                        canEditPatients: invitation.can_edit_patients, fullAppAccess: invitation.full_app_access,
+                      });
+                  void action.then(() => {
+                    qc.invalidateQueries({ queryKey: ["ortho-cloud-invitations"] });
+                    toast(invitation.active ? "Invitation paused." : "Invitation reactivated.", "success");
+                  }).catch((error: any) => toast(error?.message || "Could not update invitation.", "error"));
+                }}
+                style={styles.actionBtn}
+              >
+                <Ionicons name={invitation.active ? "pause-circle-outline" : "play-circle-outline"} size={16} color={colors.brandPrimary} />
+                <Text style={styles.actionText}>{invitation.active ? "Pause invitation" : "Reactivate"}</Text>
+              </Pressable>
+            </View>
           </View>
         ))}
 
