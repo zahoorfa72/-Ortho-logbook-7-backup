@@ -129,8 +129,8 @@ function stableStringify(value: any): string {
   return JSON.stringify(value);
 }
 
-async function seedExistingLocalData(workspaceId: string, role: OrthoRole, permissions: SyncPermissions) {
-  const seedKey = "seeded:" + workspaceId;
+async function seedExistingLocalData(workspaceId: string, userId: string, role: OrthoRole, permissions: SyncPermissions) {
+  const seedKey = "seeded:" + workspaceId + ":" + userId + ":" + role + ":" + Number(permissions.can_edit_patients) + ":" + Number(permissions.full_app_access);
   const marker = db.getFirstSync<any>("SELECT value FROM ortho_sync_state WHERE key=?", [seedKey]);
   if (marker?.value === "done") return;
 
@@ -390,9 +390,9 @@ async function runSync(workspaceId: string, deviceId: string, userId: string) {
         await registerOrthoDevice({ workspaceId, userId, deviceId, label: "Ortho Logbook mobile device" });
         registeredDeviceKey = registrationKey;
       }
-      const seedKey = "seeded:" + workspaceId;
+      const seedKey = "seeded:" + workspaceId + ":" + userId + ":" + liveRole + ":" + Number(livePermissions.can_edit_patients) + ":" + Number(livePermissions.full_app_access);
       const seedMarker = db.getFirstSync<any>("SELECT value FROM ortho_sync_state WHERE key=?", [seedKey]);
-      if (seedMarker?.value !== "done") await seedExistingLocalData(workspaceId, liveRole, livePermissions);
+      if (seedMarker?.value !== "done") await seedExistingLocalData(workspaceId, userId, liveRole, livePermissions);
       await pushPendingChanges(workspaceId, deviceId, liveRole, livePermissions);
       await pullApprovedChanges(workspaceId, deviceId);
       if (runningWorkspace === workspaceId) await storage.secureSet("ortho_supabase_status_v1", "connected");
