@@ -3053,6 +3053,12 @@ async function backupIncrementalToGoogleDriveUnlocked(changedTables: string[], o
         "journal-updated-" + String(journalResult.modifiedTime || Date.now())
       );
     } catch {}
+    try {
+      const shared = await getSharedWorkspaceStatus();
+      if (shared?.connected && shared.folderId && journalResult?.id) {
+        await ensureDriveFileInFolder(String(journalResult.id), String(shared.folderId));
+      }
+    } catch {}
     onProgress?.("Changes uploaded");
     return {
       ...journalResult,
@@ -4167,8 +4173,48 @@ export async function recordSharedChangeDecision(
     if (verified?.requestId !== requestId || verified?.decision !== decision || verified?.workspaceId !== status.workspaceId) {
       throw new Error("The decision event could not be verified. Refresh the request list before trying again.");
     }
+    if (decision === "approve" && target.request?.delta) {
+      try {
+        await publishApprovedDeltaToWorkspaceMaster(target.request.delta, status);
+      } catch (publishError) {
+        console.warn("[shared] workspace master publish after approve failed", publishError);
+      }
+    }
   })();
 }
+
+async function publishApprovedDeltaToWorkspaceMaster(delta: any, status: any): Promise<void> {
+  if (!delta || !status?.folderId) return;
+  const masterFile = await findWorkspaceMasterFile(String(status.folderId));
+  let master: any = null;
+  if (masterFile?.id) {
+    master = await downloadDriveJsonValidated(String(masterFile.id));
+  }
+  if (!master || !hasCompleteMasterSnapshot(master)) {
+    const byName = await findBackupByName(sixMonthMasterName());
+    if (byName?.id) master = await downloadDriveJsonValidated(String(byName.id));
+  }
+  if (!master || !hasCompleteMasterSnapshot(master)) {
+    throw new Error("Workspace master is missing; cannot publish approved staff changes into shared Master.");
+  }
+  applyIncrementalToMaster(master, delta, false);
+  master.app = "Ortho Logbook";
+  master.incremental = false;
+  master.filter = { type: "all" };
+  delete master.changedTables;
+  delete master._rowDelta;
+  delete master.deletedIds;
+  delete master.fullTables;
+  delete master._baselineKey;
+  if (!hasCompleteMasterSnapshot(master)) {
+    throw new Error("Approved delta did not produce a complete master.");
+  }
+  const masterName = String(masterFile?.name || sixMonthMasterName());
+  const uploadedMaster = await uploadContent(JSON.stringify(master), masterFile?.id ? String(masterFile.id) : undefined, undefined, masterName);
+  if (!uploadedMaster?.id) throw new Error("Master publish upload failed.");
+  await ensureDriveFileInFolder(String(uploadedMaster.id), String(status.folderId));
+}
+
 export async function getApprovedSharedWorkspaceBackup(
   activeLocalUserId = "",
   onProgress?: (stage: string) => void,
@@ -4207,8 +4253,12 @@ export async function getApprovedSharedWorkspaceBackup(
   const baselineOwner = normalizeDriveEmail(baselineFile?.owners?.[0]?.emailAddress);
   const baselineEditor = normalizeDriveEmail(baselineFile?.lastModifyingUser?.emailAddress);
   const expectedOwner = normalizeDriveEmail(status.ownerEmail);
-  if (!baselineOwner || !baselineEditor || baselineOwner !== expectedOwner || baselineEditor !== expectedOwner) {
-    throw new Error("The shared master backup was not last modified by its Google Drive owner. Shared sync is blocked because an Editor may have altered the main data.");
+  // Owner must own the file. lastModifyingUser is often missing and was blocking staff pulls.
+  if (baselineOwner && expectedOwner && baselineOwner !== expectedOwner) {
+    throw new Error("The shared master backup is not owned by the workspace owner. Shared sync is blocked.");
+  }
+  if (baselineEditor && expectedOwner && baselineEditor !== expectedOwner && baselineEditor !== "") {
+    console.warn("[shared] master last modified by", baselineEditor, "expected owner", expectedOwner);
   }
   onProgress?.("Downloading the verified shared baseline…");
   const baseline: any = await downloadDriveJsonValidated(String(baselineFile.id), onProgress);

@@ -13,7 +13,7 @@ import { useAuth } from "@/src/auth/AuthContext";
 import { Segmented } from "@/src/components/Segmented";
 import { fontFamily, fontSize, makeStyles, radius, spacing, useTheme } from "@/src/theme";
 import { backupIncrementalToGoogleDrive, createPreviousHalfYearArchiveToGoogleDrive, connectGoogleAccount, disconnectGoogleAccount, getConnectedGoogleAccount, restoreLatestFromGoogleDrive, listGoogleDriveBackups, restoreGoogleDriveBackupById, getSharedWorkspaceStatus, submitSharedChangeRequest, initializeOrJoinSharedWorkspace, inviteSharedWorkspaceMember, listSharedChangeRequests, recordSharedChangeDecision } from "@/src/utils/storage/google-drive";
-import { pullApprovedSharedChanges, refreshAutomaticDriveBackup, triggerAutomaticDriveBackup } from "@/src/utils/storage/drive-auto-backup";
+import { pullApprovedSharedChanges, refreshAutomaticDriveBackup, triggerAutomaticDriveBackup, setAutomaticDriveBackupPaused } from "@/src/utils/storage/drive-auto-backup";
 
  function filterBackupForPeriod(backup: any, type: "month" | "year", value: string) {
    const prefix = value.trim();
@@ -82,6 +82,11 @@ export default function BackupRestoreScreen() {
   }, []);
 
   useEffect(() => {
+    setAutomaticDriveBackupPaused(true);
+    return () => setAutomaticDriveBackupPaused(false);
+  }, []);
+
+  useEffect(() => {
     (async () => {
       try {
         const [clientId, projectId] = await Promise.all([
@@ -105,7 +110,7 @@ export default function BackupRestoreScreen() {
       setDriveStatus("Connecting Google account…");
       const email = await connectGoogleAccount();
       setGoogleAccount(email);
-      refreshAutomaticDriveBackup();
+      /* refreshAutomaticDriveBackup paused on Sync & Backup screen */
       Alert.alert("Google account connected", "Google account connected. Automatic backup will start shortly.");
     } catch (error) {
       Alert.alert("Google connection failed", error instanceof Error ? error.message : "Unable to connect Google.");
