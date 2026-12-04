@@ -1,4 +1,5 @@
 import { AppState } from "react-native";
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import { db } from "@/src/db/database";
 import { supabase } from "@/src/lib/supabase";
 import {
@@ -31,6 +32,7 @@ const TABLES: Record<string, SyncTable> = {
   ortho_intelligence_revisions: { key: ["id"] },
   ortho_knowledge_articles: { key: ["id"] },
   ortho_intelligence_settings: { key: ["module_id"] },
+  ortho_sync_settings: { key: ["key"] },
 };
 
 let runningWorkspace = "";
@@ -71,6 +73,26 @@ function setLocalCursor(workspaceId: string, eventId: number) {
   db.runSync("INSERT OR REPLACE INTO ortho_sync_state(key,value) VALUES(?,?)", ["cursor:" + workspaceId, String(eventId)]);
 }
 
+export function queueOrthoSettingChange(key: string, value: unknown | null) {
+  if (!isCloudSyncableSetting(key)) return;
+  try {
+    if (value === null) {
+      db.runSync("DELETE FROM ortho_sync_settings WHERE key=?", [key]);
+    } else {
+      db.runSync(
+        "INSERT OR REPLACE INTO ortho_sync_settings(key,value_json,updated_at) VALUES(?,?,?)",
+        [key, JSON.stringify(value), new Date().toISOString()],
+      );
+    }
+  } catch (error) {
+    console.warn("[ortho-supabase-sync] setting change could not be queued:", error);
+  }
+}
+
+function isCloudSyncableSetting(key: string) {
+  return /^ortho_/i.test(key) && !/(token|password|secret|api[_-]?key|client[_-]?id|account_email|oauth|workspace|sync|backup|cursor|baseline|content_hash|pending)/i.test(key);
+}
+
 async function seedExistingLocalData(workspaceId: string, role: OrthoRole) {
   if (role !== "admin") return;
   const seedKey = "seeded:" + workspaceId;
@@ -84,6 +106,19 @@ async function seedExistingLocalData(workspaceId: string, role: OrthoRole) {
   if ((count || 0) > 0) {
     db.runSync("INSERT OR REPLACE INTO ortho_sync_state(key,value) VALUES(?,?)", [seedKey, "done"]);
     return;
+  }
+
+  // Settings are stored in AsyncStorage rather than SQLite. Copy only durable,
+  // non-secret Ortho preferences into the same local outbox.
+  const settingKeys = await AsyncStorage.getAllKeys();
+  for (const key of settingKeys.filter(isCloudSyncableSetting)) {
+    const value = await AsyncStorage.getItem(key);
+    if (value !== null) {
+      db.runSync(
+        "INSERT OR IGNORE INTO ortho_sync_settings(key,value_json,updated_at) VALUES(?,?,?)",
+        [key, value, new Date().toISOString()],
+      );
+    }
   }
 
   // First-device migration: queue the existing local rows once. The owner
@@ -224,6 +259,16 @@ async function pullApprovedChanges(workspaceId: string, deviceId: string) {
     }
     db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES('ortho_sync_suppressed','0')");
   });
+  for (const event of events) {
+    if (event.entity_type !== "ortho_sync_settings") continue;
+    const key = String((event.payload as any)?.key || "");
+    if (!isCloudSyncableSetting(key)) continue;
+    if (event.operation === "delete") {
+      await AsyncStorage.removeItem(key);
+    } else if (typeof (event.payload as any)?.value_json === "string") {
+      await AsyncStorage.setItem(key, String((event.payload as any).value_json));
+    }
+  }
   await saveOrthoSyncCursor(workspaceId, deviceId, events[events.length - 1].id);
 }
 
