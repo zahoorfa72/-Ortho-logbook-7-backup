@@ -202,29 +202,64 @@ function applyCloudMembershipToLocalUser(email: string, membership: any) {
 }
 
 async function inviteExistingLocalUsers(workspaceId: string) {
-  const localUsers = db.getAllSync<any>(
-    "SELECT email,role,can_edit_patients,full_app_access FROM users WHERE disabled=0 AND role<>'admin'",
-  );
-  for (const localUser of localUsers) {
-    try {
-      const email = String(localUser.email || "");
-      const canEditPatients = Number(localUser.can_edit_patients ?? 1) === 1;
-      await inviteOrthoWorkspaceMemberByEmail({
-        workspaceId,
-        email,
-        role: (localUser.role || "doctor") as OrthoRole,
-        canEditPatients,
-        fullAppAccess: Number(localUser.full_app_access ?? 0) === 1,
-      });
+  try {
+    const [members, invitations] = await Promise.all([
+      listOrthoWorkspaceMembers(workspaceId),
+      listOrthoPendingInvitations(workspaceId),
+    ]);
+    const knownEmails = new Set<string>();
+    const drive = await import("@/src/utils/storage/google-drive");
+
+    for (const member of members) {
+      const email = String(member.email || "").trim().toLowerCase();
+      if (!email) continue;
+      knownEmails.add(email);
       try {
-        const drive = await import("@/src/utils/storage/google-drive");
-        await drive.sharePatientImagePdfFolderWithEmail(email, canEditPatients);
+        if (member.active) await drive.sharePatientImagePdfFolderWithEmail(email, Boolean(member.can_edit_patients));
+        else await drive.revokePatientImagePdfFolderAccess(email);
       } catch (driveError) {
-        console.warn("[supabase-auth] existing user patient-PDF sharing deferred:", driveError);
+        console.warn("[supabase-auth] existing member patient-PDF permission refresh deferred:", driveError);
       }
-    } catch (error) {
-      console.warn("[supabase-auth] existing local user invitation deferred:", error);
     }
+    for (const invitation of invitations) {
+      const email = String(invitation.email || "").trim().toLowerCase();
+      if (!email) continue;
+      knownEmails.add(email);
+      try {
+        if (invitation.active) await drive.sharePatientImagePdfFolderWithEmail(email, Boolean(invitation.can_edit_patients));
+        else await drive.revokePatientImagePdfFolderAccess(email);
+      } catch (driveError) {
+        console.warn("[supabase-auth] pending invitation patient-PDF permission refresh deferred:", driveError);
+      }
+    }
+
+    const localUsers = db.getAllSync<any>(
+      "SELECT email,role,can_edit_patients,full_app_access FROM users WHERE disabled=0 AND lower(role)!='admin' AND email IS NOT NULL AND trim(email)!=''",
+    );
+    for (const localUser of localUsers) {
+      const email = String(localUser.email || "").trim().toLowerCase();
+      if (!email || knownEmails.has(email)) continue;
+      try {
+        const canEditPatients = Number(localUser.can_edit_patients ?? 1) === 1;
+        await inviteOrthoWorkspaceMemberByEmail({
+          workspaceId,
+          email,
+          role: (localUser.role || "doctor") as OrthoRole,
+          canEditPatients,
+          fullAppAccess: Number(localUser.full_app_access ?? 0) === 1,
+        });
+        knownEmails.add(email);
+        try {
+          await drive.sharePatientImagePdfFolderWithEmail(email, canEditPatients);
+        } catch (driveError) {
+          console.warn("[supabase-auth] new member patient-PDF sharing deferred:", driveError);
+        }
+      } catch (error) {
+        console.warn("[supabase-auth] existing local user invitation deferred:", error);
+      }
+    }
+  } catch (error) {
+    console.warn("[supabase-auth] existing user reconciliation deferred:", error);
   }
 }
 
