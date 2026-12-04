@@ -3,7 +3,7 @@ import * as Crypto from "expo-crypto";
 import { queryClient } from "@/src/query-client";
 import { storage } from "@/src/utils/storage";
 import { db, initializeDatabase } from "@/src/db/database";
-import { linkOrthoLocalAccountToCloud, resumeOrthoCloudSession, signInOrthoCloudUser } from "@/src/auth/supabase-auth";
+import { linkOrthoLocalAccountToCloud, resumeOrthoCloudSession, signInOrthoCloudUser, logoutOrthoCloudSession } from "@/src/auth/supabase-auth";
 
 export type User = { id: string; email: string; name: string; role: "admin" | "doctor" | "staff"; canEditPatients: boolean; fullAppAccess: boolean };
 type AuthState = {
@@ -147,7 +147,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     db.runSync("UPDATE users SET password_hash=? WHERE id=?",[salt+":"+hash,r.id]);
   };
 
-  const logout = async () => { await storage.secureRemove(CURRENT_USER_KEY); setUser(null); queryClient.clear(); };
+  const logout = async () => { await logoutOrthoCloudSession(); await storage.secureRemove(CURRENT_USER_KEY); setUser(null); queryClient.clear(); };
   return <AuthContext.Provider value={{user,initializing,login,signup,resetPassword,logout}}>{children}</AuthContext.Provider>;
 }
 export function useAuth(){ const ctx=useContext(AuthContext); if(!ctx) throw new Error("useAuth must be used within AuthProvider"); return ctx; }
