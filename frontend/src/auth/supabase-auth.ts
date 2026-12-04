@@ -407,3 +407,47 @@ export async function logoutOrthoCloudSession(): Promise<void> {
   await storage.secureRemove(WORKSPACE_KEY);
   await storage.secureRemove(STATUS_KEY);
 }
+
+
+/**
+ * Explicitly connects an existing local administrator to a separate Supabase
+ * cloud identity. This avoids assuming the local/offline password is also the
+ * cloud password. It never edits or deletes local SQLite accounts or records.
+ */
+export async function connectOrthoCloudAdminAccount(emailInput: string, password: string, localAdminName: string): Promise<{ workspaceId: string }> {
+  const email = emailInput.trim().toLowerCase();
+  if (!email || password.length < 6) throw new Error("Enter the cloud account email and password.");
+  const { data: current } = await supabase.auth.getSession();
+  if (current.session?.user?.email?.toLowerCase() !== email) {
+    if (current.session) await supabase.auth.signOut();
+    stopOrthoCloudSync();
+    await storage.secureRemove(WORKSPACE_KEY);
+  }
+  const signedIn = await supabase.auth.signInWithPassword({ email, password });
+  if (signedIn.error || !signedIn.data.user) {
+    throw new Error(signedIn.error?.message || "Could not sign in to the cloud account.");
+  }
+  const cloudUser = signedIn.data.user;
+  await acceptOrthoWorkspaceInvitation();
+  const { data: membership, error } = await supabase
+    .from("workspace_members")
+    .select("workspace_id,role,active")
+    .eq("user_id", cloudUser.id)
+    .eq("active", true)
+    .limit(1)
+    .maybeSingle();
+  if (error) throw error;
+  if (membership && membership.role !== "admin") {
+    throw new Error("This cloud account is already a doctor or staff member. Use an administrator cloud account.");
+  }
+  const workspaceId = membership?.workspace_id
+    ? String(membership.workspace_id)
+    : await createOrthoWorkspace("Ortho Logbook");
+  const deviceId = await getOrthoDeviceId(cloudUser.id);
+  await storage.secureSet(WORKSPACE_KEY, workspaceId);
+  await storage.secureSet(CUTOVER_KEY, true);
+  await storage.secureSet(STATUS_KEY, "connected");
+  await inviteExistingLocalUsers(workspaceId);
+  startOrthoCloudSync(workspaceId, deviceId, "admin", cloudUser.id);
+  return { workspaceId };
+}

@@ -56,6 +56,7 @@ export default function SettingsScreen() {
     { icon: "keypad-outline", label: pinSet ? "Change Admin PIN" : "Set Admin PIN", sub: "Protect exports & settings", to: "/admin-pin", testID: "settings-pin" },
     { icon: "trash-outline", label: "Trash", sub: "Restore deleted app data within 30 days", to: "/trash", testID: "settings-trash" },
     { icon: "sync-outline", label: "Sync & Backup", sub: "Google Drive, phone backup/restore, and staff change approvals", to: "/backup-restore", testID: "settings-sync" },
+    { icon: "cloud-outline", label: "Connect Cloud Account", sub: "Connect the clinic administrator account to Supabase live sync", to: "/connect-cloud", testID: "settings-connect-cloud" },
     { icon: "flask-outline", label: "Lab Test Reference Ranges", sub: "Add, edit or delete male/female ranges for offline OCR checks", to: "/lab-test-settings", testID: "settings-lab-test-ranges" },
     { icon: "mail-outline", label: "Automatic Low Stock Reports", sub: "Scheduled PDF delivery by email and WhatsApp", to: "/low-stock-reports", testID: "settings-low-stock-reports" },
     { icon: "people-outline", label: "User Management", sub: "Add or restrict doctors & staff", to: "/user-management", testID: "settings-users" },
