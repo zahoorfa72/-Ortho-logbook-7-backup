@@ -3,7 +3,7 @@ import * as Crypto from "expo-crypto";
 import { queryClient } from "@/src/query-client";
 import { storage } from "@/src/utils/storage";
 import { db, initializeDatabase } from "@/src/db/database";
-import { linkOrthoLocalAccountToCloud, resumeOrthoCloudSession } from "@/src/auth/supabase-auth";
+import { linkOrthoLocalAccountToCloud, resumeOrthoCloudSession, signInOrthoCloudUser } from "@/src/auth/supabase-auth";
 
 export type User = { id: string; email: string; name: string; role: "admin" | "doctor" | "staff"; canEditPatients: boolean; fullAppAccess: boolean };
 type AuthState = {
@@ -81,8 +81,29 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const login = async (email:string,password:string) => {
     initializeDatabase();
     ensureFullAppAccessColumn();
-    const r=db.getFirstSync<any>("SELECT id,email,name,password_hash,role,can_edit_patients,full_app_access FROM users WHERE email=? AND disabled=0 LIMIT 1",[email.trim().toLowerCase()]);
-    if(!r) throw new Error("Invalid email or password.");
+    const cleanEmail = email.trim().toLowerCase();
+    const r=db.getFirstSync<any>("SELECT id,email,name,password_hash,role,can_edit_patients,full_app_access,disabled FROM users WHERE email=? LIMIT 1",[cleanEmail]);
+    if (r && Number(r.disabled) === 1) throw new Error("This account is disabled. Contact your administrator.");
+    if (!r) {
+      // A staff account may be logging in on a phone that has never stored its
+      // local SQLite profile. Authenticate with Supabase, verify workspace
+      // membership, then create a local offline-capable credential record.
+      const cloud = await signInOrthoCloudUser(cleanEmail, password);
+      const salt = id();
+      const hash = await hashPassword(password, salt);
+      db.runSync(
+        "INSERT INTO users (id,email,name,password_hash,recovery_code,role,can_edit_patients,disabled,created_at,full_app_access) VALUES (?,?,?,?,?,?,?,?,?,?)",
+        [cloud.id, cloud.email, cloud.name, salt + ":" + hash, null, cloud.role, cloud.canEditPatients ? 1 : 0, 0, new Date().toISOString(), cloud.fullAppAccess ? 1 : 0],
+      );
+      const u: User = {
+        id: cloud.id, email: cloud.email, name: cloud.name, role: cloud.role,
+        canEditPatients: cloud.canEditPatients, fullAppAccess: cloud.fullAppAccess,
+      };
+      await storage.secureSet(CURRENT_USER_KEY, u.id);
+      setUser(u);
+      void resumeOrthoCloudSession({ email: u.email, name: u.name, role: u.role });
+      return;
+    }
     const s=r.password_hash.indexOf(":");
     if(s<=0) throw new Error("Invalid account password data.");
     const hash=await hashPassword(password,r.password_hash.slice(0,s));
