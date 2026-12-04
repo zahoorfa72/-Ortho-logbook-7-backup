@@ -64,13 +64,14 @@ const SENSITIVE_FIELD_NAMES = new Set([
   "photouri", "photosjson", "mediauri", "billimage", "attachmentsjson", "billfilesjson",
   "password", "passwordhash", "passphrase", "recoverycode", "token", "accesstoken",
   "refreshtoken", "apikey", "clientid", "clientsecret", "secret", "credential",
-  "credentials", "authorization", "privatekey",
+  "credentials", "authorization", "privatekey", "filepath", "localuri", "imagepath",
+  "imageuri", "documenturi", "attachmenturi", "pdfuri", "fileuri",
 ]);
 function isSensitiveFieldKey(key: string): boolean {
   const normalized = key.toLowerCase().replace(/[^a-z0-9]/g, "");
   return SENSITIVE_FIELD_NAMES.has(normalized) ||
     normalized.endsWith("password") || normalized.endsWith("token") ||
-    normalized.endsWith("secret") || normalized.endsWith("apikey");
+    normalized.endsWith("secret") || normalized.endsWith("apikey") || normalized.endsWith("filepath") || normalized.endsWith("localuri") || normalized.endsWith("imagepath") || normalized.endsWith("imageuri") || normalized.endsWith("fileuri");
 }
 
 function cleanPayload(value: any): any {
