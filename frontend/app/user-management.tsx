@@ -123,7 +123,8 @@ export default function UserManagement() {
       qc.invalidateQueries({ queryKey: ["users"] });
       qc.invalidateQueries({ queryKey: ["ortho-cloud-members"] });
       qc.invalidateQueries({ queryKey: ["ortho-cloud-invitations"] });
-      if (!outcome.cloudSynced) toast("Local access updated. Cloud access update is pending: " + outcome.cloudError, "error");
+      if (outcome.cloudError) toast("Access update needs attention: " + outcome.cloudError, "error");
+      else toast("User access updated.", "success");
     },
     onError: (e: any) => toast(e?.message || "Could not update user.", "error"),
   });
