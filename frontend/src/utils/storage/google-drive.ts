@@ -1142,7 +1142,7 @@ async function findPatientImagePdfFolder(): Promise<any | null> {
 
 export async function sharePatientImagePdfFolderWithEmail(email: string, canEdit = true): Promise<void> {
   const cleanEmail = String(email || "").trim().toLowerCase();
-  if (!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(cleanEmail)) throw new Error("A valid email is required to share patient PDFs.");
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) throw new Error("A valid email is required to share patient PDFs.");
   const folder = await getOrCreatePatientImagePdfFolder();
   const desiredRole = canEdit ? "writer" : "reader";
   const listResponse = await driveRequest(
