@@ -951,7 +951,7 @@ export async function exportUnencryptedBackupData(filter: BackupFilter = { type:
    cache?.photoSources,
    false,
    true,
-   true,
+   false,
  );
  backup.filter = filter;
  return stripDriveOcrText(backup) as BackupData;
