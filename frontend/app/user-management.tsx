@@ -149,7 +149,10 @@ export default function UserManagement() {
 
   const resetPassword = useMutation({
     mutationFn: async (payload: { id: string; email: string; password: string }) => {
-      const result = await api.post(`/users/${payload.id}/reset-password`, { password: payload.password });
+      const localUser = data.find((item) => item.email.toLowerCase() === payload.email.toLowerCase());
+      const result = localUser
+        ? await api.post(`/users/${localUser.id}/reset-password`, { password: payload.password })
+        : null;
       try {
         await resetOrthoCloudMemberPassword(payload.email, payload.password);
         return { result, cloudReset: true, cloudMessage: "" };
@@ -236,6 +239,73 @@ export default function UserManagement() {
                 <View style={[styles.badge, { backgroundColor: colors.surfaceTertiary }]}>
                   <Text style={[styles.badgeText, { color: colors.onSurface }]}>Read-only patients</Text>
                 </View>
+              ) : null}
+            </View>
+            <View style={styles.actions}>
+              {member.user_id !== user?.id ? (
+                <>
+                  <Pressable
+                    onPress={() => setResetTarget({
+                      id: member.user_id, email: member.email, name: member.display_name || member.email,
+                      role: member.role, canEditPatients: member.can_edit_patients,
+                      fullAppAccess: member.full_app_access, disabled: member.active ? 0 : 1,
+                    })}
+                    style={styles.actionBtn}
+                  >
+                    <Ionicons name="key-outline" size={16} color={colors.brandPrimary} />
+                    <Text style={styles.actionText}>Reset password</Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={() => {
+                      const action = member.active
+                        ? setOrthoLocalUserActive(member.email, false)
+                        : inviteOrthoLocalUser({ email: member.email, role: member.role, canEditPatients: member.can_edit_patients, fullAppAccess: member.full_app_access });
+                      void action.then(() => {
+                        qc.invalidateQueries({ queryKey: ["ortho-cloud-members"] });
+                        qc.invalidateQueries({ queryKey: ["ortho-cloud-invitations"] });
+                        toast(member.active ? "Cloud member disabled." : "Cloud member enabled.", "success");
+                      }).catch((error: any) => toast(error?.message || "Could not update cloud member access.", "error"));
+                    }}
+                    style={styles.actionBtn}
+                  >
+                    <Ionicons name={member.active ? "close-circle-outline" : "checkmark-circle-outline"} size={16} color={member.active ? colors.error : colors.brandPrimary} />
+                    <Text style={[styles.actionText, member.active ? { color: colors.error } : undefined]}>{member.active ? "Disable" : "Enable"}</Text>
+                  </Pressable>
+                  {member.active ? (
+                    <>
+                      <Pressable
+                        onPress={() => {
+                          void inviteOrthoLocalUser({
+                            email: member.email, role: member.role,
+                            canEditPatients: member.can_edit_patients, fullAppAccess: !member.full_app_access,
+                          }).then(() => {
+                            qc.invalidateQueries({ queryKey: ["ortho-cloud-members"] });
+                            toast("Cloud full-app permission updated.", "success");
+                          }).catch((error: any) => toast(error?.message || "Could not update permission.", "error"));
+                        }}
+                        style={styles.actionBtn}
+                      >
+                        <Ionicons name={member.full_app_access ? "lock-open-outline" : "lock-closed-outline"} size={16} color={colors.brandPrimary} />
+                        <Text style={styles.actionText}>{member.full_app_access ? "Limit to patients" : "Allow full app"}</Text>
+                      </Pressable>
+                      <Pressable
+                        onPress={() => {
+                          void inviteOrthoLocalUser({
+                            email: member.email, role: member.role,
+                            canEditPatients: !member.can_edit_patients, fullAppAccess: member.full_app_access,
+                          }).then(() => {
+                            qc.invalidateQueries({ queryKey: ["ortho-cloud-members"] });
+                            toast("Patient edit permission updated.", "success");
+                          }).catch((error: any) => toast(error?.message || "Could not update permission.", "error"));
+                        }}
+                        style={styles.actionBtn}
+                      >
+                        <Ionicons name={member.can_edit_patients ? "eye-outline" : "create-outline"} size={16} color={colors.brandPrimary} />
+                        <Text style={styles.actionText}>{member.can_edit_patients ? "Make patients read-only" : "Allow patient edits"}</Text>
+                      </Pressable>
+                    </>
+                  ) : null}
+                </>
               ) : null}
             </View>
           </View>
