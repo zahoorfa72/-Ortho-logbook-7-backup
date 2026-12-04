@@ -4,6 +4,7 @@ import Ionicons from "@react-native-vector-icons/ionicons";
 import { useAuth } from "@/src/auth/AuthContext";
 import { useTheme, fontFamily, fontSize, radius, spacing } from "@/src/theme";
 import { storage } from "@/src/utils/storage";
+import { db } from "@/src/db/database";
 
 type CloudStatus = "connected" | "email_confirmation_required" | "waiting_for_admin_invitation" | "offline_or_unavailable" | "";
 
@@ -12,6 +13,7 @@ export function SupabaseSyncStatus() {
   const { colors } = useTheme();
   const [status, setStatus] = useState<CloudStatus>("");
   const [hasWorkspace, setHasWorkspace] = useState(false);
+  const [localConflictCount, setLocalConflictCount] = useState(0);
 
   const refresh = useCallback(async () => {
     if (!user) { setStatus(""); setHasWorkspace(false); return; }
@@ -21,6 +23,8 @@ export function SupabaseSyncStatus() {
     ]);
     setStatus(String(savedStatus || "") as CloudStatus);
     setHasWorkspace(Boolean(workspaceId));
+    const conflictRow = db.getFirstSync<any>("SELECT COUNT(*) AS count FROM ortho_sync_conflicts WHERE resolved_at IS NULL");
+    setLocalConflictCount(Number(conflictRow?.count || 0));
   }, [user?.id]);
 
   useEffect(() => {
@@ -55,6 +59,12 @@ export function SupabaseSyncStatus() {
   } else if (status === "offline_or_unavailable") {
     message = "Offline mode is available. Cloud sync will connect after an online sign-in.";
     icon = "cloud-offline-outline";
+    color = colors.warning;
+  }
+
+  if (localConflictCount > 0) {
+    message = localConflictCount + " local record conflict(s) are being preserved for review. Do not delete app data.";
+    icon = "alert-circle-outline";
     color = colors.warning;
   }
 
