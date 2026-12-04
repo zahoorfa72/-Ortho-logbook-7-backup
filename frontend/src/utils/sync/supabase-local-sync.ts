@@ -277,7 +277,7 @@ async function pushPendingChanges(workspaceId: string, deviceId: string, role: O
       });
       if (runningWorkspace !== workspaceId) return;
       db.runSync("UPDATE ortho_sync_outbox SET status='submitted',cloud_request_id=? WHERE id=?", [requestId, item.id]);
-      if (role === "admin" && Number(item.auto_approve || 0) === 1) {
+      if (role === "admin" && (Number(item.auto_approve || 0) === 1 || isEmptyCloudBaseline)) {
         const decision = await reviewOrthoChange(requestId, "approve", "Approved by workspace administrator");
         if (decision.status === "approved" && Number.isFinite(Number(decision.version))) {
           db.runSync(
@@ -287,6 +287,12 @@ async function pushPendingChanges(workspaceId: string, deviceId: string, role: O
         }
       }
     } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (/too large|credentials|file paths|unsupported ortho logbook record type/i.test(message)) {
+        db.runSync("UPDATE ortho_sync_outbox SET status='blocked_payload' WHERE id=?", [item.id]);
+        console.warn("[ortho-supabase-sync] record held back because its payload is unsafe or too large:", message);
+        continue;
+      }
       console.warn("[ortho-supabase-sync] pending change remains queued:", error);
       break;
     }
