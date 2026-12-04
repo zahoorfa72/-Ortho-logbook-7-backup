@@ -332,6 +332,36 @@ export async function signInOrthoCloudUser(email: string, password: string): Pro
   };
 }
 
+export async function updateOrthoLocalUserPermissions(input: {
+  email: string;
+  role: OrthoRole;
+  canEditPatients: boolean;
+  fullAppAccess: boolean;
+}): Promise<{ active: boolean; pdfShared: boolean }> {
+  const workspaceId = String(await storage.secureGet(WORKSPACE_KEY, "") || "");
+  if (!workspaceId) throw new Error("No connected Ortho workspace.");
+  const active = await updateOrthoWorkspaceMemberPermissionsByEmail({
+    workspaceId,
+    email: input.email,
+    role: input.role,
+    canEditPatients: input.canEditPatients,
+    fullAppAccess: input.fullAppAccess,
+  });
+  if (!active) {
+    const drive = await import("@/src/utils/storage/google-drive");
+    await drive.revokePatientImagePdfFolderAccess(input.email);
+    return { active: false, pdfShared: true };
+  }
+  try {
+    const drive = await import("@/src/utils/storage/google-drive");
+    await drive.sharePatientImagePdfFolderWithEmail(input.email, input.canEditPatients);
+    return { active: true, pdfShared: true };
+  } catch (error) {
+    console.warn("[supabase-auth] member permissions updated but patient-PDF sharing is pending:", error);
+    return { active: true, pdfShared: false };
+  }
+}
+
 export async function setOrthoLocalUserActive(email: string, active: boolean): Promise<void> {
   const workspaceId = await storage.secureGet(WORKSPACE_KEY, "");
   if (!workspaceId) throw new Error("The administrator must connect this device to the Ortho cloud workspace first.");
