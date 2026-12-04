@@ -101,12 +101,12 @@ export function SupabaseSyncStatus() {
   } else if (internetReachable === true && !hasWorkspace) {
     title = "Internet available";
     message = "Sign in to your cloud account to connect this phone to live sync.";
-    icon = "cloud-check-outline";
+    icon = "cloud-done-outline";
     color = colors.brandPrimary;
   } else if (internetReachable === true && status !== "connected") {
     title = "Reconnecting to cloud";
     message = "Internet is available. Your saved cloud session is reconnecting; local work remains safe.";
-    icon = "cloud-sync-outline";
+    icon = "sync-outline";
     color = colors.warning;
   } else if (internetReachable === true && status === "connected" && hasWorkspace) {
     title = queuedCount > 0 ? "Online · Syncing changes" : "Online · Live sync connected";
@@ -141,13 +141,13 @@ export function SupabaseSyncStatus() {
   }
 
   return (
-    <View style={{ paddingTop: Math.max(insets.top, spacing.sm), paddingHorizontal: spacing.md, paddingBottom: spacing.xs, backgroundColor: colors.background }}>
+    <View style={{ paddingTop: Math.max(insets.top, spacing.sm), paddingHorizontal: spacing.md, paddingBottom: spacing.xs, backgroundColor: colors.surface }}>
       <View style={{ paddingHorizontal: spacing.md, paddingVertical: spacing.sm, borderRadius: radius.lg, borderWidth: 1, borderColor: colors.border, backgroundColor: background, flexDirection: "row", alignItems: "center", gap: spacing.sm }}>
         <View style={{ width: 34, height: 34, borderRadius: 17, alignItems: "center", justifyContent: "center", backgroundColor: colors.surface }}>
           <Ionicons name={icon as any} size={19} color={color} />
         </View>
         <View style={{ flex: 1, minWidth: 0 }}>
-          <Text numberOfLines={1} style={{ color: colors.onSurface, fontFamily: fontFamily.semiBold, fontSize: fontSize.sm }}>{title}</Text>
+          <Text numberOfLines={1} style={{ color: colors.onSurface, fontFamily: fontFamily.semibold, fontSize: fontSize.sm }}>{title}</Text>
           <Text numberOfLines={2} style={{ marginTop: 2, color: colors.muted, fontFamily: fontFamily.regular, fontSize: fontSize.xs, lineHeight: 17 }}>{message}</Text>
         </View>
         <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: color }} />
