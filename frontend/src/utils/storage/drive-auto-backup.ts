@@ -197,7 +197,7 @@ async function runBackup(options: { verifyPatientPdfs?: boolean } = {}): Promise
         setDriveSyncState({
           phase: "error",
           updates: pendingTables.size,
-          message: "Drive sync paused after several failures · reopen the app or tap refresh to retry · local data is safe",
+          message: "Drive backup paused after several failures · reopen the app or tap refresh to retry · local data is safe",
         });
       } else {
         const delay = refreshRequested ? 0 : retryAttempt > 0 ? Math.min(300000, 30000 * (2 ** (retryAttempt - 1))) : DEBOUNCE_MS;
