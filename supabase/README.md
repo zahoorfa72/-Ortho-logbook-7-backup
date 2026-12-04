@@ -45,6 +45,7 @@ These versions are present in the live project and must match the source-control
 - `20261204175125_ortho_logbook_sync_pending_invitation_account_state`
 - `20261204175206_ortho_logbook_disable_all_pending_access_paths`
 - `20261204175212_ortho_logbook_sync_pending_invitation_account_state`
+- `20261204175311_ortho_logbook_final_member_disable_consistency`
 
 The schema is already exposed through the project's PostgREST configuration for the authenticated role. Do not expose it to `anon`.
 
