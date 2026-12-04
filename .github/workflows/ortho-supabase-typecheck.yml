@@ -1,0 +1,35 @@
+name: Ortho Supabase migration typecheck
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "frontend/**"
+      - "supabase/**"
+      - ".github/workflows/ortho-supabase-typecheck.yml"
+  push:
+    branches: [feat/supabase-live-sync-foundation]
+    paths:
+      - "frontend/**"
+      - "supabase/**"
+      - ".github/workflows/ortho-supabase-typecheck.yml"
+
+concurrency:
+  group: ortho-supabase-typecheck-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  typecheck:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: yarn install --ignore-scripts
+      - name: TypeScript check
+        working-directory: frontend
+        run: npx tsc --noEmit
