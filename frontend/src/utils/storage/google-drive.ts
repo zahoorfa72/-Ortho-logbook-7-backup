@@ -1207,6 +1207,37 @@ async function getOrCreatePatientImagePdfFolder(): Promise<any> {
   if (!created?.id || created.mimeType !== DRIVE_FOLDER_MIME) throw new Error("Google Drive did not confirm the separate Patient Image PDFs folder.");
   return created;
 }
+
+/** Subfolder under Patient Image PDFs named with the patient name (and MR when present). */
+async function getOrCreatePatientNamedPdfFolder(patientName: string, mrNo: string, parentFolderId: string): Promise<any> {
+  const safe = (value: string) => String(value || "")
+    .replace(/[\\/:*?"<>|]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 80) || "Patient";
+  const folderName = safe(patientName) + (mrNo ? " - MR-" + safe(mrNo) : "");
+  const q = encodeURIComponent(
+    "'" + escapeDriveQuery(parentFolderId) + "' in parents and name = '" + escapeDriveQuery(folderName) +
+    "' and mimeType = '" + DRIVE_FOLDER_MIME + "' and trashed = false"
+  );
+  const listed = await driveRequest(DRIVE_API + "?q=" + q + "&spaces=drive&pageSize=5&fields=files(id,name,mimeType,parents)");
+  const data = await listed.json();
+  const hit = Array.isArray(data?.files) ? data.files.find((f: any) => f?.id && f.mimeType === DRIVE_FOLDER_MIME) : null;
+  if (hit?.id) return hit;
+  const response = await driveRequest(DRIVE_API + "?fields=id,name,mimeType,parents", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      name: folderName,
+      mimeType: DRIVE_FOLDER_MIME,
+      parents: [parentFolderId],
+    }),
+  });
+  const created = await response.json();
+  if (!created?.id || created.mimeType !== DRIVE_FOLDER_MIME) {
+    throw new Error("Google Drive did not create the patient PDF folder for " + folderName + ".");
+  }
+  return created;
+}
 async function findPatientPdfInFolder(fileName: string, folderId: string): Promise<any | null> {
   const q = encodeURIComponent("'" + escapeDriveQuery(folderId) + "' in parents and name = '" + escapeDriveQuery(fileName) + "' and trashed = false");
   const response = await driveRequest(DRIVE_API + "?q=" + q + "&spaces=drive&pageSize=50&orderBy=modifiedTime%20desc&includeItemsFromAllDrives=true&supportsAllDrives=true&fields=files(id,name,mimeType,size,modifiedTime,parents,appProperties)");
@@ -1305,10 +1336,37 @@ async function uploadPatientPdf(archive: PatientImageArchive, folderId: string, 
 }
 export async function ensurePatientImagePdfOnDrive(patientId: string, onProgress?: (stage: string) => void): Promise<{ fileId: string; fileName: string; url: string }> {
   return queueDriveOperation(async () => {
-    const archive = await archivePatientImagesForPatient(patientId, onProgress);
+    let archive: Awaited<ReturnType<typeof archivePatientImagesForPatient>>;
+    try {
+      archive = await archivePatientImagesForPatient(patientId, onProgress);
+    } catch (error: any) {
+      const msg = String(error?.message || error || "");
+      if (/no images|no locally available images|empty PDF was created|No patient images/i.test(msg)) {
+        onProgress?.("No patient images on this phone — existing Drive PDF left unchanged.");
+        throw new Error("This patient has no images. The Google Drive PDF was not changed.");
+      }
+      throw error;
+    }
+    // Zero images: never create, replace, or touch the existing Drive PDF.
+    if (!archive || Number(archive.imageCount || 0) <= 0) {
+      onProgress?.("No patient images on this phone — existing Drive PDF left unchanged.");
+      if (archive?.driveFileId) {
+        return {
+          fileId: String(archive.driveFileId),
+          fileName: String(archive.fileName || ""),
+          url: "https://drive.google.com/file/d/" + encodeURIComponent(String(archive.driveFileId)) + "/view",
+        };
+      }
+      throw new Error("This patient has no images. The Google Drive PDF was not changed.");
+    }
     onProgress?.("Checking the Patient Image PDFs folder in Google Drive…");
-    const folder = await getOrCreatePatientImagePdfFolder();
-    const folderId = String(folder.id);
+    const rootFolder = await getOrCreatePatientImagePdfFolder();
+    const namedFolder = await getOrCreatePatientNamedPdfFolder(
+      String(archive.patientName || "Patient"),
+      String(archive.mrNo || ""),
+      String(rootFolder.id),
+    );
+    const folderId = String(namedFolder.id);
     const local = await FileSystem.getInfoAsync(archive.localUri);
     if (!local.exists || Number(local.size || 0) < 8) throw new Error("The patient's local PDF is missing or empty.");
     let remote: any = null;

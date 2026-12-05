@@ -311,6 +311,8 @@ const ORTHO_SYNC_TABLES: OrthoSyncTable[] = [
 ];
 
 function initializeOrthoSyncOutbox() {
+  // Never leave change triggers permanently muted after a partial seed/crash.
+  try { db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES('ortho_sync_suppressed','0')"); } catch {}
   db.execSync(`
     CREATE TABLE IF NOT EXISTS ortho_sync_outbox (
       id INTEGER PRIMARY KEY AUTOINCREMENT,

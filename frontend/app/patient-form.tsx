@@ -29,6 +29,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { api } from "@/src/api/client";
 import { checkAndSendImmediateLowStockAlerts } from "@/src/utils/low-stock-auto-report";
 import { triggerAutomaticDriveBackup } from "@/src/utils/storage/drive-auto-backup";
+import { refreshOrthoCloudSync } from "@/src/utils/sync/supabase-local-sync";
 import { useAuth } from "@/src/auth/AuthContext";
 import { AutocompleteField, type Suggestion } from "@/src/components/AutocompleteField";
 import { Field } from "@/src/components/Field";
@@ -1925,6 +1926,7 @@ export default function PatientForm() {
         triggerAutomaticDriveBackup("inventory");
         triggerAutomaticDriveBackup("inventoryMovements");
       } catch {}
+      try { refreshOrthoCloudSync(); } catch {}
       // New and edited patients with images immediately get a per-patient PDF
       // and a verified Drive upload. No-image patients leave any old Drive PDF untouched.
       const savedImageCount = Array.isArray(p.photos) ? p.photos.length : 0;

@@ -309,7 +309,9 @@ async function pushPendingChanges(workspaceId: string, deviceId: string, role: O
         continue;
       }
       console.warn("[ortho-supabase-sync] pending change remains queued:", error);
-      break;
+      // Continue with other pending rows. A single network/RPC failure must not
+      // block every later patient or inventory change in the outbox.
+      continue;
     }
   }
 }
@@ -474,6 +476,11 @@ async function runSync(workspaceId: string, deviceId: string, userId: string) {
   syncInFlight = (async () => {
     try {
       if (runningWorkspace !== workspaceId) return;
+      // A crash mid-seed can leave triggers suppressed forever, so no new
+      // patient/inventory rows ever enter the outbox. Always clear on sync.
+      try {
+        db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES('ortho_sync_suppressed','0')");
+      } catch {}
       const { data: membership, error: membershipError } = await supabase
         .from("workspace_members")
         .select("role,can_edit_patients,full_app_access,active")
