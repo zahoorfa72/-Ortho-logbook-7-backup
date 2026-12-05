@@ -5,7 +5,7 @@ import { useAuth } from "@/src/auth/AuthContext";
 import { useTheme, fontFamily, fontSize, radius, spacing } from "@/src/theme";
 import { storage } from "@/src/utils/storage";
 import { supabase } from "@/src/lib/supabase";
-import { reviewOrthoChange } from "@/src/utils/sync/supabase-sync";
+import { listOrthoWorkspaceMembers, reviewOrthoChange } from "@/src/utils/sync/supabase-sync";
 import { forceResolveOrthoConflict } from "@/src/utils/sync/supabase-conflicts";
 import { refreshOrthoCloudSync } from "@/src/utils/sync/supabase-local-sync";
 
@@ -13,6 +13,7 @@ export function SupabaseChangeApprovalAlert() {
   const { user } = useAuth();
   const { colors } = useTheme();
   const [request, setRequest] = useState<any>(null);
+  const [requesterName, setRequesterName] = useState("");
   const [busy, setBusy] = useState(false);
   const [refreshError, setRefreshError] = useState(false);
   const [actionError, setActionError] = useState("");
@@ -40,6 +41,14 @@ export function SupabaseChangeApprovalAlert() {
         if (!data) setActionError("");
       }
       if (data?.id) {
+        // Resolve the requester's auth ID to a human-readable workspace member.
+        try {
+          const members = await listOrthoWorkspaceMembers(workspaceId);
+          const requester = members.find(member => member.user_id === String(data.requested_by || ""));
+          if (mounted.current) setRequesterName(String(requester?.display_name || requester?.email || "Team member").trim());
+        } catch {
+          if (mounted.current) setRequesterName("Team member");
+        }
         const createdAt = new Date(String(data.created_at || "")).getTime();
         const reminderKey = "ortho_supabase_approval_reminder_v1:" + String(data.id);
         const lastReminder = Number(await storage.secureGet(reminderKey, "0") || 0);
@@ -58,6 +67,7 @@ export function SupabaseChangeApprovalAlert() {
       // The server row is untouched; the next poll retries and restores the banner if still pending.
       if (mounted.current) {
         setRequest(null);
+        setRequesterName("");
         setRefreshError(true);
       }
       console.warn("[supabase-approval] request check failed:", error);
@@ -91,6 +101,7 @@ export function SupabaseChangeApprovalAlert() {
         setRequest({ ...request, status: "conflict", review_note: "This record changed on another phone. Review the latest data before forcing approval." });
       } else {
         setRequest(null);
+        setRequesterName("");
         setActionError("");
         setRefreshError(false);
         refreshOrthoCloudSync();
@@ -138,6 +149,7 @@ export function SupabaseChangeApprovalAlert() {
       </View>
       <Text style={{ fontFamily: fontFamily.regular, fontSize: fontSize.sm, color: colors.onSurface }}>
         {conflict ? "This item has a newer version on another device." : "A team member submitted a change for approval."}
+        {"\n"}Submitted by: {requesterName || "Team member"}
         {"\n"}Record: {String(request.entity_type)} · {String(request.entity_id)}
       </Text>
       {request.review_note ? <Text style={{ fontFamily: fontFamily.regular, fontSize: fontSize.xs, color: colors.muted }}>{String(request.review_note)}</Text> : null}
