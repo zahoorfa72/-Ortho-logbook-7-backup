@@ -1013,7 +1013,7 @@ export const api = {
       db.withTransactionSync(()=>{
         const trashReceipt = db.getFirstSync<any>("SELECT * FROM stock_receipts WHERE id=? LIMIT 1",[rid]);
         if (trashReceipt) addTrashEntry("stock-receipt", "Received stock: " + (trashReceipt.category || trashReceipt.name || trashReceipt.size || rid),
-          { stock_receipts: [trashReceipt], _stockAdjustment: inventory ? { inventoryId: String(trashReceipt.inventory_id), quantity: qty } : null }, uid);
+          { stock_receipts: [trashReceipt], _stockAdjustment: inventory ? { inventoryId: String(trashReceipt.inventory_id), quantity: qty } : undefined }, uid);
         // The shared invoice is stored once on the first row of a batch. If that
         // item line is removed while other lines remain, move the files to the
         // next line before deleting it so the entry-level invoice is preserved.
