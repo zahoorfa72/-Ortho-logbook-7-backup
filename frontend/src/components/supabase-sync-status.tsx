@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Animated, AppState, PanResponder, Text, View, useWindowDimensions } from "react-native";
+import { Animated, AppState, InteractionManager, PanResponder, Text, View, useWindowDimensions } from "react-native";
 import Ionicons from "@react-native-vector-icons/ionicons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAuth } from "@/src/auth/AuthContext";
@@ -27,6 +27,7 @@ export function SupabaseSyncStatus() {
   const [queuedCount, setQueuedCount] = useState(0);
   const [submittedCount, setSubmittedCount] = useState(0);
   const [pendingPdfCount, setPendingPdfCount] = useState(0);
+  const connectionCheckInFlight = useRef(false);
 
   const refresh = useCallback(async () => {
     if (!user) {
@@ -57,22 +58,51 @@ export function SupabaseSyncStatus() {
   }, [user?.id]);
 
   const checkConnection = useCallback(async () => {
-    if (!user) return;
-    const reachable = await checkSupabaseReachability();
-    setInternetReachable(reachable);
-    if (reachable) refreshOrthoCloudSync();
+    if (!user || connectionCheckInFlight.current) return;
+    connectionCheckInFlight.current = true;
+    try {
+      const reachable = await checkSupabaseReachability();
+      setInternetReachable(reachable);
+      if (reachable) {
+        try { refreshOrthoCloudSync(); }
+        catch (error) { console.warn("[supabase-status] background sync deferred:", error); }
+      }
+    } catch (error) {
+      console.warn("[supabase-status] cloud check deferred:", error);
+      setInternetReachable(false);
+    } finally {
+      connectionCheckInFlight.current = false;
+    }
   }, [user?.id]);
 
   useEffect(() => {
     if (!user) return;
-    void refresh();
-    void checkConnection();
-    const statusTimer = setInterval(() => { void refresh(); }, 5_000);
-    const connectionTimer = setInterval(() => { void checkConnection(); }, 15_000);
-    const subscription = AppState.addEventListener("change", state => {
-      if (state === "active") { void refresh(); void checkConnection(); }
+    let active = true;
+    // Do not start network/status work during the first render. The logbook and
+    // locally saved records get priority; cloud status refreshes immediately
+    // after interactions and then continues in the background.
+    const initialTask = InteractionManager.runAfterInteractions(() => {
+      if (!active) return;
+      void refresh().catch(error => console.warn("[supabase-status] local status refresh deferred:", error));
+      void checkConnection();
     });
-    return () => { clearInterval(statusTimer); clearInterval(connectionTimer); subscription.remove(); };
+    const statusTimer = setInterval(() => {
+      void refresh().catch(error => console.warn("[supabase-status] local status refresh deferred:", error));
+    }, 10_000);
+    const connectionTimer = setInterval(() => { void checkConnection(); }, 30_000);
+    const subscription = AppState.addEventListener("change", state => {
+      if (state === "active") {
+        void refresh().catch(error => console.warn("[supabase-status] local status refresh deferred:", error));
+        void checkConnection();
+      }
+    });
+    return () => {
+      active = false;
+      initialTask.cancel();
+      clearInterval(statusTimer);
+      clearInterval(connectionTimer);
+      subscription.remove();
+    };
   }, [refresh, checkConnection, user?.id]);
 
   const panResponder = useRef(PanResponder.create({
