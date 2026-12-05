@@ -1489,6 +1489,20 @@ export default function PatientForm() {
     }
   };
 
+  // Create/update the stable per-patient PDF immediately after an image-bearing
+  // patient change. The local archive is saved before Drive is contacted, so an
+  // offline upload can be retried by the normal automatic Drive backup.
+  const uploadCurrentPatientImagesToDrive = async (patientId: string, imageCount: number) => {
+    if (!patientId || imageCount <= 0) return; // Never replace a valid PDF with an empty one.
+    try {
+      await ensurePatientImagePdfOnDrive(patientId);
+      toast("Patient image PDF uploaded and verified in the Google Drive Patient Image PDFs folder.", "success");
+    } catch (error: any) {
+      toast("Patient data and images are saved on this phone. PDF upload to Google Drive is pending and will retry: " +
+        String(error?.message || error), "info");
+    }
+  };
+
   const removePhoto = async (idx: number) => {
     // Persist removals to the patient record immediately. A UI-only setP()
     // left the old photos in storage, so they reappeared when the record was
@@ -1517,6 +1531,8 @@ export default function PatientForm() {
           qc.invalidateQueries({ queryKey: ["patients"] }),
         ]);
         toast("Image removed from this patient record.", "success");
+        triggerAutomaticDriveBackup("patients");
+        if (photos.length > 0) void uploadCurrentPatientImagesToDrive(String(id), photos.length);
       } catch (error: any) {
         toast(error?.message || "Could not remove image. The patient record was not changed.", "error");
       } finally {
@@ -1548,15 +1564,11 @@ export default function PatientForm() {
         { text: "Approve PDF update", style: "destructive", onPress: () => { void (async () => {
           setPhotoBusy(true);
           try {
-            if (p.photos.length) {
-              await archivePatientImagesForPatient(patientId);
-              await uploadPatientImageArchivesToDrive();
-            } else {
-              // This explicit admin approval is the only flow allowed to replace
-              // an existing Drive image PDF with a documented zero-image PDF.
-              await archivePatientImagesForPatient(patientId, undefined, true);
-              await ensurePatientImagePdfOnDrive(patientId);
+            if (!p.photos.length) {
+              // A missing image set must never replace or delete a previously valid PDF.
+              throw new Error("This patient has no images. The existing Google Drive PDF was left unchanged.");
             }
+            await ensurePatientImagePdfOnDrive(patientId);
             const latest = await getPatientImageArchive(patientId);
             setPatientArchiveAvailable(!!latest);
             setPatientArchiveOnDrive(!!latest?.driveFileId);
@@ -1826,6 +1838,10 @@ export default function PatientForm() {
         ),
         photoUri: updatedPhotoUri,
       }));
+      if (isEdit && id) {
+        triggerAutomaticDriveBackup("patients");
+        if (updatedPhotos.length > 0) void uploadCurrentPatientImagesToDrive(String(id), updatedPhotos.length);
+      }
       toast(isEdit && id
         ? "Photo changes saved to this patient record."
         : "Photo changes saved. Save the patient record to keep them.", "success");
@@ -1909,6 +1925,11 @@ export default function PatientForm() {
         triggerAutomaticDriveBackup("inventory");
         triggerAutomaticDriveBackup("inventoryMovements");
       } catch {}
+      // New and edited patients with images immediately get a per-patient PDF
+      // and a verified Drive upload. No-image patients leave any old Drive PDF untouched.
+      if (savedPatient?.id && Array.isArray(p.photos) && p.photos.length > 0) {
+        void uploadCurrentPatientImagesToDrive(String(savedPatient.id), p.photos.length);
+      }
       if (!isEdit && savedPatient?.id) {
         try {
           const queueKey = "ortho_lab_ocr_new_patient_queue_v1";
