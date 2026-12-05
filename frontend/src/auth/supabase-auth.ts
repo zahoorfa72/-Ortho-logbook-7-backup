@@ -147,7 +147,6 @@ export async function resumeOrthoCloudSession(identity: LocalCloudIdentity): Pro
     // If the phone is offline, the worker keeps retrying until connectivity returns.
     if (cachedWorkspace) {
       await storage.secureSet(CUTOVER_KEY, true);
-      await storage.secureSet(CUTOVER_KEY, true);
       startOrthoCloudSync(cachedWorkspace, deviceId, identity.role, sessionUser.id);
     }
 
