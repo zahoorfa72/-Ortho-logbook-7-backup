@@ -104,7 +104,26 @@ export default function UserManagement() {
     onError: (e: any) => toast(e?.message || "Could not create user.", "error"),
   });
 
+
+  const deleteUser = useMutation({
+    mutationFn: async (u: User) => {
+      await api.del("/users/" + u.id);
+      try {
+        await setOrthoLocalUserActive(u.email, false);
+      } catch {}
+      return u;
+    },
+    onSuccess: (u) => {
+      qc.invalidateQueries({ queryKey: ["users"] });
+      qc.invalidateQueries({ queryKey: ["ortho-cloud-members"] });
+      qc.invalidateQueries({ queryKey: ["ortho-cloud-invitations"] });
+      toast(`Deleted ${u.name || u.email}.`, "success");
+    },
+    onError: (error: any) => toast(error?.message || "Could not delete user.", "error"),
+  });
+
   const toggleDisabled = useMutation({
+
     mutationFn: async (u: User) => {
       const disabled = !u.disabled;
       const result = await api.put("/users/" + u.id, { ...u, disabled });
@@ -393,10 +412,29 @@ export default function UserManagement() {
                 </Pressable>
               ) : null}
               {u.id !== user.id ? (
+                <>
                 <Pressable onPress={() => toggleDisabled.mutate(u)} style={styles.actionBtn} testID={`toggle-${u.id}`}>
                   <Ionicons name={u.disabled ? "checkmark-circle-outline" : "close-circle-outline"} size={16} color={u.disabled ? colors.brandPrimary : colors.error} />
                   <Text style={[styles.actionText, u.disabled ? undefined : { color: colors.error }]}>{u.disabled ? "Enable" : "Disable"}</Text>
                 </Pressable>
+                <Pressable
+                  onPress={() => {
+                    Alert.alert(
+                      "Delete user?",
+                      `Permanently remove ${u.name || u.email} from this phone. Cloud access is disabled when online.`,
+                      [
+                        { text: "Cancel", style: "cancel" },
+                        { text: "Delete", style: "destructive", onPress: () => deleteUser.mutate(u) },
+                      ],
+                    );
+                  }}
+                  style={styles.actionBtn}
+                  testID={`delete-${u.id}`}
+                >
+                  <Ionicons name="trash-outline" size={16} color={colors.error} />
+                  <Text style={[styles.actionText, { color: colors.error }]}>Delete</Text>
+                </Pressable>
+                </>
               ) : null}
             </View>
           </View>

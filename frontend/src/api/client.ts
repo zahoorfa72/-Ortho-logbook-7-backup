@@ -1145,37 +1145,59 @@ export const api = {
           // Merge into an existing inventory row whenever category/name + size + unit
           // already exist. Never create a duplicate variant for the same plate/size.
           const norm = (value: unknown) => String(value ?? "").trim().replace(/\s+/g, " ").toLowerCase();
+          const normUnit = (value: unknown) => {
+            const u = norm(value) || "pcs";
+            if (u === "pc" || u === "piece" || u === "pieces" || u === "unit" || u === "units") return "pcs";
+            return u;
+          };
           const nSize = norm(size);
-          const nUnit = norm(unit) || "pcs";
+          const nUnit = normUnit(unit);
           const nCat = norm(categoryName);
           let existing=db.getFirstSync<any>(
             `SELECT i.* FROM inventory i
              LEFT JOIN inventory_categories c ON c.id=i.category_id
-             WHERE LOWER(TRIM(COALESCE(i.unit,'pcs')))=?
-               AND LOWER(TRIM(COALESCE(i.size,'')))=?
+             WHERE LOWER(REPLACE(TRIM(COALESCE(i.unit,'pcs')),' ','')) IN (?, 'pc', 'piece', 'pieces')
+               AND LOWER(REPLACE(TRIM(COALESCE(i.size,'')),' ',''))=REPLACE(?,' ','')
                AND (
                  i.category_id=?
-                 OR LOWER(TRIM(COALESCE(NULLIF(i.category,''),c.name,'')))=?
-                 OR LOWER(TRIM(COALESCE(i.name,'')))=?
+                 OR LOWER(REPLACE(TRIM(COALESCE(NULLIF(i.category,''),c.name,'')),' ',''))=REPLACE(?,' ','')
+                 OR LOWER(REPLACE(TRIM(COALESCE(i.name,'')),' ',''))=REPLACE(?,' ','')
                )
              ORDER BY CASE WHEN i.category_id=? THEN 0 ELSE 1 END, i.id
              LIMIT 1`,
             [nUnit, nSize, categoryId, nCat, nCat, categoryId],
           );
-          // Legacy rows sometimes store the plate type in name and leave size empty
-          // or store the size text in name with category matching.
           if(!existing && nSize){
             existing=db.getFirstSync<any>(
               `SELECT i.* FROM inventory i
                LEFT JOIN inventory_categories c ON c.id=i.category_id
-               WHERE LOWER(TRIM(COALESCE(i.unit,'pcs')))=?
+               WHERE LOWER(REPLACE(TRIM(COALESCE(i.unit,'pcs')),' ','')) IN (?, 'pc', 'piece', 'pieces')
                  AND (
-                   (LOWER(TRIM(COALESCE(i.name,'')))=? AND (i.category_id=? OR LOWER(TRIM(COALESCE(NULLIF(i.category,''),c.name,'')))=?))
-                   OR (LOWER(TRIM(COALESCE(i.name,'')))=? AND LOWER(TRIM(COALESCE(i.size,'')))=?)
+                   (LOWER(REPLACE(TRIM(COALESCE(i.name,'')),' ',''))=REPLACE(?,' ','') AND (i.category_id=? OR LOWER(REPLACE(TRIM(COALESCE(NULLIF(i.category,''),c.name,'')),' ',''))=REPLACE(?,' ','')))
+                   OR (LOWER(REPLACE(TRIM(COALESCE(i.name,'')),' ',''))=REPLACE(?,' ','') AND LOWER(REPLACE(TRIM(COALESCE(i.size,'')),' ',''))=REPLACE(?,' ',''))
                  )
                ORDER BY i.id LIMIT 1`,
               [nUnit, nCat, categoryId, nCat, nCat, nSize],
             );
+          }
+          // Final JS scan — SQL collation/spacing differences used to create duplicates.
+          if (!existing) {
+            const rows = db.getAllSync<any>(
+              `SELECT i.*, c.name AS category_name FROM inventory i
+               LEFT JOIN inventory_categories c ON c.id=i.category_id`,
+            );
+            existing = rows.find((row: any) => {
+              const rowUnit = normUnit(row.unit);
+              const rowSize = norm(row.size);
+              const rowCat = norm(row.category || row.category_name || "");
+              const rowName = norm(row.name);
+              if (rowUnit !== nUnit) return false;
+              if (rowSize === nSize && (rowCat === nCat || rowName === nCat || String(row.category_id || "") === categoryId)) return true;
+              if (!rowSize && nSize && rowName === nSize && (rowCat === nCat || String(row.category_id || "") === categoryId)) return true;
+              if (rowName === nCat && rowSize === nSize) return true;
+              if (rowName === nSize && rowCat === nCat) return true;
+              return false;
+            }) || null;
           }
           let inventoryId: string = "";
           if(existing){
@@ -1626,6 +1648,23 @@ syncLowStockState(targetId, quantity, minimumStock);
   async del<T = any>(path: string): Promise<T> {
     initializeDatabase();
     const normalizedPath = normalizeRoute(path);
+    const userDeleteMatch = normalizedPath.match(/^\/users\/(.+)$/);
+    if (userDeleteMatch) {
+      await requireAdmin();
+      const targetId = decodeURIComponent(userDeleteMatch[1]);
+      const me = await currentUser();
+      if (String(me) === String(targetId)) throw new Error("You cannot delete your own administrator account.");
+      const target = db.getFirstSync<any>("SELECT id,email,role FROM users WHERE id=? LIMIT 1", [targetId]);
+      if (!target) throw new Error("User not found.");
+      db.runSync("UPDATE users SET disabled=1 WHERE id=?", [targetId]);
+      try {
+        const { setOrthoLocalUserActive } = await import("@/src/auth/supabase-auth");
+        if (target.email) await setOrthoLocalUserActive(String(target.email), false);
+      } catch {}
+      db.runSync("DELETE FROM users WHERE id=?", [targetId]);
+      removeCachedRowsById([targetId], [["users"]]);
+      return { ok: true, id: targetId } as any;
+    }
     const trashMatch = normalizedPath.match(/^\/trash\/(.+)$/);
     if (trashMatch) {
       await requireAdmin();
