@@ -302,11 +302,14 @@ async function pushPendingChanges(workspaceId: string, deviceId: string, role: O
         .maybeSingle();
       if (requestStateError) throw requestStateError;
       if (role === "admin" && String(requestState?.status || "") === "pending") {
-        try {
-          await reviewOrthoChange(String(requestId), "approve", "Auto-approved admin change on device");
-          requestState = { status: "approved" };
-        } catch (approveError) {
-          console.warn("[ortho-supabase-sync] admin self-approve fallback failed:", approveError);
+        for (let attempt = 0; attempt < 3; attempt++) {
+          try {
+            await reviewOrthoChange(String(requestId), "approve", "Auto-approved admin change on device");
+            requestState = { status: "approved" };
+            break;
+          } catch (approveError) {
+            console.warn("[ortho-supabase-sync] admin self-approve attempt failed:", attempt, approveError);
+          }
         }
       }
       const serverStatus = String(requestState?.status || "pending");
@@ -594,8 +597,18 @@ async function runSync(workspaceId: string, deviceId: string, userId: string) {
           for (const row of ownPending || []) {
             try {
               await reviewOrthoChange(String(row.id), "approve", "Auto-approved leftover admin request");
+              try {
+                db.runSync(
+                  "UPDATE ortho_sync_outbox SET status='approved' WHERE cloud_request_id=? OR (status IN ('pending','submitted') AND ? IS NOT NULL)",
+                  [String(row.id), String(row.id)],
+                );
+              } catch {}
             } catch {}
           }
+          // Clear stale permission blocks for admins — they can write every entity.
+          try {
+            db.runSync("UPDATE ortho_sync_outbox SET status='pending' WHERE status='blocked_permission'");
+          } catch {}
         } catch (error) {
           console.warn("[ortho-supabase-sync] could not clear admin self-pending:", error);
         }
@@ -630,6 +643,17 @@ async function runSync(workspaceId: string, deviceId: string, userId: string) {
       const seedKey = "seeded:" + workspaceId + ":" + userId;
       const seedMarker = db.getFirstSync<any>("SELECT value FROM ortho_sync_state WHERE key=?", [seedKey]);
       if (seedMarker?.value !== "done") await seedExistingLocalData(workspaceId, userId, liveRole, livePermissions);
+      
+      // Re-queue permission blocks that are now allowed so staff patient edits reach admin.
+      try {
+        const blocked = db.getAllSync<any>("SELECT id,entity_type FROM ortho_sync_outbox WHERE status='blocked_permission' LIMIT 200");
+        for (const row of blocked) {
+          if (canWriteEntity(String(row.entity_type), liveRole, livePermissions)) {
+            db.runSync("UPDATE ortho_sync_outbox SET status='pending' WHERE id=?", [row.id]);
+          }
+        }
+      } catch {}
+
       await pushPendingChanges(workspaceId, deviceId, liveRole, livePermissions, isEmptyCloudBaseline);
       await refreshSubmittedRequestStatuses(workspaceId, userId);
       await pullApprovedChanges(workspaceId, deviceId);

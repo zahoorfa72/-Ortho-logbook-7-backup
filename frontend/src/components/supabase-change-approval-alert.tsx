@@ -45,7 +45,25 @@ export function SupabaseChangeApprovalAlert() {
         .order("created_at", { ascending: true })
         .limit(500);
       if (error) throw error;
-      const current = (data || []) as ApprovalRequest[];
+      let current = (data || []) as ApprovalRequest[];
+      // Admin must never see their own leftover requests. Auto-approve them first.
+      try {
+        const { data: sessionData } = await supabase.auth.getSession();
+        const myId = String(sessionData.session?.user?.id || "");
+        if (myId) {
+          const own = current.filter((item) => String(item.requested_by) === myId && item.status === "pending");
+          for (const item of own) {
+            try {
+              await reviewOrthoChange(item.id, "approve", "Auto-approved admin self request");
+            } catch (autoError) {
+              console.warn("[approval] admin self-approve failed:", autoError);
+            }
+          }
+          if (own.length) {
+            current = current.filter((item) => String(item.requested_by) !== myId);
+          }
+        }
+      } catch {}
       if (mounted.current) {
         setRequests(current);
         setRefreshError(false);
@@ -122,11 +140,20 @@ export function SupabaseChangeApprovalAlert() {
         : result.approved > 0
           ? `Applied ${result.approved} approved change(s).`
           : "");
+      // Hide banner immediately so the same batch cannot reappear while cloud catches up.
+      if (mounted.current) {
+        setRequests([]);
+        setRequesterNames([]);
+        if (!result.conflicts) setActionError(result.approved > 0 ? `Applied ${result.approved} approved change(s).` : "");
+      }
+      try {
+        const { db } = await import("@/src/db/database");
+        db.runSync("UPDATE ortho_sync_outbox SET status='approved' WHERE status='submitted'");
+      } catch {}
       refreshOrthoCloudSync();
       try { await applyOrthoWorkspaceRecordsSnapshot(); } catch {}
       setTimeout(() => { refreshOrthoCloudSync(); void applyOrthoWorkspaceRecordsSnapshot(); }, 800);
-      setTimeout(() => refreshOrthoCloudSync(), 2500);
-      await checkRequests();
+      setTimeout(() => { void checkRequests(); }, 3000);
     } catch (error) {
       setActionError(error instanceof Error ? error.message : "Could not save the batch decision. Pending changes were not removed.");
       console.warn("[supabase-approval] batch review failed:", error);

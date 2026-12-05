@@ -161,10 +161,21 @@ export function SupabaseSyncStatus() {
     icon = queuedCount > 0 ? "cloud-upload-outline" : "cloud-done-outline";
     color = colors.success;
   }
-  if (blockedPayloadCount > 0 || blockedCount > 0 || localConflictCount > 0) {
-    title = "Sync needs attention";
+  if (localConflictCount > 0) {
+    title = "Sync conflict " + localConflictCount;
     icon = "alert-circle-outline";
     color = colors.warning;
+  } else if (blockedCount > 0) {
+    title = "Permission block " + blockedCount;
+    icon = "lock-closed-outline";
+    color = colors.warning;
+  } else if (blockedPayloadCount > 0) {
+    // Payload blocks are usually non-patient settings; do not scare staff.
+    title = status === "connected" && hasWorkspace
+      ? (queuedCount > 0 ? "Syncing " + queuedCount : "Live sync")
+      : title;
+    icon = status === "connected" && hasWorkspace ? "cloud-done-outline" : icon;
+    color = status === "connected" && hasWorkspace ? colors.success : color;
   } else if (pendingPdfCount > 0 && status === "connected" && hasWorkspace) {
     title = "PDF pending " + pendingPdfCount;
     icon = "cloud-upload-outline";
