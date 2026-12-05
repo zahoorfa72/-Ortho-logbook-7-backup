@@ -1,0 +1,34 @@
+name: Fix schema invite stock
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/fix-schema-invite-stock.yml
+      - scripts/fix_schema_invite_stock.py
+
+permissions:
+  contents: write
+
+concurrency:
+  group: fix-schema-invite-stock
+  cancel-in-progress: true
+
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+      - run: python3 scripts/fix_schema_invite_stock.py
+      - name: Commit
+        run: |
+          set -euo pipefail
+          if git diff --quiet -- frontend supabase/migrations; then echo No change; exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add frontend supabase/migrations
+          git commit -m "fix: schema grants, cloud members UI, recover missing stock receipts"
+          git push
