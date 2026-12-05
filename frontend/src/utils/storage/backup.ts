@@ -1233,7 +1233,7 @@ export async function exportIncrementalBackupData(changedTables: string[], onPro
  // any inventory/receipt table changes. This prevents stale stock balances and
  // missing daily receiving entries in the shared backup.
  const inventorySyncGroup = [
-  "inventoryCategories", "inventory", "inventoryMovements",
+  "inventoryCategories", "inventory", "patientImplants", "inventoryMovements",
   "inventoryPurchaseReceipts", "stockReceipts",
  ];
  if (inventorySyncGroup.some((name) => requestedSet.has(name))) {
