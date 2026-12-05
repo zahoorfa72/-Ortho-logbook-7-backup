@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useEffect, useState } from "react";
+import { InteractionManager } from "react-native";
 import * as Crypto from "expo-crypto";
 import { queryClient } from "@/src/query-client";
 import { storage } from "@/src/utils/storage";
@@ -46,13 +47,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           const restored = getUserById(saved);
           if (restored) {
             setUser(restored);
-            // Cloud reconnect is deliberately non-blocking: local login and patient
-            // records remain usable even when Supabase is unavailable.
-            void resumeOrthoCloudSession({ email: restored.email, name: restored.name, role: restored.role }).then(() => {
-              const refreshed = db.getFirstSync<any>("SELECT id,email,name,password_hash,role,can_edit_patients,full_app_access FROM users WHERE id=? AND disabled=0 LIMIT 1", [restored.id]);
-              if (refreshed) setUser(toUser(refreshed));
-            }).catch((error) => {
-              console.warn("[auth] cloud resume callback deferred; local account remains active:", error);
+            // Let the local screen paint before starting any cloud work. Cloud
+            // reconnection is best-effort and must never compete with local startup.
+            InteractionManager.runAfterInteractions(() => {
+              void resumeOrthoCloudSession({ email: restored.email, name: restored.name, role: restored.role }).then(() => {
+                const refreshed = db.getFirstSync<any>("SELECT id,email,name,password_hash,role,can_edit_patients,full_app_access FROM users WHERE id=? AND disabled=0 LIMIT 1", [restored.id]);
+                if (refreshed) setUser(toUser(refreshed));
+              }).catch((error) => {
+                console.warn("[auth] cloud resume callback deferred; local account remains active:", error);
+              });
             });
           }
           else await storage.secureRemove(CURRENT_USER_KEY);
