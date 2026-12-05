@@ -105,22 +105,30 @@ jobs:
       - name: Stabilize React Native Gradle plugin resolution
         run: |
           set -euo pipefail
-          SETTINGS=node_modules/@react-native/gradle-plugin/settings.gradle.kts
-          if [ ! -f "$SETTINGS" ]; then
-            echo "::error::React Native Gradle plugin settings file is missing"
+          PLUGIN_DIR=node_modules/@react-native/gradle-plugin
+          if [ ! -d "$PLUGIN_DIR" ]; then
+            echo "::error::React Native Gradle plugin directory is missing"
             exit 1
           fi
+          # Maven Central intermittently returns HTTP 429 in GitHub-hosted runners.
+          # Put Google's read-only Maven Central mirror first for every repository
+          # block used by the included React Native Gradle plugin build.
           python3 - <<'PY'
           from pathlib import Path
-          p = Path("node_modules/@react-native/gradle-plugin/settings.gradle.kts")
-          s = p.read_text()
-          marker = "repositories {"
-          repo = 'repositories {\n        maven { url = uri("https://plugins.gradle.org/m2/") }'
-          if marker in s and "https://plugins.gradle.org/m2/" not in s:
-              s = s.replace(marker, repo, 1)
-              p.write_text(s)
-          if "https://plugins.gradle.org/m2/" not in p.read_text():
-              raise SystemExit("Could not configure explicit Gradle Plugin Portal repository")
+          root = Path("node_modules/@react-native/gradle-plugin")
+          mirror = 'maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }'
+          changed = 0
+          for p in [*root.rglob("*.gradle"), *root.rglob("*.gradle.kts")]:
+              s = p.read_text()
+              if mirror in s:
+                  continue
+              if "repositories {" in s:
+                  s = s.replace("repositories {", "repositories {\\n        " + mirror, 1)
+                  p.write_text(s)
+                  changed += 1
+          if changed == 0:
+              raise SystemExit("Could not add Maven Central mirror to React Native Gradle plugin repositories")
+          print(f"Added Maven Central mirror to {changed} Gradle file(s)")
           PY
 
       - name: Force NDK version in gradle.properties
