@@ -116,7 +116,7 @@ jobs:
           python3 - <<'PY'
           from pathlib import Path
           root = Path("node_modules/@react-native/gradle-plugin")
-          mirror = 'maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }'
+          mirror = 'maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") };'
           changed = 0
           for p in [*root.rglob("*.gradle"), *root.rglob("*.gradle.kts")]:
               s = p.read_text()
