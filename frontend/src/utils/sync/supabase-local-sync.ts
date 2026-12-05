@@ -385,21 +385,33 @@ function applyApprovedEvent(event: CloudChange, workspaceId: string) {
   );
 }
 
-async function refreshSubmittedRequestStatuses(workspaceId: string, userId: string) {
-  const { data, error } = await supabase
-    .from("change_requests")
-    .select("id,status")
-    .eq("workspace_id", workspaceId)
-    .eq("requested_by", userId)
-    .in("status", ["approved", "declined", "conflict"])
-    .limit(500);
-  if (error) throw error;
-  for (const request of data || []) {
-    const status = request.status === "approved" ? "approved" : request.status === "conflict" ? "conflict" : "declined";
-    db.runSync(
-      "UPDATE ortho_sync_outbox SET status=? WHERE cloud_request_id=? AND status='submitted'",
-      [status, request.id],
-    );
+async function refreshSubmittedRequestStatuses(workspaceId: string, _userId: string) {
+  // Query only the requests that this phone is still waiting on. The old
+  // requested_by query used a fixed 500-row limit, so workspaces with more than
+  // 500 approved requests could leave local outbox rows stuck as submitted.
+  const outstanding = db.getAllSync<any>(
+    "SELECT id,cloud_request_id FROM ortho_sync_outbox WHERE status='submitted' AND cloud_request_id IS NOT NULL ORDER BY id ASC",
+  );
+  const requestIds = Array.from(new Set(outstanding.map((row) => String(row.cloud_request_id || "").trim()).filter(Boolean)));
+  for (let offset = 0; offset < requestIds.length; offset += 100) {
+    const ids = requestIds.slice(offset, offset + 100);
+    const { data, error } = await supabase
+      .from("change_requests")
+      .select("id,status")
+      .eq("workspace_id", workspaceId)
+      .in("id", ids);
+    if (error) throw error;
+    for (const request of data || []) {
+      const status = request.status === "approved" ? "approved"
+        : request.status === "conflict" ? "conflict"
+        : request.status === "declined" ? "declined" : "submitted";
+      if (status !== "submitted") {
+        db.runSync(
+          "UPDATE ortho_sync_outbox SET status=? WHERE cloud_request_id=? AND status='submitted'",
+          [status, request.id],
+        );
+      }
+    }
   }
 }
 
