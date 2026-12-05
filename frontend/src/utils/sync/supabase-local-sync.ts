@@ -502,9 +502,11 @@ async function runSync(workspaceId: string, deviceId: string, userId: string) {
         await registerOrthoDevice({ workspaceId, userId, deviceId, label: "Ortho Logbook mobile device" });
         registeredDeviceKey = registrationKey;
       }
+      // The records table is keyed by workspace/entity and has no synthetic id.
+      // Count a real column so PostgREST does not abort every sync pass.
       const { count: remoteRecordCount, error: countError } = await supabase
         .from("records")
-        .select("id", { count: "exact", head: true })
+        .select("entity_id", { count: "exact", head: true })
         .eq("workspace_id", workspaceId);
       if (countError) throw countError;
       const isEmptyCloudBaseline = liveRole === "admin" && Number(remoteRecordCount || 0) === 0;
