@@ -8,6 +8,7 @@ import {
   getLastDriveBackupStatus,
   getConnectedGoogleAccount,
   restoreGoogleAccountSilently,
+  retryPendingPatientImagePdfUploads,
 } from "@/src/utils/storage/google-drive";
 import { setDriveSyncState, setDriveSyncRefreshHandler } from "@/src/utils/storage/drive-sync-status";
 import { storage } from "@/src/utils/storage";
@@ -42,6 +43,7 @@ TaskManager.defineTask(BACKGROUND_SYNC_TASK, async ({ error }) => {
   }
   try {
     await loadPendingTables();
+    await retryPendingPatientImagePdfUploads();
     if (!pendingTables.size) return BackgroundTask.BackgroundTaskResult.Success;
     const completed = await runBackup();
     return completed ? BackgroundTask.BackgroundTaskResult.Success : BackgroundTask.BackgroundTaskResult.Failed;
@@ -238,6 +240,18 @@ export function startAutomaticDriveBackup() {
   setDriveSyncRefreshHandler(refreshAutomaticDriveBackup);
   const unregisterRefresh = () => setDriveSyncRefreshHandler(null);
   void registerBackgroundSyncTask();
+  // Patient PDFs have their own durable retry queue. Retry on app start and
+  // periodically even when the main backup table queue is empty.
+  void retryPendingPatientImagePdfUploads().then((remaining) => {
+    if (remaining > 0) console.warn("[drive-auto-backup] patient PDFs remain queued for Drive upload:", remaining);
+  }).catch((error) => console.warn("[drive-auto-backup] patient PDF retry deferred:", error));
+  const patientPdfRetryTimer = setInterval(() => {
+    if (AppState.currentState === "active") {
+      void retryPendingPatientImagePdfUploads().then((remaining) => {
+        if (remaining > 0) console.warn("[drive-auto-backup] patient PDFs remain queued for Drive upload:", remaining);
+      }).catch((error) => console.warn("[drive-auto-backup] patient PDF retry deferred:", error));
+    }
+  }, 5 * 60 * 1000);
   void loadPendingTables().then(async () => {
     await persistPendingTables();
     if (pendingTables.size) scheduleBackup();
@@ -250,7 +264,8 @@ export function startAutomaticDriveBackup() {
   try {
     appStateSubscription = AppState.addEventListener("change", (state: string) => {
       if (state === "active") {
-              if (pendingTables.size) scheduleBackup();
+        void retryPendingPatientImagePdfUploads().catch((error) => console.warn("[drive-auto-backup] patient PDF foreground retry deferred:", error));
+        if (pendingTables.size) scheduleBackup();
       } else if (state === "background" || state === "inactive") {
         if ((pendingTables.size || inFlightTables.size) && !uploading) {
           scheduleBackup();
@@ -262,6 +277,7 @@ export function startAutomaticDriveBackup() {
     disposed = true;
     unregisterRefresh();
     if (timer) clearTimeout(timer);
+    clearInterval(patientPdfRetryTimer);
     timer = null;
     subscription.remove();
     appStateSubscription?.remove();
