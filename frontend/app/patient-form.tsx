@@ -2796,7 +2796,7 @@ export default function PatientForm() {
         {canEditCurrentPatient ? (
           <PrimaryButton title={isEdit ? "Update Record" : "Save Record"} onPress={onSave} testID="save-patient-button" loading={save.isPending} />
         ) : (
-          <Text style={styles.permission}>You can only edit patients you created. Patient records from all clinic users remain visible.</Text>
+          <Text style={styles.permission}>{isEdit ? (canEdit ? "You can only edit patients you created. Patient records from all clinic users remain visible." : "Your account does not have permission to edit patient records.") : "Your account does not have permission to add patient records."}</Text>
         )}
       </View>
     </View>
