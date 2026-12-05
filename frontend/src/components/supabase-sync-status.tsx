@@ -9,7 +9,7 @@ import { db } from "@/src/db/database";
 import { checkSupabaseReachability } from "@/src/lib/supabase";
 import { refreshOrthoCloudSync } from "@/src/utils/sync/supabase-local-sync";
 
-type CloudStatus = "connected" | "email_confirmation_required" | "waiting_for_admin_invitation" | "offline_or_unavailable" | "";
+type CloudStatus = "connected" | "upload_pending" | "waiting_for_approval" | "email_confirmation_required" | "waiting_for_admin_invitation" | "offline_or_unavailable" | "";
 
 export function SupabaseSyncStatus() {
   const { user } = useAuth();
@@ -24,6 +24,7 @@ export function SupabaseSyncStatus() {
   const [blockedCount, setBlockedCount] = useState(0);
   const [blockedPayloadCount, setBlockedPayloadCount] = useState(0);
   const [queuedCount, setQueuedCount] = useState(0);
+  const [submittedCount, setSubmittedCount] = useState(0);
   const [pdfSharingPending, setPdfSharingPending] = useState(false);
 
   const refresh = useCallback(async () => {
@@ -42,6 +43,8 @@ export function SupabaseSyncStatus() {
     const blockedRow = db.getFirstSync<any>("SELECT COUNT(*) AS count FROM ortho_sync_outbox WHERE status='blocked_permission'");
     const blockedPayloadRow = db.getFirstSync<any>("SELECT COUNT(*) AS count FROM ortho_sync_outbox WHERE status='blocked_payload'");
     const queuedRow = db.getFirstSync<any>("SELECT COUNT(*) AS count FROM ortho_sync_outbox WHERE status IN ('pending','submitted')");
+    const submittedRow = db.getFirstSync<any>("SELECT COUNT(*) AS count FROM ortho_sync_outbox WHERE status='submitted'");
+    setSubmittedCount(Number(submittedRow?.count || 0));
     setLocalConflictCount(Number(conflictRow?.count || 0));
     setBlockedCount(Number(blockedRow?.count || 0));
     setBlockedPayloadCount(Number(blockedPayloadRow?.count || 0));
@@ -110,6 +113,14 @@ export function SupabaseSyncStatus() {
   } else if (internetReachable === true && status !== "connected") {
     title = "Reconnecting";
     icon = "sync-outline";
+    color = colors.warning;
+  } else if (internetReachable === true && status === "waiting_for_approval" && hasWorkspace) {
+    title = "Awaiting approval " + submittedCount;
+    icon = "time-outline";
+    color = colors.warning;
+  } else if (internetReachable === true && status === "upload_pending" && hasWorkspace) {
+    title = "Upload pending";
+    icon = "cloud-upload-outline";
     color = colors.warning;
   } else if (internetReachable === true && status === "connected" && hasWorkspace) {
     title = queuedCount > 0 ? "Syncing " + queuedCount : "Live sync";
