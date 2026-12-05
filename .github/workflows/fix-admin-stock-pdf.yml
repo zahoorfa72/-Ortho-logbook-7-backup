@@ -1,0 +1,38 @@
+name: Fix admin stock pdf notify
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/fix-admin-stock-pdf.yml
+      - scripts/fix_admin_stock_pdf_ts.py
+      - supabase/migrations/20261205200000_ortho_logbook_all_admins_auto_approve.sql
+
+permissions:
+  contents: write
+
+concurrency:
+  group: fix-admin-stock-pdf
+  cancel-in-progress: true
+
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+      - run: python3 scripts/fix_admin_stock_pdf_ts.py
+      - name: Commit
+        run: |
+          set -euo pipefail
+          if git diff --quiet -- frontend/src/api/client.ts frontend/src/utils/storage/backup.ts frontend/src/utils/storage/google-drive.ts frontend/src/utils/sync/supabase-local-sync.ts; then
+            echo "No TS change"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add frontend/src/api/client.ts frontend/src/utils/storage/backup.ts frontend/src/utils/storage/google-drive.ts frontend/src/utils/sync/supabase-local-sync.ts
+          git commit -m "fix: merge receive-stock variants; protect stock on restore; PDF backup notify"
+          git push
