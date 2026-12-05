@@ -120,10 +120,10 @@ async function toEmbeddableImage(source: string): Promise<string> {
   try {
     // Download network images first: expo-print may render the HTML before
     // remote images finish loading, which can create blank PDF pages.
-    if (/^https?:\\/\\//i.test(value)) {
+    if (/^https?:\/\//i.test(value)) {
       const cache = String(FileSystem.cacheDirectory || FileSystem.documentDirectory || "");
       if (!cache) throw new Error("Temporary phone storage is unavailable for patient images.");
-      const extension = /\\.png(?:$|[?#])/i.test(value) ? "png" : /\\.webp(?:$|[?#])/i.test(value) ? "webp" : "jpg";
+      const extension = /\.png(?:$|[?#])/i.test(value) ? "png" : /\.webp(?:$|[?#])/i.test(value) ? "webp" : "jpg";
       downloadedUri = cache + "ortho-pdf-image-" + Date.now() + "-" + Math.random().toString(36).slice(2) + "." + extension;
       const download = await FileSystem.downloadAsync(value, downloadedUri);
       if (Number(download.status || 200) < 200 || Number(download.status || 200) >= 300) {
