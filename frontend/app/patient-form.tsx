@@ -1992,7 +1992,7 @@ export default function PatientForm() {
 
   const canEdit = !!user?.canEditPatients || user?.role === "admin";
   const canEditCurrentPatient = canEdit && (
-    !isEdit || user?.role === "admin" || (!!existing?.createdBy && existing.createdBy === user?.id)
+    !isEdit || user?.role === "admin" || (!!(existing as any)?.createdBy && (existing as any).createdBy === user?.id)
   );
   const onSave = () => {
     if (!canEdit) {
