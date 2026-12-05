@@ -1991,8 +1991,18 @@ export default function PatientForm() {
   });
 
   const canEdit = !!user?.canEditPatients || user?.role === "admin";
+  const canEditCurrentPatient = canEdit && (
+    !isEdit || user?.role === "admin" || (!!existing?.createdBy && existing.createdBy === user?.id)
+  );
   const onSave = () => {
-    if (!canEdit && isEdit) { toast("You do not have permission to edit patient records.", "error"); return; }
+    if (!canEdit) {
+      toast(isEdit ? "You do not have permission to edit patient records." : "You do not have permission to add patient records.", "error");
+      return;
+    }
+    if (isEdit && !canEditCurrentPatient) {
+      toast("You can only edit patients you created.", "error");
+      return;
+    }
     if (!p.name.trim() && !p.mrNo.trim()) { toast("Enter at least an MRNo or patient name.", "error"); return; }
     save.mutate();
   };
@@ -2004,7 +2014,7 @@ export default function PatientForm() {
           <Ionicons name="close" size={24} color={colors.onSurface} />
         </Pressable>
         <Text style={styles.headerTitle}>{isEdit ? "Edit Patient" : "New Patient"}</Text>
-        {isEdit && canEdit ? (
+        {isEdit && canEditCurrentPatient ? (
           <Pressable testID="delete-patient-button" onPress={() => Alert.alert(
             "Move patient to Trash?",
             "This patient and its saved details will be moved to Trash for 30 days. After you confirm, the deletion will sync and the patient's separate Google Drive image PDF will be queued for removal. You can restore the patient from Settings → Trash before it expires; the PDF may need to be recreated or downloaded again.",
@@ -2783,10 +2793,10 @@ export default function PatientForm() {
       </Modal>
 
       <View style={[styles.footer, { paddingBottom: insets.bottom + spacing.md }]}>
-        {canEdit || !isEdit ? (
+        {canEditCurrentPatient ? (
           <PrimaryButton title={isEdit ? "Update Record" : "Save Record"} onPress={onSave} testID="save-patient-button" loading={save.isPending} />
         ) : (
-          <Text style={styles.permission}>This record is read-only for your account.</Text>
+          <Text style={styles.permission}>You can only edit patients you created. Patient records from all clinic users remain visible.</Text>
         )}
       </View>
     </View>
