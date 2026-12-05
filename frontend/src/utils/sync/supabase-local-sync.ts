@@ -516,7 +516,18 @@ async function runSync(workspaceId: string, deviceId: string, userId: string) {
       await pushPendingChanges(workspaceId, deviceId, liveRole, livePermissions, isEmptyCloudBaseline);
       await refreshSubmittedRequestStatuses(workspaceId, userId);
       await pullApprovedChanges(workspaceId, deviceId);
-      if (runningWorkspace === workspaceId) await storage.secureSet("ortho_supabase_status_v1", "connected");
+      if (runningWorkspace === workspaceId) {
+        // Submitted changes are in Supabase but await administrator review.
+        // Pending rows have not been accepted by Supabase and are not synced.
+        const pendingCount = Number(db.getFirstSync<any>(
+          "SELECT COUNT(*) AS count FROM ortho_sync_outbox WHERE status='pending'"
+        )?.count || 0);
+        const submittedCount = Number(db.getFirstSync<any>(
+          "SELECT COUNT(*) AS count FROM ortho_sync_outbox WHERE status='submitted'"
+        )?.count || 0);
+        const nextStatus = pendingCount > 0 ? "upload_pending" : submittedCount > 0 ? "waiting_for_approval" : "connected";
+        await storage.secureSet("ortho_supabase_status_v1", nextStatus);
+      }
     } catch (error) {
       if (runningWorkspace === workspaceId) await storage.secureSet("ortho_supabase_status_v1", "offline_or_unavailable");
       console.warn("[ortho-supabase-sync] sync pass deferred; local data remains queued:", error);
