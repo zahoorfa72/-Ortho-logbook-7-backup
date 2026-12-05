@@ -900,13 +900,13 @@ async function createBackupData(filter: BackupFilter = { type: "all" }, onProgre
   intelligenceSettings:include("intelligenceSettings") ? db.getAllSync<any>("SELECT * FROM ortho_intelligence_settings ORDER BY module_id") : [],
   // Stock movement history is required to audit every implant deduction and
   // restore. Keep it complete in every backup even when other activity is period-filtered.
-  inventoryMovements:include("inventoryMovements") ? db.getAllSync<any>("SELECT * FROM inventory_movements ORDER BY created_at ASC") : [],
+  inventoryMovements:(include("inventoryMovements") || include("inventory") || include("stockReceipts")) ? db.getAllSync<any>("SELECT * FROM inventory_movements ORDER BY created_at ASC") : [],
   inventoryPurchaseReceipts:include("inventoryPurchaseReceipts") ? await (async()=>{const f=whereForFilter(filter,"created_at");const rows=db.getAllSync<any>(`SELECT id,inventory_id,batch_id,category_id,category,size,quantity,unit,minimum_stock,added_date,description,created_at,created_by FROM inventory_purchase_receipts${f.sql} ORDER BY created_at ASC`,f.args);return await mapWithConcurrency(rows, 2, async (row:any)=>{const billRow=db.getFirstSync<any>("SELECT bill_image FROM inventory_purchase_receipts WHERE id=?",[row.id]);const source=billRow?.bill_image;const billImage=!includeAttachedImages ? "" : typeof source==="string" && /^(data:image\/|file:\/\/|content:\/\/)/i.test(source) ? await embedOptionalPhoto(source,compressedPhotoCache) : source; if(billRow)billRow.bill_image=""; return {...row,bill_image:billImage};});})() : [],
   yearlyRequirements:include("yearlyRequirements") ? db.getAllSync<any>("SELECT * FROM inventory_yearly_requirements ORDER BY year, inventory_id") : [],
   // Receive Stock is transaction history, not a date-filtered report.
   // Every phone and Drive backup must retain every receipt batch so a restore
   // cannot lose older received quantities or break their inventory links.
-  stockReceipts:include("stockReceipts") ? await (async()=>{
+  stockReceipts:(include("stockReceipts") || include("inventory")) ? await (async()=>{
     const rows=db.getAllSync<any>("SELECT id,inventory_id,batch_id,category_id,category,size,quantity,unit,minimum_stock,added_date,bill_image,attachments_json,description,created_at,created_by FROM stock_receipts ORDER BY created_at ASC");
     return await mapWithConcurrency(rows, 2, async (row:any)=>{
       const source=row.bill_image;

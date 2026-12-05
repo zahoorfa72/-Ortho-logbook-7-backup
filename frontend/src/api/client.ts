@@ -82,6 +82,22 @@ const fromPatient = (r: any): Patient => {
 
 const snapshot = (p: any) => JSON.stringify(p);
 
+
+function queueInventoryDriveBackup() {
+  // Inventory quantity, receive history, and usage history must leave this phone
+  // together so Drive and the next offline backup stay accurate.
+  for (const table of [
+    "inventoryCategories",
+    "inventory",
+    "inventoryMovements",
+    "stockReceipts",
+    "inventoryPurchaseReceipts",
+    "yearlyRequirements",
+  ] as const) {
+    try { triggerAutomaticDriveBackup(table); } catch {}
+  }
+}
+
 function movement(inventoryId: string, type: string, amount: number, quantityAfter: number, note: string, userId: string | null) {
   db.runSync(
     "INSERT INTO inventory_movements (id,inventory_id,user_id,type,amount,quantity_after,note,created_at) VALUES (?,?,?,?,?,?,?,?)",
@@ -128,6 +144,7 @@ function changeInventory(name: string, amount: number, type: string, note: strin
   db.runSync("UPDATE inventory SET quantity=? WHERE id=?", [q, item.id]);
   syncLowStockState(item.id, q, Number(item.minimum_stock) || 0);
   movement(item.id, type, amount, q, note, userId);
+  queueInventoryDriveBackup();
 }
 
 function selectedImplants(p: Patient) {
@@ -1050,6 +1067,7 @@ export const api = {
           db.runSync("UPDATE inventory SET minimum_stock=? WHERE id=?",[aggregateMin,inventory.id]);
           syncLowStockState(inventory.id, next, aggregateMin);
           movement(inventory.id,"purchase_delete",-qty,next,"Received stock deleted",uid);
+        queueInventoryDriveBackup();
         }
       });
       removeCachedRowsById([rid], [["inventory-purchase-receipts"], ["inventory"], ["inventory-categories"], ["inventory", "stock-picker"]]);
@@ -1223,6 +1241,7 @@ export const api = {
           added++;
         }
       });
+      queueInventoryDriveBackup();
       return {success:true,added} as any;
     }
 
@@ -1532,6 +1551,7 @@ syncLowStockState(targetId, quantity, minimumStock);
         const targetQuantityAfter=Number(db.getFirstSync<any>("SELECT quantity FROM inventory WHERE id=? LIMIT 1",[target.id])?.quantity||0);
         movement(oldInventory.id,"purchase_adjustment",-oldQty,oldNext,"Received stock moved during edit",uid);
         movement(target.id,"purchase_adjustment",quantity,targetQuantityAfter,"Received stock moved during edit",uid);
+        queueInventoryDriveBackup();
       });
       return {success:true} as any;
     }
@@ -1614,7 +1634,7 @@ syncLowStockState(targetId, quantity, minimumStock);
         [String(body?.name || item.name || categoryName).trim(), categoryId || null, categoryName, String(body?.size ?? item.size ?? "").trim(), next, String(body?.unit || item.unit || "pcs"), Math.max(0, Number(body?.minimumStock ?? item.minimum_stock) || 0), String(body?.addedDate ?? item.added_date ?? "").trim(), String(body?.billImage ?? item.bill_image ?? ""), im[1]],
       );
       syncLowStockState(im[1], next, Math.max(0, Number(body?.minimumStock ?? item.minimum_stock) || 0));
-      if (delta) movement(im[1], "adjust", delta, next, body?.note || "Manual adjustment", uid);
+      if (delta) { movement(im[1], "adjust", delta, next, body?.note || "Manual adjustment", uid); queueInventoryDriveBackup(); }
       return { ...body, id: im[1], quantity: next } as any;
     }
     const proc = normalizedPath.match(/^\/procedures\/(.+)$/);

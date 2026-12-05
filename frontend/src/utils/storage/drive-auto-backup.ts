@@ -14,6 +14,11 @@ import { setDriveSyncState, setDriveSyncRefreshHandler } from "@/src/utils/stora
 import { storage } from "@/src/utils/storage";
 
 const DEBOUNCE_MS = 900;
+const INVENTORY_DEBOUNCE_MS = 250;
+const INVENTORY_RELATED_TABLES = new Set([
+  "inventoryCategories", "inventory", "inventoryMovements", "stockReceipts",
+  "inventoryPurchaseReceipts", "yearlyRequirements", "patientImplants",
+]);
 const ALL_SYNC_TABLES = [
   "patients", "procedures", "inventoryCategories", "inventory", "patientImplants",
   "patientCustomFields", "implantRecords", "expenses", "users", "patientHistory",
@@ -110,7 +115,13 @@ async function loadPendingTables() {
 
 function scheduleBackup(tableName?: string) {
   if (disposed) return;
-  if (tableName) { pendingTables.add(tableName); retryAttempt = 0; }
+  if (tableName) {
+    pendingTables.add(tableName);
+    if (INVENTORY_RELATED_TABLES.has(tableName)) {
+      for (const related of INVENTORY_RELATED_TABLES) pendingTables.add(related);
+    }
+    retryAttempt = 0;
+  }
   void persistPendingTables();
   if (!pendingTables.size || uploading || backupPaused) return;
   if (!tableName && lastBackupSuccessAt && Date.now() - lastBackupSuccessAt < 90_000) {
@@ -118,7 +129,8 @@ function scheduleBackup(tableName?: string) {
   }
   if (timer) clearTimeout(timer);
   setDriveSyncState({ phase: "waiting", updates: pendingTables.size, message: "Checking whether saved data changed…" });
-  timer = setTimeout(() => { timer = null; void runBackup(); }, DEBOUNCE_MS);
+  const inventoryTouched = Array.from(pendingTables).some((name) => INVENTORY_RELATED_TABLES.has(name));
+  timer = setTimeout(() => { timer = null; void runBackup(); }, inventoryTouched ? INVENTORY_DEBOUNCE_MS : DEBOUNCE_MS);
 }
 
 async function runBackup(options: { verifyPatientPdfs?: boolean } = {}): Promise<boolean> {
