@@ -123,7 +123,7 @@ jobs:
               if mirror in s:
                   continue
               if "repositories {" in s:
-                  s = s.replace("repositories {", "repositories {\\n        " + mirror, 1)
+                  s = s.replace("repositories {", "repositories {" + chr(10) + "        " + mirror, 1)
                   p.write_text(s)
                   changed += 1
           if changed == 0:
