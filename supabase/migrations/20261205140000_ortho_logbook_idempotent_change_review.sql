@@ -132,7 +132,7 @@ BEGIN
   )
   VALUES (
     r.workspace_id, r.id, r.entity_type, r.entity_id, r.operation,
-    v_version, r.payload, auth.uid()::uuid, auth.uid()
+    v_version, r.payload, r.requested_by, auth.uid()
   )
   RETURNING id INTO v_event;
 
