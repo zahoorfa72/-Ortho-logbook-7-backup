@@ -1,0 +1,34 @@
+name: Fix stock merge user delete
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/fix-stock-merge-user-delete.yml
+      - scripts/fix_stock_merge_user_delete.py
+
+permissions:
+  contents: write
+
+concurrency:
+  group: fix-stock-merge-user-delete
+  cancel-in-progress: true
+
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+      - run: python3 scripts/fix_stock_merge_user_delete.py
+      - name: Commit
+        run: |
+          set -euo pipefail
+          if git diff --quiet -- frontend; then echo No change; exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add frontend/src/api/client.ts frontend/app/user-management.tsx
+          git commit -m "fix: merge receive stock into category/size; admin can delete users"
+          git push
