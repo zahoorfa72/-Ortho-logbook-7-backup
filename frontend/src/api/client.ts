@@ -949,9 +949,9 @@ export const api = {
       const params = new URLSearchParams(path.split("?")[1] || "");
       const year = Number(params.get("year"));
       const month = Number(params.get("month"));
-      // Patient statistics reflect the shared clinic patient list for every user.
-      const scope = "";
-      const scopeArgs: any[] = [];
+      const me = await currentUserRow();
+      const scope = me?.role === "admin" ? "" : " AND created_by=?";
+      const scopeArgs = me?.role === "admin" ? [] : [me?.id];
       const rows = month
         ? db.getAllSync<any>(`SELECT * FROM patients WHERE date LIKE ?${scope}`, [`${year}-${String(month).padStart(2, "0")}-%`, ...scopeArgs])
         : year
