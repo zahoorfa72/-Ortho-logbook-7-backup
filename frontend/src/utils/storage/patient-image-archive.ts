@@ -123,7 +123,7 @@ async function toEmbeddableImage(source: string): Promise<string> {
     // ImageManipulator needs a readable file URI on Android, so materialize
     // those bytes into the cache before normalization.
     if (/^data:image\//i.test(value)) {
-      const match = value.match(/^data:image\/([a-z0-9.+-]+);base64,([\\s\\S]+)$/i);
+      const match = value.match(/^data:image\/([a-z0-9.+-]+);base64,([\s\S]+)$/i);
       if (!match?.[2]) throw new Error("The embedded patient image is not valid base64 data.");
       const cache = String(FileSystem.cacheDirectory || FileSystem.documentDirectory || "");
       if (!cache) throw new Error("Temporary phone storage is unavailable for patient images.");
