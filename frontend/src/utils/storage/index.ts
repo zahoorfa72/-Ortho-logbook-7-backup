@@ -22,11 +22,23 @@ import * as SecureStore from "expo-secure-store";
 
 import { AssertNoExtras, StorageBase, StorageItemValue } from "./storage-base";
 
+const BACKUPABLE_SECURE_SETTING_KEYS = new Set([
+  "ortho_google_drive_client_id",
+  "ortho_google_drive_cloud_project_id",
+  "ortho_drive_account_email",
+]);
+
 function shouldBackupSettingChange(key: string): boolean {
   if (!String(key || "").startsWith("ortho_")) return false;
-  // Drive/sync cursors and fingerprints must never re-queue a backup.
-  // Writing ortho_drive_last_journal_fp_v1 after upload was restarting endless uploads.
-  return !/(pending_tables|last_successful_backup|last_uploaded_content_hash|incremental_snapshot|delta_cache|backup_reminder|backup_cursor|last_backup|last_drive_restore|drive_last|journal_fp|shared_|workspace|request_fingerprint|approved_snapshot|content_hash|master_local|baseline)/i.test(key);
+  // Auth/session state and sync bookkeeping change during startup or cloud polling.
+  // They are not user preferences and must not trigger repeat Drive uploads.
+  return !/(token|password|secret|credential|session|auth|status|device|oauth|sync|pending|queue|retry|cursor|fingerprint|backup|last_|shared_|workspace|request|approved_snapshot|content_hash|master_local|baseline)/i.test(key);
+}
+
+function shouldBackupSecureSettingChange(key: string): boolean {
+  // SecureStore is for credentials and transient cloud state. Back up only the
+  // non-secret Drive setup metadata explicitly captured by createBackupData.
+  return BACKUPABLE_SECURE_SETTING_KEYS.has(String(key || ""));
 }
 
 export class Storage extends StorageBase {
@@ -50,7 +62,10 @@ export class Storage extends StorageBase {
     value: Value,
   ): Promise<boolean> {
     try {
-      await AsyncStorage.setItem(key, JSON.stringify(value));
+      const serialized = JSON.stringify(value);
+      const previous = await AsyncStorage.getItem(key);
+      if (previous === serialized) return true;
+      await AsyncStorage.setItem(key, serialized);
       if (key.startsWith("ortho_")) {
         void import("@/src/utils/sync/supabase-local-sync").then((m) => m.queueOrthoSettingChange(key, value)).catch(() => undefined);
       }
@@ -68,6 +83,8 @@ export class Storage extends StorageBase {
 
   async removeItem(key: string): Promise<boolean> {
     try {
+      const previous = await AsyncStorage.getItem(key);
+      if (previous === null) return true;
       await AsyncStorage.removeItem(key);
       if (key.startsWith("ortho_")) {
         void import("@/src/utils/sync/supabase-local-sync").then((m) => m.queueOrthoSettingChange(key, null)).catch(() => undefined);
@@ -104,8 +121,11 @@ export class Storage extends StorageBase {
     value: Value,
   ): Promise<boolean> {
     try {
-      await SecureStore.setItemAsync(key, JSON.stringify(value));
-      if (shouldBackupSettingChange(key)) {
+      const serialized = JSON.stringify(value);
+      const previous = await SecureStore.getItemAsync(key);
+      if (previous === serialized) return true;
+      await SecureStore.setItemAsync(key, serialized);
+      if (shouldBackupSecureSettingChange(key)) {
         void import("./drive-auto-backup").then((m) => m.triggerAutomaticDriveBackup("appSettings")).catch(() => undefined);
       }
       return true;
@@ -117,8 +137,10 @@ export class Storage extends StorageBase {
 
   async secureRemove(key: string): Promise<boolean> {
     try {
+      const previous = await SecureStore.getItemAsync(key);
+      if (previous === null) return true;
       await SecureStore.deleteItemAsync(key);
-      if (shouldBackupSettingChange(key)) {
+      if (shouldBackupSecureSettingChange(key)) {
         void import("./drive-auto-backup").then((m) => m.triggerAutomaticDriveBackup("appSettings")).catch(() => undefined);
       }
       return true;
