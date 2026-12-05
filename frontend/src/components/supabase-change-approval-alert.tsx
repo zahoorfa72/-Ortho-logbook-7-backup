@@ -118,8 +118,12 @@ export function SupabaseChangeApprovalAlert() {
       const result = await reviewAllOrthoChanges(workspaceId, decision, "Reviewed as one batch in Ortho Logbook");
       setActionError(result.conflicts > 0
         ? `${result.approved} approved; ${result.conflicts} version conflicts need separate review.`
-        : "");
+        : result.approved > 0
+          ? `Applied ${result.approved} approved change(s).`
+          : "");
       refreshOrthoCloudSync();
+      setTimeout(() => refreshOrthoCloudSync(), 800);
+      setTimeout(() => refreshOrthoCloudSync(), 2500);
       await checkRequests();
     } catch (error) {
       setActionError(error instanceof Error ? error.message : "Could not save the batch decision. Pending changes were not removed.");

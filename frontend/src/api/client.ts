@@ -1001,7 +1001,10 @@ export const api = {
       await requireAdmin();
       const rid=decodeURIComponent(receiptDelete[1]);
       const receipt=db.getFirstSync<any>("SELECT * FROM stock_receipts WHERE id=? LIMIT 1",[rid]);
-      if(!receipt) throw new Error("Receiving entry not found.");
+      if(!receipt){
+        removeCachedRowsById([rid], [["inventory-purchase-receipts"], ["inventory"], ["inventory-categories"], ["inventory", "stock-picker"]]);
+        return {success:true,alreadyGone:true} as any;
+      }
       // After cloud sync, a receipt can remain while its inventory row was deleted.
       let inventory=db.getFirstSync<any>("SELECT * FROM inventory WHERE id=? LIMIT 1",[receipt.inventory_id]);
       const qty=Number(receipt.quantity||0);
@@ -1343,7 +1346,10 @@ export const api = {
         const single=db.getFirstSync<any>("SELECT id FROM stock_receipts WHERE id=? LIMIT 1",[batchId]);
         if(single)rows=[single];
       }
-      if(!rows.length)throw new Error("Receiving entry not found.");
+      if(!rows.length){
+        removeCachedRowsById([batchId], [["inventory-purchase-receipts"], ["inventory"], ["inventory-categories"], ["inventory", "stock-picker"]]);
+        return {success:true,alreadyGone:true,updatedRows:0} as any;
+      }
       const addedDate=String(body?.addedDate||body?.added_date||"").trim();
       if(!/^\d{4}-\d{2}-\d{2}$/.test(addedDate))throw new Error("Use YYYY-MM-DD for the receipt date.");
       const description=String(body?.description||"").trim();
@@ -1366,7 +1372,10 @@ export const api = {
       await requireAdmin();
       const rid=decodeURIComponent(receiptMatch[1]);
       const existing=db.getFirstSync<any>("SELECT * FROM stock_receipts WHERE id=? LIMIT 1",[rid]);
-      if(!existing) throw new Error("Receiving entry not found.");
+      if(!existing){
+        removeCachedRowsById([rid], [["inventory-purchase-receipts"], ["inventory"], ["inventory-categories"], ["inventory", "stock-picker"]]);
+        throw new Error("Receiving entry was already removed or replaced by sync. Refresh Stock and try again.");
+      }
       const quantity=Math.max(0,Number(body?.quantity)||0);
       if(quantity<=0) throw new Error("Quantity must be above 0.");
 

@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useFonts } from "expo-font";
 import { Stack } from "expo-router";
 import { StatusBar } from "expo-status-bar";
-import { AppState, KeyboardAvoidingView, LogBox, Platform, Pressable, Text, View } from "react-native";
+import { AppState, InteractionManager, KeyboardAvoidingView, LogBox, Platform, Pressable, Text, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { KeyboardProvider } from "react-native-keyboard-controller";
 import { SafeAreaProvider } from "react-native-safe-area-context";
@@ -75,7 +75,7 @@ function DatabaseBootstrap({ children }: { children: React.ReactNode }) {
   const repair = () => {
     try {
       initializeDatabase();
-      repairDatabaseData();
+      InteractionManager.runAfterInteractions(() => { try { repairDatabaseData(); } catch {} });
       setError(null);
       setReady(true);
     } catch (e:any) {

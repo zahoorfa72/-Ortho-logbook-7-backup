@@ -282,6 +282,7 @@ export function initializeDatabase(options?: { skipInventoryReset?: boolean }) {
   // repair also covers newly restored inventory snapshots.
   mergeDuplicateInventoryRowsOnce();
   initializeOrthoSyncOutbox();
+  try { mergeDuplicateInventoryVariants(); } catch {}
 }
 
 type OrthoSyncTable = { name: string; key: string[]; omit?: string[] };
@@ -309,6 +310,38 @@ const ORTHO_SYNC_TABLES: OrthoSyncTable[] = [
   { name: "ortho_intelligence_settings", key: ["module_id"] },
   { name: "ortho_sync_settings", key: ["key"] },
 ];
+
+
+function mergeDuplicateInventoryVariants() {
+  try {
+    const rows = db.getAllSync<any>("SELECT id,name,category,category_id,size,unit,quantity,minimum_stock FROM inventory ORDER BY id");
+    const norm = (v: any) => String(v ?? "").trim().replace(/\s+/g, " ").toLowerCase();
+    const groups = new Map<string, any[]>();
+    for (const row of rows) {
+      const key = [norm(row.category_id || row.category || row.name), norm(row.size), norm(row.unit || "pcs")].join("|");
+      const list = groups.get(key) || [];
+      list.push(row);
+      groups.set(key, list);
+    }
+    for (const list of groups.values()) {
+      if (list.length < 2) continue;
+      const keep = list[0];
+      let qty = Number(keep.quantity || 0);
+      let minStock = Number(keep.minimum_stock || 0);
+      for (const dup of list.slice(1)) {
+        qty += Number(dup.quantity || 0);
+        minStock = Math.max(minStock, Number(dup.minimum_stock || 0));
+        db.runSync("UPDATE stock_receipts SET inventory_id=? WHERE inventory_id=?", [keep.id, dup.id]);
+        db.runSync("UPDATE inventory_movements SET inventory_id=? WHERE inventory_id=?", [keep.id, dup.id]);
+        db.runSync("UPDATE patient_implants SET inventory_id=? WHERE inventory_id=?", [keep.id, dup.id]);
+        db.runSync("DELETE FROM inventory WHERE id=?", [dup.id]);
+      }
+      db.runSync("UPDATE inventory SET quantity=?, minimum_stock=? WHERE id=?", [qty, minStock, keep.id]);
+    }
+  } catch (error) {
+    console.warn("[inventory] duplicate merge skipped:", error);
+  }
+}
 
 function initializeOrthoSyncOutbox() {
   // Never leave change triggers permanently muted after a partial seed/crash.

@@ -7,6 +7,7 @@ import {
   pullApprovedOrthoChanges,
   saveOrthoSyncCursor,
   submitOrthoChange,
+  reviewOrthoChange,
   registerOrthoDevice,
   subscribeToOrthoApprovedChanges,
   type CloudChange,
@@ -286,12 +287,20 @@ async function pushPendingChanges(workspaceId: string, deviceId: string, role: O
         idempotencyKey: String(deviceId) + ":" + String(item.id),
       });
       if (runningWorkspace !== workspaceId) return;
-      const { data: requestState, error: requestStateError } = await supabase
+      let { data: requestState, error: requestStateError } = await supabase
         .from("change_requests")
         .select("status")
         .eq("id", requestId)
         .maybeSingle();
       if (requestStateError) throw requestStateError;
+      if (role === "admin" && String(requestState?.status || "") === "pending") {
+        try {
+          await reviewOrthoChange(String(requestId), "approve", "Auto-approved admin change on device");
+          requestState = { status: "approved" };
+        } catch (approveError) {
+          console.warn("[ortho-supabase-sync] admin self-approve fallback failed:", approveError);
+        }
+      }
       const serverStatus = String(requestState?.status || "pending");
       const localStatus = ["approved", "declined", "conflict"].includes(serverStatus) ? serverStatus : "submitted";
       db.runSync("UPDATE ortho_sync_outbox SET status=?,cloud_request_id=? WHERE id=?", [localStatus, requestId, item.id]);
@@ -328,15 +337,19 @@ function applyApprovedEvent(event: CloudChange, workspaceId: string) {
     [event.entity_type, event.entity_id],
   );
   if (localPending && !ownRequest) {
-    db.runSync(
-      "INSERT INTO ortho_sync_conflicts(entity_type,entity_id,local_payload_json,remote_payload_json,remote_version,created_at) VALUES(?,?,?,?,?,?)",
-      [event.entity_type, event.entity_id, String(localPending.payload_json || "{}"), JSON.stringify(event.payload || {}), event.version, new Date().toISOString()],
-    );
-    db.runSync(
-      "INSERT OR REPLACE INTO ortho_sync_versions(entity_type,entity_id,version) VALUES(?,?,?)",
-      [event.entity_type, event.entity_id, event.version],
-    );
-    return;
+    // Approved cloud data wins so staff edits appear after admin approval.
+    try {
+      db.runSync(
+        "INSERT INTO ortho_sync_conflicts(entity_type,entity_id,local_payload_json,remote_payload_json,remote_version,created_at,resolved_at) VALUES(?,?,?,?,?,?,?)",
+        [event.entity_type, event.entity_id, String(localPending.payload_json || "{}"), JSON.stringify(event.payload || {}), event.version, new Date().toISOString(), new Date().toISOString()],
+      );
+    } catch {
+      db.runSync(
+        "INSERT INTO ortho_sync_conflicts(entity_type,entity_id,local_payload_json,remote_payload_json,remote_version,created_at) VALUES(?,?,?,?,?,?)",
+        [event.entity_type, event.entity_id, String(localPending.payload_json || "{}"), JSON.stringify(event.payload || {}), event.version, new Date().toISOString()],
+      );
+    }
+    db.runSync("UPDATE ortho_sync_outbox SET status='superseded' WHERE id=?", [localPending.id]);
   }
 
   const columns = db.getAllSync<any>(`PRAGMA table_info(${quoteIdentifier(event.entity_type)})`);
@@ -507,6 +520,24 @@ async function runSync(workspaceId: string, deviceId: string, userId: string) {
         can_edit_patients: Boolean(membership.can_edit_patients),
         full_app_access: Boolean(membership.full_app_access),
       };
+      if (liveRole === "admin") {
+        try {
+          const { data: ownPending } = await supabase
+            .from("change_requests")
+            .select("id")
+            .eq("workspace_id", workspaceId)
+            .eq("requested_by", userId)
+            .in("status", ["pending", "conflict"])
+            .limit(200);
+          for (const row of ownPending || []) {
+            try {
+              await reviewOrthoChange(String(row.id), "approve", "Auto-approved leftover admin request");
+            } catch {}
+          }
+        } catch (error) {
+          console.warn("[ortho-supabase-sync] could not clear admin self-pending:", error);
+        }
+      }
       const signature = liveRole + ":" + Number(livePermissions.can_edit_patients) + ":" + Number(livePermissions.full_app_access);
       if (signature !== permissionSignature) {
         db.runSync("UPDATE ortho_sync_outbox SET status='pending' WHERE status='blocked_permission'");
