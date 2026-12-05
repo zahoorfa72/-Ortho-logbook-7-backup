@@ -314,6 +314,8 @@ const ORTHO_SYNC_TABLES: OrthoSyncTable[] = [
 
 function mergeDuplicateInventoryVariants() {
   try {
+    // Must not emit ortho_sync_outbox rows on every app launch.
+    db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES('ortho_sync_suppressed','1')");
     const rows = db.getAllSync<any>("SELECT id,name,category,category_id,size,unit,quantity,minimum_stock FROM inventory ORDER BY id");
     const norm = (v: any) => String(v ?? "").trim().replace(/\s+/g, " ").toLowerCase();
     const groups = new Map<string, any[]>();
@@ -340,6 +342,8 @@ function mergeDuplicateInventoryVariants() {
     }
   } catch (error) {
     console.warn("[inventory] duplicate merge skipped:", error);
+  } finally {
+    try { db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES('ortho_sync_suppressed','0')"); } catch {}
   }
 }
 
@@ -487,6 +491,7 @@ function applyHoldInventoryResetOnce() {
 
 export function repairDatabaseData() {
   try {
+    db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES('ortho_sync_suppressed','1')");
     db.withTransactionSync(() => {
       // Repair only lightweight relational integrity at startup. Never scan
       // photo or attachment blobs here because restored backups may be large.
@@ -504,6 +509,8 @@ export function repairDatabaseData() {
   } catch (e) {
     console.error("[database] repairDatabaseData failed:", e);
     return false;
+  } finally {
+    try { db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES('ortho_sync_suppressed','0')"); } catch {}
   }
 }
 

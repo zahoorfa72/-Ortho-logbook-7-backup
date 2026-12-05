@@ -159,9 +159,17 @@ function mergeRemoteFieldsMissingLocally(remotePayload: Record<string, any>, loc
 }
 
 async function seedExistingLocalData(workspaceId: string, userId: string, role: OrthoRole, permissions: SyncPermissions) {
-  const seedKey = "seeded:" + workspaceId + ":" + userId + ":" + role + ":" + Number(permissions.can_edit_patients) + ":" + Number(permissions.full_app_access);
+  const seedKey = "seeded:" + workspaceId + ":" + userId;
   const marker = db.getFirstSync<any>("SELECT value FROM ortho_sync_state WHERE key=?", [seedKey]);
   if (marker?.value === "done") return;
+  const prior = db.getFirstSync<any>(
+    "SELECT key FROM ortho_sync_state WHERE key LIKE ? AND value='done' LIMIT 1",
+    ["seeded:" + workspaceId + ":" + userId + "%"],
+  );
+  if (prior?.key) {
+    db.runSync("INSERT OR REPLACE INTO ortho_sync_state(key,value) VALUES(?,?)", [seedKey, "done"]);
+    return;
+  }
 
   // Settings live in AsyncStorage. Import only safe, durable preferences into
   // SQLite while triggers are suppressed; the normal comparison below decides
@@ -484,6 +492,60 @@ async function pullApprovedChanges(workspaceId: string, deviceId: string) {
     if (events.length < 500) return;
   }
 }
+
+async function applyWorkspaceRecordsSnapshot(workspaceId: string) {
+  const remoteRecords: any[] = [];
+  for (let offset = 0; ; offset += 1000) {
+    const { data, error } = await supabase.from("records")
+      .select("entity_type,entity_id,version,payload,deleted")
+      .eq("workspace_id", workspaceId)
+      .order("entity_type", { ascending: true })
+      .order("entity_id", { ascending: true })
+      .range(offset, offset + 999);
+    if (error) throw error;
+    const page = data || [];
+    remoteRecords.push(...page);
+    if (page.length < 1000) break;
+  }
+  db.withTransactionSync(() => {
+    db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES('ortho_sync_suppressed','1')");
+    try {
+      for (const remote of remoteRecords) {
+        const table = String(remote.entity_type || "");
+        const config = TABLES[table];
+        if (!config) continue;
+        const entityIdValue = String(remote.entity_id || "");
+        if (remote.deleted === true) {
+          const primary = config.key;
+          if (primary.length === 1) {
+            db.runSync(`DELETE FROM ${quoteIdentifier(table)} WHERE ${quoteIdentifier(primary[0])}=?`, [entityIdValue]);
+          }
+          db.runSync("INSERT OR REPLACE INTO ortho_sync_versions(entity_type,entity_id,version) VALUES(?,?,?)", [table, entityIdValue, Number(remote.version || 0)]);
+          continue;
+        }
+        const payload = cleanPayload(remote.payload || {});
+        const columns = db.getAllSync<any>(`PRAGMA table_info(${quoteIdentifier(table)})`);
+        const allowed = new Set(columns.map((column: any) => String(column.name)));
+        const names = Object.keys(payload).filter((key) => allowed.has(key) && !(config.omit || []).includes(key));
+        const primary = config.key;
+        if (!names.length || !primary.every((key) => names.includes(key))) continue;
+        const values = names.map((key) => payload[key]);
+        const conflictTarget = primary.map(quoteIdentifier).join(",");
+        const updates = names.filter((key) => !primary.includes(key));
+        const updateClause = updates.length
+          ? updates.map((key) => `${quoteIdentifier(key)}=excluded.${quoteIdentifier(key)}`).join(",")
+          : primary.map((key) => `${quoteIdentifier(key)}=excluded.${quoteIdentifier(key)}`).join(",");
+        const sql = `INSERT INTO ${quoteIdentifier(table)}(${names.map(quoteIdentifier).join(",")}) VALUES(${names.map(() => "?").join(",")}) ON CONFLICT(${conflictTarget}) DO UPDATE SET ${updateClause}`;
+        try { db.runSync(sql, values); } catch (error) { console.warn("[ortho-supabase-sync] snapshot row skipped:", table, entityIdValue, error); }
+        db.runSync("INSERT OR REPLACE INTO ortho_sync_versions(entity_type,entity_id,version) VALUES(?,?,?)", [table, entityIdValue, Number(remote.version || 0)]);
+        db.runSync("UPDATE ortho_sync_outbox SET status='superseded' WHERE entity_type=? AND entity_id=? AND status IN ('pending','submitted')", [table, entityIdValue]);
+      }
+    } finally {
+      db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES('ortho_sync_suppressed','0')");
+    }
+  });
+}
+
 async function runSync(workspaceId: string, deviceId: string, userId: string) {
   if (syncInFlight) return syncInFlight;
   syncInFlight = (async () => {
@@ -565,12 +627,13 @@ async function runSync(workspaceId: string, deviceId: string, userId: string) {
         .eq("workspace_id", workspaceId);
       if (countError) throw countError;
       const isEmptyCloudBaseline = liveRole === "admin" && Number(remoteRecordCount || 0) === 0;
-      const seedKey = "seeded:" + workspaceId + ":" + userId + ":" + liveRole + ":" + Number(livePermissions.can_edit_patients) + ":" + Number(livePermissions.full_app_access);
+      const seedKey = "seeded:" + workspaceId + ":" + userId;
       const seedMarker = db.getFirstSync<any>("SELECT value FROM ortho_sync_state WHERE key=?", [seedKey]);
       if (seedMarker?.value !== "done") await seedExistingLocalData(workspaceId, userId, liveRole, livePermissions);
       await pushPendingChanges(workspaceId, deviceId, liveRole, livePermissions, isEmptyCloudBaseline);
       await refreshSubmittedRequestStatuses(workspaceId, userId);
       await pullApprovedChanges(workspaceId, deviceId);
+      try { await applyWorkspaceRecordsSnapshot(workspaceId); } catch (e) { console.warn('[ortho-supabase-sync] records snapshot failed:', e); }
       if (runningWorkspace === workspaceId) {
         // Submitted changes are in Supabase but await administrator review.
         // Pending rows have not been accepted by Supabase and are not synced.
@@ -630,5 +693,14 @@ export function stopOrthoCloudSync() {
 export function refreshOrthoCloudSync() {
   if (runningWorkspace && currentDeviceId) {
     void runSync(runningWorkspace, currentDeviceId, currentUserId);
+  }
+}
+
+export async function applyOrthoWorkspaceRecordsSnapshot() {
+  if (!runningWorkspace) return;
+  try {
+    await applyWorkspaceRecordsSnapshot(runningWorkspace);
+  } catch (error) {
+    console.warn("[ortho-supabase-sync] manual records snapshot failed:", error);
   }
 }

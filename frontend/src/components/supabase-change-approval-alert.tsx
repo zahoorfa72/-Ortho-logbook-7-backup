@@ -7,7 +7,7 @@ import { storage } from "@/src/utils/storage";
 import { supabase } from "@/src/lib/supabase";
 import { listOrthoWorkspaceMembers, reviewAllOrthoChanges, reviewOrthoChange } from "@/src/utils/sync/supabase-sync";
 import { forceResolveOrthoConflict } from "@/src/utils/sync/supabase-conflicts";
-import { refreshOrthoCloudSync } from "@/src/utils/sync/supabase-local-sync";
+import { refreshOrthoCloudSync, applyOrthoWorkspaceRecordsSnapshot } from "@/src/utils/sync/supabase-local-sync";
 
 type ApprovalRequest = {
   id: string;
@@ -122,7 +122,8 @@ export function SupabaseChangeApprovalAlert() {
           ? `Applied ${result.approved} approved change(s).`
           : "");
       refreshOrthoCloudSync();
-      setTimeout(() => refreshOrthoCloudSync(), 800);
+      try { await applyOrthoWorkspaceRecordsSnapshot(); } catch {}
+      setTimeout(() => { refreshOrthoCloudSync(); void applyOrthoWorkspaceRecordsSnapshot(); }, 800);
       setTimeout(() => refreshOrthoCloudSync(), 2500);
       await checkRequests();
     } catch (error) {
