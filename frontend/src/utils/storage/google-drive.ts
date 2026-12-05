@@ -1502,6 +1502,20 @@ export function retryPendingPatientImagePdfUploads(): Promise<number> {
     if (!pending) return 0;
     if (!getConnectedGoogleAccount()) await restoreGoogleAccountSilently();
     if (!getConnectedGoogleAccount()) return pending;
+    // Rebuild only archives already marked pending, in case an earlier build
+    // saved the manifest but the local PDF file was lost or incomplete.
+    const archives = await getLocalPatientImageArchives();
+    const pendingArchives = archives.filter((archive) =>
+      Number(archive.imageCount || 0) > 0 &&
+      (!archive.driveFileId || String(archive.driveSourceStamp || "") !== String(archive.sourceStamp || ""))
+    );
+    for (const archive of pendingArchives) {
+      try {
+        await archivePatientImagesForPatient(archive.patientId);
+      } catch (error) {
+        console.warn("[drive-patient-pdf] local archive rebuild deferred:", archive.patientId, error);
+      }
+    }
     await uploadPatientImageArchivesToDrive();
     pending = await getPendingPatientImagePdfUploadCount();
     return pending;
