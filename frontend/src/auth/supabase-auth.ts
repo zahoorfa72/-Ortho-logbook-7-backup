@@ -331,7 +331,7 @@ export async function inviteOrthoLocalUser(input: {
   canEditPatients?: boolean;
   fullAppAccess?: boolean;
 }): Promise<{ pdfShared: boolean }> {
-  const workspaceId = await storage.secureGet(WORKSPACE_KEY, "");
+  const workspaceId = await resolveOrthoWorkspaceId();
   if (!workspaceId) throw new Error("The administrator must connect this device to the Ortho cloud workspace first.");
   await inviteOrthoWorkspaceMemberByEmail({
     workspaceId,
@@ -401,8 +401,8 @@ export async function updateOrthoLocalUserPermissions(input: {
   canEditPatients: boolean;
   fullAppAccess: boolean;
 }): Promise<{ active: boolean; pdfShared: boolean }> {
-  const workspaceId = String(await storage.secureGet(WORKSPACE_KEY, "") || "");
-  if (!workspaceId) throw new Error("No connected Ortho workspace.");
+  const workspaceId = await resolveOrthoWorkspaceId();
+  if (!workspaceId) throw new Error("No connected Ortho workspace. Open Settings → Connect Cloud Account first.");
   const active = await updateOrthoWorkspaceMemberPermissionsByEmail({
     workspaceId,
     email: input.email,
@@ -427,7 +427,7 @@ export async function updateOrthoLocalUserPermissions(input: {
 }
 
 export async function setOrthoLocalUserActive(email: string, active: boolean): Promise<void> {
-  const workspaceId = await storage.secureGet(WORKSPACE_KEY, "");
+  const workspaceId = await resolveOrthoWorkspaceId();
   if (!workspaceId) throw new Error("The administrator must connect this device to the Ortho cloud workspace first.");
   await setOrthoWorkspaceMemberActiveByEmail(workspaceId, email, active);
   if (!active) {
@@ -441,7 +441,7 @@ export async function setOrthoLocalUserActive(email: string, active: boolean): P
 }
 
 export async function resetOrthoCloudMemberPassword(email: string, password: string): Promise<void> {
-  const workspaceId = await storage.secureGet(WORKSPACE_KEY, "");
+  const workspaceId = await resolveOrthoWorkspaceId();
   if (!workspaceId) throw new Error("The administrator must connect this device to the Ortho cloud workspace first.");
   const { data, error } = await supabase.functions.invoke("reset-workspace-member-password", {
     body: { email: email.trim().toLowerCase(), password, workspaceId },

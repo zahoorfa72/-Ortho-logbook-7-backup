@@ -283,6 +283,7 @@ export function initializeDatabase(options?: { skipInventoryReset?: boolean }) {
   mergeDuplicateInventoryRowsOnce();
   initializeOrthoSyncOutbox();
   try { mergeDuplicateInventoryVariants(); } catch {}
+  try { recoverMissingStockReceiptsFromMovements(); } catch {}
 }
 
 type OrthoSyncTable = { name: string; key: string[]; omit?: string[] };
@@ -312,8 +313,48 @@ const ORTHO_SYNC_TABLES: OrthoSyncTable[] = [
 ];
 
 
+
+function recoverMissingStockReceiptsFromMovements() {
+  try {
+    const marker = db.getFirstSync<any>("SELECT value FROM app_meta WHERE key=? LIMIT 1", ["stock-receipt-recovery-from-movements-v1"]);
+    if (marker?.value === "done") return;
+    db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES('ortho_sync_suppressed','1')");
+    try {
+      const purchases = db.getAllSync<any>(
+        "SELECT inventory_id, amount, note, created_at, user_id FROM inventory_movements WHERE type='purchase' AND amount > 0 ORDER BY created_at ASC"
+      );
+      for (const row of purchases) {
+        const inventoryId = String(row.inventory_id || "");
+        if (!inventoryId) continue;
+        const amount = Number(row.amount || 0);
+        if (!(amount > 0)) continue;
+        const createdAt = String(row.created_at || new Date().toISOString());
+        const exists = db.getFirstSync<any>(
+          "SELECT id FROM stock_receipts WHERE inventory_id=? AND ABS(quantity-?)<0.0001 AND created_at=? LIMIT 1",
+          [inventoryId, amount, createdAt],
+        );
+        if (exists) continue;
+        const inv = db.getFirstSync<any>("SELECT id,name,category_id,category,size,unit,minimum_stock FROM inventory WHERE id=? LIMIT 1", [inventoryId]);
+        if (!inv) continue;
+        const rid = Math.random().toString(36).slice(2) + Date.now().toString(36);
+        db.runSync(
+          "INSERT INTO stock_receipts (id,inventory_id,batch_id,category_id,category,size,quantity,unit,minimum_stock,added_date,bill_image,attachments_json,description,created_at,created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+          [rid, inventoryId, rid, inv.category_id || null, String(inv.category || inv.name || ""), String(inv.size || ""), amount, String(inv.unit || "pcs"), Number(inv.minimum_stock || 0), createdAt.slice(0, 10), null, "[]", String(row.note || "Recovered receive entry"), createdAt, row.user_id || null],
+        );
+      }
+      db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES(?,?)", ["stock-receipt-recovery-from-movements-v1", "done"]);
+    } finally {
+      db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES('ortho_sync_suppressed','0')");
+    }
+  } catch (error) {
+    console.warn("[inventory] stock receipt recovery skipped:", error);
+  }
+}
+
 function mergeDuplicateInventoryVariants() {
   try {
+    const mergeDone = db.getFirstSync<any>("SELECT value FROM app_meta WHERE key=? LIMIT 1", ["inventory-duplicate-merge-v2-done"]);
+    if (mergeDone?.value === "done") return;
     // Must not emit ortho_sync_outbox rows on every app launch.
     db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES('ortho_sync_suppressed','1')");
     const rows = db.getAllSync<any>("SELECT id,name,category,category_id,size,unit,quantity,minimum_stock FROM inventory ORDER BY id");
@@ -340,6 +381,7 @@ function mergeDuplicateInventoryVariants() {
       }
       db.runSync("UPDATE inventory SET quantity=?, minimum_stock=? WHERE id=?", [qty, minStock, keep.id]);
     }
+    db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES(?,?)", ["inventory-duplicate-merge-v2-done", "done"]);
   } catch (error) {
     console.warn("[inventory] duplicate merge skipped:", error);
   } finally {

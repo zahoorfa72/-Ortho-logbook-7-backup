@@ -10,7 +10,7 @@ import { Field } from "@/src/components/Field";
 import { PrimaryButton } from "@/src/components/PrimaryButton";
 import { useToast } from "@/src/components/toast";
 import { useAuth } from "@/src/auth/AuthContext";
-import { inviteOrthoLocalUser, setOrthoLocalUserActive, updateOrthoLocalUserPermissions, resetOrthoCloudMemberPassword } from "@/src/auth/supabase-auth";
+import { inviteOrthoLocalUser, setOrthoLocalUserActive, updateOrthoLocalUserPermissions, resetOrthoCloudMemberPassword, resolveOrthoWorkspaceId } from "@/src/auth/supabase-auth";
 import { storage } from "@/src/utils/storage";
 import { listOrthoPendingInvitations, listOrthoWorkspaceMembers } from "@/src/utils/sync/supabase-sync";
 import { api } from "@/src/api/client";
@@ -48,8 +48,10 @@ export default function UserManagement() {
   useEffect(() => {
     let active = true;
     const loadWorkspace = () => {
-      void storage.secureGet("ortho_supabase_workspace_id_v1", "").then((value) => {
-        if (active) setCloudWorkspaceId(typeof value === "string" ? value : "");
+      void resolveOrthoWorkspaceId().then((value) => {
+        if (active) setCloudWorkspaceId(value || "");
+      }).catch(() => {
+        if (active) setCloudWorkspaceId("");
       });
     };
     loadWorkspace();
@@ -228,7 +230,7 @@ export default function UserManagement() {
         <PrimaryButton title="Create User" testID="create-user-button" onPress={() => add.mutate()} loading={add.isPending} />
 
         <Text style={[styles.section, { marginTop: spacing.xl }]}>Cloud workspace members</Text>
-        {!cloudWorkspaceId ? <Text style={styles.meta}>Connect the administrator account to Supabase to see shared members here.</Text> : null}
+        {!cloudWorkspaceId ? <Text style={styles.meta}>Connect the administrator cloud account (Settings → Connect Cloud Account) with the same email used for Supabase. After connecting, workspace members and pending invitations appear here. Create a local user below to invite their email to the cloud workspace.</Text> : null}
         {cloudMembersQuery.isLoading ? <Text style={styles.meta}>Loading cloud members…</Text> : null}
         {(cloudMembersQuery.data || []).map((member) => (
           <View key={member.user_id} style={styles.card}>
