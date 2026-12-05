@@ -1498,6 +1498,10 @@ export async function getPendingPatientImagePdfUploadCount(): Promise<number> {
 export function retryPendingPatientImagePdfUploads(): Promise<number> {
   if (pendingPatientPdfRetry) return pendingPatientPdfRetry;
   pendingPatientPdfRetry = (async () => {
+    // Reconcile every local patient with image bytes before checking the queue.
+    // This also creates archives for older patients that predate the PDF
+    // manifest; retrying only existing manifest rows left those patients out.
+    await archiveEligiblePatientImages();
     let pending = await getPendingPatientImagePdfUploadCount();
     if (!pending) return 0;
     if (!getConnectedGoogleAccount()) await restoreGoogleAccountSilently();

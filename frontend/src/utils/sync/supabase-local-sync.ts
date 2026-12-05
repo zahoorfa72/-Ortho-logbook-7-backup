@@ -385,21 +385,33 @@ function applyApprovedEvent(event: CloudChange, workspaceId: string) {
   );
 }
 
-async function refreshSubmittedRequestStatuses(workspaceId: string, userId: string) {
-  const { data, error } = await supabase
-    .from("change_requests")
-    .select("id,status")
-    .eq("workspace_id", workspaceId)
-    .eq("requested_by", userId)
-    .in("status", ["approved", "declined", "conflict"])
-    .limit(500);
-  if (error) throw error;
-  for (const request of data || []) {
-    const status = request.status === "approved" ? "approved" : request.status === "conflict" ? "conflict" : "declined";
-    db.runSync(
-      "UPDATE ortho_sync_outbox SET status=? WHERE cloud_request_id=? AND status='submitted'",
-      [status, request.id],
-    );
+async function refreshSubmittedRequestStatuses(workspaceId: string, _userId: string) {
+  // Query only the requests that this phone is still waiting on. The old
+  // requested_by query used a fixed 500-row limit, so workspaces with more than
+  // 500 approved requests could leave local outbox rows stuck as submitted.
+  const outstanding = db.getAllSync<any>(
+    "SELECT id,cloud_request_id FROM ortho_sync_outbox WHERE status='submitted' AND cloud_request_id IS NOT NULL ORDER BY id ASC",
+  );
+  const requestIds = Array.from(new Set(outstanding.map((row) => String(row.cloud_request_id || "").trim()).filter(Boolean)));
+  for (let offset = 0; offset < requestIds.length; offset += 100) {
+    const ids = requestIds.slice(offset, offset + 100);
+    const { data, error } = await supabase
+      .from("change_requests")
+      .select("id,status")
+      .eq("workspace_id", workspaceId)
+      .in("id", ids);
+    if (error) throw error;
+    for (const request of data || []) {
+      const status = request.status === "approved" ? "approved"
+        : request.status === "conflict" ? "conflict"
+        : request.status === "declined" ? "declined" : "submitted";
+      if (status !== "submitted") {
+        db.runSync(
+          "UPDATE ortho_sync_outbox SET status=? WHERE cloud_request_id=? AND status='submitted'",
+          [status, request.id],
+        );
+      }
+    }
   }
 }
 
@@ -425,34 +437,38 @@ function mergeLocalSecretsIntoSetting(localRaw: string | null, remoteRaw: string
 }
 
 async function pullApprovedChanges(workspaceId: string, deviceId: string) {
-  const events = await pullApprovedOrthoChanges(workspaceId, getLocalCursor(workspaceId), 500);
-  if (runningWorkspace !== workspaceId || !events.length) return;
-  if (runningWorkspace !== workspaceId) return;
-  db.withTransactionSync(() => {
-    db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES('ortho_sync_suppressed','1')");
+  // Drain multiple pages in one sync pass. Previously only 500 events were
+  // applied per poll, so a large approval batch could leave the phone behind
+  // for several polling cycles and appear not to sync after approval.
+  for (let page = 0; page < 10; page++) {
+    const events = await pullApprovedOrthoChanges(workspaceId, getLocalCursor(workspaceId), 500);
+    if (runningWorkspace !== workspaceId || !events.length) return;
+    db.withTransactionSync(() => {
+      db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES('ortho_sync_suppressed','1')");
+      for (const event of events) {
+        applyApprovedEvent(event, workspaceId);
+        setLocalCursor(workspaceId, event.id);
+      }
+      db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES('ortho_sync_suppressed','0')");
+    });
     for (const event of events) {
-      applyApprovedEvent(event, workspaceId);
-      setLocalCursor(workspaceId, event.id);
+      if (event.entity_type !== "ortho_sync_settings") continue;
+      const key = String((event.payload as any)?.key || "");
+      if (!isCloudSyncableSetting(key)) continue;
+      if (event.operation === "delete") {
+        await AsyncStorage.removeItem(key);
+      } else if (typeof (event.payload as any)?.value_json === "string") {
+        const remoteValue = String((event.payload as any).value_json);
+        const localValue = await AsyncStorage.getItem(key);
+        const mergedValue = mergeLocalSecretsIntoSetting(localValue, remoteValue);
+        await AsyncStorage.setItem(key, mergedValue);
+        db.runSync("UPDATE ortho_sync_settings SET value_json=? WHERE key=?", [mergedValue, key]);
+      }
     }
-    db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES('ortho_sync_suppressed','0')");
-  });
-  for (const event of events) {
-    if (event.entity_type !== "ortho_sync_settings") continue;
-    const key = String((event.payload as any)?.key || "");
-    if (!isCloudSyncableSetting(key)) continue;
-    if (event.operation === "delete") {
-      await AsyncStorage.removeItem(key);
-    } else if (typeof (event.payload as any)?.value_json === "string") {
-      const remoteValue = String((event.payload as any).value_json);
-      const localValue = await AsyncStorage.getItem(key);
-      const mergedValue = mergeLocalSecretsIntoSetting(localValue, remoteValue);
-      await AsyncStorage.setItem(key, mergedValue);
-      db.runSync("UPDATE ortho_sync_settings SET value_json=? WHERE key=?", [mergedValue, key]);
-    }
+    await saveOrthoSyncCursor(workspaceId, deviceId, events[events.length - 1].id);
+    if (events.length < 500) return;
   }
-  await saveOrthoSyncCursor(workspaceId, deviceId, events[events.length - 1].id);
 }
-
 async function runSync(workspaceId: string, deviceId: string, userId: string) {
   if (syncInFlight) return syncInFlight;
   syncInFlight = (async () => {

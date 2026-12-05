@@ -117,7 +117,21 @@ async function toEmbeddableImage(source: string): Promise<string> {
   if (!value) throw new Error("A patient image has an empty file path.");
   let readableUri = value;
   let downloadedUri = "";
+  let materializedDataUri = "";
   try {
+    // Older restored backups can keep photos as embedded data:image URIs.
+    // ImageManipulator needs a readable file URI on Android, so materialize
+    // those bytes into the cache before normalization.
+    if (/^data:image\//i.test(value)) {
+      const match = value.match(/^data:image\/([a-z0-9.+-]+);base64,([\s\S]+)$/i);
+      if (!match?.[2]) throw new Error("The embedded patient image is not valid base64 data.");
+      const cache = String(FileSystem.cacheDirectory || FileSystem.documentDirectory || "");
+      if (!cache) throw new Error("Temporary phone storage is unavailable for patient images.");
+      const extension = String(match[1] || "jpg").toLowerCase().replace(/[^a-z0-9]/g, "") || "jpg";
+      materializedDataUri = cache + "ortho-pdf-embedded-" + Date.now() + "-" + Math.random().toString(36).slice(2) + "." + extension;
+      await FileSystem.writeAsStringAsync(materializedDataUri, match[2], { encoding: FileSystem.EncodingType.Base64 });
+      readableUri = materializedDataUri;
+    }
     // Download network images first: expo-print may render the HTML before
     // remote images finish loading, which can create blank PDF pages.
     if (/^https?:\/\//i.test(value)) {
@@ -147,6 +161,7 @@ async function toEmbeddableImage(source: string): Promise<string> {
     throw new Error("Could not prepare patient image for PDF: " + String(error?.message || error));
   } finally {
     if (downloadedUri) await FileSystem.deleteAsync(downloadedUri, { idempotent: true }).catch(() => {});
+    if (materializedDataUri) await FileSystem.deleteAsync(materializedDataUri, { idempotent: true }).catch(() => {});
   }
 }
 async function stampFor(id: string, name: string, mrNo: string, createdAt: string, sources: string[]): Promise<string> {
