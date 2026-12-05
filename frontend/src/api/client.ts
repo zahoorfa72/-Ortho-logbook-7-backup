@@ -543,7 +543,7 @@ function serializePhotos(p: Patient): string {
 
 async function savePatient(p: Patient, editing: boolean) {
   const uid = await currentUser();
-  if (editing && !(await canEdit())) throw new Error("You do not have permission to edit patient records.");
+  if (!(await canEdit())) throw new Error(editing ? "You do not have permission to edit patient records." : "You do not have permission to add patient records.");
   const now = nowIso();
   const patientId = p.id || id();
   const photosJson = serializePhotos(p);
@@ -595,9 +595,12 @@ async function listPatients(options?: { includePhotos?: boolean; date?: string }
   const dateArgs = date ? [date] : [];
   const baseColumns = "id,mr_no,name,gender,age,diagnosis,procedure,procedure_ii,implant,implant_ii,implant_id,implant_ii_id,address,file_name,date,created_at,created_by,updated_at,updated_by,custom_data_json";
   const photoColumns = includePhotos ? ",photo_uri,photos_json" : "";
-  const rows = me.role === "admin"
-    ? db.getAllSync<any>(`SELECT ${baseColumns}${photoColumns} FROM patients WHERE 1=1${dateWhere} ORDER BY date DESC, created_at DESC`, dateArgs)
-    : db.getAllSync<any>(`SELECT ${baseColumns}${photoColumns} FROM patients WHERE created_by=?${dateWhere} ORDER BY date DESC, created_at DESC`, [me.id, ...dateArgs]);
+  // Patient records are visible to every active clinic user. Ownership is
+  // enforced separately when a non-admin attempts to edit or delete a record.
+  const rows = db.getAllSync<any>(
+    `SELECT ${baseColumns}${photoColumns} FROM patients WHERE 1=1${dateWhere} ORDER BY date DESC, created_at DESC`,
+    dateArgs,
+  );
   const patients = rows.map((r) => fromPatient(r));
   if (patients.length) {
     const ids = patients.map((p) => p.id);
@@ -749,9 +752,8 @@ export const api = {
       const me = await currentUserRow();
       if (!me || !pid) return null as any;
       const baseColumns = "id,mr_no,name,gender,age,diagnosis,procedure,procedure_ii,implant,implant_ii,implant_id,implant_ii_id,address,file_name,photo_uri,photos_json,date,created_at,created_by,updated_at,updated_by,custom_data_json";
-      const row = me.role === "admin"
-        ? db.getFirstSync<any>(`SELECT ${baseColumns} FROM patients WHERE id=? LIMIT 1`, [pid])
-        : db.getFirstSync<any>(`SELECT ${baseColumns} FROM patients WHERE id=? AND created_by=? LIMIT 1`, [pid, me.id]);
+      // All active users may open any patient; edit/delete routes still enforce ownership.
+      const row = db.getFirstSync<any>(`SELECT ${baseColumns} FROM patients WHERE id=? LIMIT 1`, [pid]);
       if (!row) return null as any;
       const patient = fromPatient(row);
       const implantRows = db.getAllSync<any>(
@@ -948,8 +950,9 @@ export const api = {
       const year = Number(params.get("year"));
       const month = Number(params.get("month"));
       const me = await currentUserRow();
-      const scope = me?.role === "admin" ? "" : " AND created_by=?";
-      const scopeArgs = me?.role === "admin" ? [] : [me?.id];
+      // Patient statistics reflect the shared clinic patient list for every user.
+      const scope = "";
+      const scopeArgs: any[] = [];
       const rows = month
         ? db.getAllSync<any>(`SELECT * FROM patients WHERE date LIKE ?${scope}`, [`${year}-${String(month).padStart(2, "0")}-%`, ...scopeArgs])
         : year
