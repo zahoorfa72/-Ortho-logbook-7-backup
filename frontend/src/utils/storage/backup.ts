@@ -910,7 +910,7 @@ async function createBackupData(filter: BackupFilter = { type: "all" }, onProgre
     const rows=db.getAllSync<any>("SELECT id,inventory_id,batch_id,category_id,category,size,quantity,unit,minimum_stock,added_date,bill_image,attachments_json,description,created_at,created_by FROM stock_receipts ORDER BY created_at ASC");
     return await mapWithConcurrency(rows, 2, async (row:any)=>{
       const source=row.bill_image;
-      const billImage=!includeAttachedImages ? "" : typeof source==="string" && /^(data:image\\/|file:\\/\\/|content:\\/\\/)/i.test(source) ? await embedOptionalPhoto(source,compressedPhotoCache) : source;
+      const billImage=!includeAttachedImages ? "" : typeof source==="string" && /^(data:image\/|file:\/\/|content:\/\/)/i.test(source) ? await embedOptionalPhoto(source,compressedPhotoCache) : source;
       return {...row,bill_image:billImage,attachments_json:includeAttachedImages ? String(row.attachments_json||"[]") : "[]"};
     });
   })() : [],
