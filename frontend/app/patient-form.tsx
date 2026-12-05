@@ -37,8 +37,8 @@ import { Segmented } from "@/src/components/Segmented";
 import { useToast } from "@/src/components/toast";
 import { formatInventoryLabel } from "@/src/utils/inventory-label";
 import { removeDuplicateProcedureAliases } from "@/src/utils/procedure-names";
-import { archivePatientImagesForPatient, createPatientImagePdfFile, getPatientImageArchive, openPatientImageArchivePdf } from "@/src/utils/storage/patient-image-archive";
-import { deletePatientImagePdfFromDrive, downloadPatientImageArchiveForPatient, ensurePatientImagePdfOnDrive, uploadPatientImageArchivesToDrive } from "@/src/utils/storage/google-drive";
+import { createPatientImagePdfFile, getPatientImageArchive, openPatientImageArchivePdf } from "@/src/utils/storage/patient-image-archive";
+import { deletePatientImagePdfFromDrive, downloadPatientImageArchiveForPatient, ensurePatientImagePdfOnDrive } from "@/src/utils/storage/google-drive";
 import { fontFamily, fontSize, makeStyles, radius, spacing, useTheme } from "@/src/theme";
 const LAB_OCR_PIPELINE_VERSION = "row-safe-2026-11-04-v16-qualitative-screening-results";
 const CUSTOM_SCREENING_BOXES_KEY = "ortho_custom_screening_boxes_v1";
@@ -1504,10 +1504,8 @@ export default function PatientForm() {
   };
 
   const removePhoto = async (idx: number) => {
-    // Persist removals to the patient record immediately. A UI-only setP()
-    // left the old photos in storage, so they reappeared when the record was
-    // fetched again. The separate Drive PDF remains unchanged until the
-    // administrator explicitly approves a PDF update.
+    // Persist removals immediately. If images remain, rebuild and replace the
+    // same Drive PDF; if the last image is removed, preserve the previous PDF.
     const photos = p.photos.filter((_, i) => i !== idx);
     if (photos.length === p.photos.length) return;
     const updatedPatient = { ...p, photos, photoUri: photos[0] || "" };
