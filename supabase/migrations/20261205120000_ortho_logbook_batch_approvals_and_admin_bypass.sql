@@ -79,9 +79,11 @@ begin
 
  if v_is_primary_admin then
   perform pg_advisory_xact_lock(hashtextextended(p_workspace_id::text||':'||trim(p_entity_type)||':'||trim(p_entity_id),0));
-  select coalesce(version,0) into v_current_version from ortho_logbook.records
+  perform 1 from ortho_logbook.records
    where workspace_id=p_workspace_id and entity_type=trim(p_entity_type) and entity_id=trim(p_entity_id)
    for update;
+  select coalesce(max(version),0) into v_current_version from ortho_logbook.records
+   where workspace_id=p_workspace_id and entity_type=trim(p_entity_type) and entity_id=trim(p_entity_id);
   if v_current_version<>greatest(coalesce(p_base_version,0),0) then
    update ortho_logbook.change_requests set status='conflict',
     review_note='Version conflict: request base version '||greatest(coalesce(p_base_version,0),0)||', current version '||v_current_version
