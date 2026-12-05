@@ -1,0 +1,34 @@
+name: Fix inventory backup history
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/fix-inventory-backup-history.yml
+      - scripts/fix_inventory_backup_history.py
+
+permissions:
+  contents: write
+
+concurrency:
+  group: fix-inventory-backup-history
+  cancel-in-progress: true
+
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+      - run: python3 scripts/fix_inventory_backup_history.py
+      - name: Commit
+        run: |
+          set -euo pipefail
+          if git diff --quiet -- frontend; then echo No change; exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add frontend/src/api/client.ts frontend/src/utils/storage/drive-auto-backup.ts frontend/src/utils/storage/backup.ts
+          git commit -m "fix: inventory stock + add/usage history backup to Drive and offline immediately"
+          git push
