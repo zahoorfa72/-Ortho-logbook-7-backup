@@ -7,7 +7,6 @@ import {
   pullApprovedOrthoChanges,
   saveOrthoSyncCursor,
   submitOrthoChange,
-  reviewOrthoChange,
   registerOrthoDevice,
   subscribeToOrthoApprovedChanges,
   type CloudChange,
@@ -284,22 +283,24 @@ async function pushPendingChanges(workspaceId: string, deviceId: string, role: O
         operation: item.operation,
         payload: cleanPayload(JSON.parse(String(item.payload_json || "{}"))),
         baseVersion: Number(versionRow?.version || 0),
+        idempotencyKey: String(deviceId) + ":" + String(item.id),
       });
       if (runningWorkspace !== workspaceId) return;
-      db.runSync("UPDATE ortho_sync_outbox SET status='submitted',cloud_request_id=? WHERE id=?", [requestId, item.id]);
+      const { data: requestState, error: requestStateError } = await supabase
+        .from("change_requests")
+        .select("status")
+        .eq("id", requestId)
+        .maybeSingle();
+      if (requestStateError) throw requestStateError;
+      const serverStatus = String(requestState?.status || "pending");
+      const localStatus = ["approved", "declined", "conflict"].includes(serverStatus) ? serverStatus : "submitted";
+      db.runSync("UPDATE ortho_sync_outbox SET status=?,cloud_request_id=? WHERE id=?", [localStatus, requestId, item.id]);
       db.runSync(
         "UPDATE ortho_sync_outbox SET status='superseded' WHERE entity_type=? AND entity_id=? AND id<? AND status IN ('blocked_payload','blocked_permission','declined')",
         [item.entity_type, item.entity_id, item.id],
       );
-      if (role === "admin" && (Number(item.auto_approve || 0) === 1 || isEmptyCloudBaseline)) {
-        const decision = await reviewOrthoChange(requestId, "approve", "Approved by workspace administrator");
-        if (decision.status === "approved" && Number.isFinite(Number(decision.version))) {
-          db.runSync(
-            "INSERT OR REPLACE INTO ortho_sync_versions(entity_type,entity_id,version) VALUES(?,?,?)",
-            [item.entity_type, item.entity_id, Number(decision.version)],
-          );
-        }
-      }
+      // The server is authoritative: the primary administrator is auto-approved
+      // inside submit_change_request; never issue a second review call here.
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       if (/too large|credentials|file paths|unsupported ortho logbook record type/i.test(message)) {
@@ -390,11 +391,11 @@ async function refreshSubmittedRequestStatuses(workspaceId: string, userId: stri
     .select("id,status")
     .eq("workspace_id", workspaceId)
     .eq("requested_by", userId)
-    .in("status", ["declined", "conflict"])
-    .limit(200);
+    .in("status", ["approved", "declined", "conflict"])
+    .limit(500);
   if (error) throw error;
   for (const request of data || []) {
-    const status = request.status === "conflict" ? "conflict" : "declined";
+    const status = request.status === "approved" ? "approved" : request.status === "conflict" ? "conflict" : "declined";
     db.runSync(
       "UPDATE ortho_sync_outbox SET status=? WHERE cloud_request_id=? AND status='submitted'",
       [status, request.id],

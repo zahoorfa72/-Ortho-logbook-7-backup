@@ -163,6 +163,7 @@ export async function submitOrthoChange(input: {
   operation: OrthoOperation;
   payload: Record<string, unknown>;
   baseVersion?: number;
+  idempotencyKey?: string;
 }): Promise<string> {
   const { data, error } = await supabase.rpc("submit_change_request", {
     p_workspace_id: input.workspaceId,
@@ -172,6 +173,7 @@ export async function submitOrthoChange(input: {
     p_operation: input.operation,
     p_payload: input.payload,
     p_base_version: input.baseVersion ?? 0,
+    p_idempotency_key: input.idempotencyKey ?? null,
   });
   return String(unwrap(data, error));
 }
@@ -187,6 +189,19 @@ export async function reviewOrthoChange(
     p_note: note ?? null,
   });
   return unwrap(data as { status: string; event_id?: number; version?: number }, error);
+}
+
+export async function reviewAllOrthoChanges(
+  workspaceId: string,
+  decision: "approve" | "decline",
+  note?: string,
+): Promise<{ total: number; approved: number; declined: number; conflicts: number }> {
+  const { data, error } = await supabase.rpc("review_all_pending_change_requests", {
+    p_workspace_id: workspaceId,
+    p_decision: decision,
+    p_note: note ?? null,
+  });
+  return unwrap(data as { total: number; approved: number; declined: number; conflicts: number }, error);
 }
 
 export async function pullApprovedOrthoChanges(
