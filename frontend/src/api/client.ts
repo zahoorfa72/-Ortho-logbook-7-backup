@@ -949,7 +949,6 @@ export const api = {
       const params = new URLSearchParams(path.split("?")[1] || "");
       const year = Number(params.get("year"));
       const month = Number(params.get("month"));
-      const me = await currentUserRow();
       // Patient statistics reflect the shared clinic patient list for every user.
       const scope = "";
       const scopeArgs: any[] = [];
