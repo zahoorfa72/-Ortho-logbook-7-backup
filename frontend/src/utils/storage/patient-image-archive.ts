@@ -1,6 +1,7 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Crypto from "expo-crypto";
 import * as FileSystem from "expo-file-system/legacy";
+import * as ImageManipulator from "expo-image-manipulator";
 import * as Print from "expo-print";
 import * as Sharing from "expo-sharing";
 import { db, initializeDatabase } from "@/src/db/database";
@@ -112,14 +113,41 @@ async function deduplicatePhotoSources(sources: string[]): Promise<string[]> {
   return result;
 }
 async function toEmbeddableImage(source: string): Promise<string> {
-  if (/^data:image\//i.test(source)) return source;
-  if (/^https?:\/\//i.test(source)) return source;
-  if (/^(file|content):\/\//i.test(source)) {
-    const base64 = await FileSystem.readAsStringAsync(source, { encoding: FileSystem.EncodingType.Base64 });
-    const ext = /\.png(?:$|[?#])/i.test(source) ? "png" : /\.webp(?:$|[?#])/i.test(source) ? "webp" : /\.gif(?:$|[?#])/i.test(source) ? "gif" : "jpeg";
-    return "data:image/" + ext + ";base64," + base64;
+  const value = String(source || "").trim();
+  if (!value) throw new Error("A patient image has an empty file path.");
+  let readableUri = value;
+  let downloadedUri = "";
+  try {
+    // Download network images first: expo-print may render the HTML before
+    // remote images finish loading, which can create blank PDF pages.
+    if (/^https?:\\/\\//i.test(value)) {
+      const cache = String(FileSystem.cacheDirectory || FileSystem.documentDirectory || "");
+      if (!cache) throw new Error("Temporary phone storage is unavailable for patient images.");
+      const extension = /\\.png(?:$|[?#])/i.test(value) ? "png" : /\\.webp(?:$|[?#])/i.test(value) ? "webp" : "jpg";
+      downloadedUri = cache + "ortho-pdf-image-" + Date.now() + "-" + Math.random().toString(36).slice(2) + "." + extension;
+      const download = await FileSystem.downloadAsync(value, downloadedUri);
+      if (Number(download.status || 200) < 200 || Number(download.status || 200) >= 300) {
+        throw new Error("Could not download a patient image for PDF conversion (HTTP " + download.status + ").");
+      }
+      readableUri = download.uri;
+    }
+    // Normalize file:// and Android content:// sources to embedded JPEG data.
+    // This ensures the PDF contains image bytes and does not depend on URI
+    // permissions or network access after the HTML has been generated.
+    const normalized = await ImageManipulator.manipulateAsync(readableUri, [], {
+      compress: 0.92,
+      format: ImageManipulator.SaveFormat.JPEG,
+      base64: true,
+    });
+    if (!normalized.base64 || normalized.base64.length < 32) {
+      throw new Error("The patient image could not be decoded for PDF conversion.");
+    }
+    return "data:image/jpeg;base64," + normalized.base64;
+  } catch (error: any) {
+    throw new Error("Could not prepare patient image for PDF: " + String(error?.message || error));
+  } finally {
+    if (downloadedUri) await FileSystem.deleteAsync(downloadedUri, { idempotent: true }).catch(() => {});
   }
-  throw new Error("A patient image is not available as a readable local image.");
 }
 async function stampFor(id: string, name: string, mrNo: string, createdAt: string, sources: string[]): Promise<string> {
   const signatures: string[] = [];
