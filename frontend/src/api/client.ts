@@ -153,7 +153,7 @@ function resolvePatientImplantInventory(x: { name:string; inventoryId?:string; c
   const size = String(x.size || "").trim();
   if (x.inventoryId) {
     const byId = db.getFirstSync<any>(
-      "SELECT id,name,category,size,quantity,minimum_stock FROM inventory WHERE id=? LIMIT 1",
+      "SELECT i.id,i.name,COALESCE(c.name,i.category,'') AS category,i.size,i.quantity,i.minimum_stock FROM inventory i LEFT JOIN inventory_categories c ON c.id=i.category_id WHERE i.id=? LIMIT 1",
       [x.inventoryId],
     );
     // A stale/mismatched link must never deduct a different implant just because
@@ -165,12 +165,12 @@ function resolvePatientImplantInventory(x: { name:string; inventoryId?:string; c
       return byId;
     }
   }
-  const where = ["LOWER(TRIM(COALESCE(name,'')))=LOWER(TRIM(?))"];
+  const where = ["LOWER(TRIM(COALESCE(i.name,'')))=LOWER(TRIM(?))"];
   const args:any[] = [name];
-  if (category) { where.push("LOWER(TRIM(COALESCE(category,'')))=LOWER(TRIM(?))"); args.push(category); }
-  if (size) { where.push("LOWER(TRIM(COALESCE(size,'')))=LOWER(TRIM(?))"); args.push(size); }
+  if (category) { where.push("LOWER(TRIM(COALESCE(c.name,i.category,'')))=LOWER(TRIM(?))"); args.push(category); }
+  if (size) { where.push("LOWER(TRIM(COALESCE(i.size,'')))=LOWER(TRIM(?))"); args.push(size); }
   const matches = db.getAllSync<any>(
-    "SELECT id,name,category,size,quantity,minimum_stock FROM inventory WHERE " + where.join(" AND ") + " ORDER BY id",
+    "SELECT i.id,i.name,COALESCE(c.name,i.category,'') AS category,i.size,i.quantity,i.minimum_stock FROM inventory i LEFT JOIN inventory_categories c ON c.id=i.category_id WHERE " + where.join(" AND ") + " ORDER BY i.id",
     args,
   );
   if (matches.length === 1) return matches[0];
