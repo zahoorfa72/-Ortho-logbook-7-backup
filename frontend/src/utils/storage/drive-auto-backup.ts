@@ -125,7 +125,7 @@ async function runBackup(options: { verifyPatientPdfs?: boolean } = {}): Promise
   if (!pendingTables.size) return true;
   if (!getConnectedGoogleAccount()) await restoreGoogleAccountSilently();
   if (!getConnectedGoogleAccount()) {
-    setDriveSyncState({ phase: "idle", updates: pendingTables.size, message: "Backup pending: changes are safe on this phone · connect Google to upload" });
+    setDriveSyncState({ phase: "waiting", updates: pendingTables.size, message: "Backup waiting for Google Drive sign-in · changes are safe on this phone" });
     return false;
   }
   uploading = true;

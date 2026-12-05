@@ -14,6 +14,8 @@ export function SupabaseChangeApprovalAlert() {
   const { colors } = useTheme();
   const [request, setRequest] = useState<any>(null);
   const [busy, setBusy] = useState(false);
+  const [refreshError, setRefreshError] = useState(false);
+  const [actionError, setActionError] = useState("");
   const checking = useRef(false);
   const mounted = useRef(true);
 
@@ -32,7 +34,11 @@ export function SupabaseChangeApprovalAlert() {
         .limit(1)
         .maybeSingle();
       if (error) throw error;
-      if (mounted.current) setRequest(data || null);
+      if (mounted.current) {
+        setRequest(data || null);
+        setRefreshError(false);
+        if (!data) setActionError("");
+      }
       if (data?.id) {
         const createdAt = new Date(String(data.created_at || "")).getTime();
         const reminderKey = "ortho_supabase_approval_reminder_v1:" + String(data.id);
@@ -48,6 +54,12 @@ export function SupabaseChangeApprovalAlert() {
         }
       }
     } catch (error) {
+      // Never keep displaying an old request as pending when its status could not be revalidated.
+      // The server row is untouched; the next poll retries and restores the banner if still pending.
+      if (mounted.current) {
+        setRequest(null);
+        setRefreshError(true);
+      }
       console.warn("[supabase-approval] request check failed:", error);
     } finally {
       checking.current = false;
@@ -79,17 +91,32 @@ export function SupabaseChangeApprovalAlert() {
         setRequest({ ...request, status: "conflict", review_note: "This record changed on another phone. Review the latest data before forcing approval." });
       } else {
         setRequest(null);
+        setActionError("");
+        setRefreshError(false);
         refreshOrthoCloudSync();
         void checkRequests();
       }
     } catch (error: any) {
+      setActionError(error instanceof Error ? error.message : "Could not save the approval decision. The request was not removed.");
+      void checkRequests();
       console.warn("[supabase-approval] review failed:", error);
     } finally {
       if (mounted.current) setBusy(false);
     }
   };
 
-  if (!request || user?.role !== "admin") return null;
+  if (user?.role !== "admin") return null;
+  if (!request) {
+    if (!refreshError && !actionError) return null;
+    return (
+      <View style={{ marginHorizontal: spacing.md, marginTop: spacing.sm, padding: spacing.md, borderRadius: radius.lg, borderWidth: 1, borderColor: colors.warning, backgroundColor: colors.surfaceSecondary }}>
+        <Text style={{ fontFamily: fontFamily.bold, fontSize: fontSize.sm, color: colors.onSurface }}>Approval status not confirmed</Text>
+        <Text style={{ marginTop: spacing.xs, fontFamily: fontFamily.regular, fontSize: fontSize.xs, color: colors.muted }}>
+          {actionError || "The approval list could not be refreshed. No request was deleted or automatically approved. It will be checked again."}
+        </Text>
+      </View>
+    );
+  }
   const conflict = request.status === "conflict";
   return (
     <View style={{
@@ -114,6 +141,7 @@ export function SupabaseChangeApprovalAlert() {
         {"\n"}Record: {String(request.entity_type)} · {String(request.entity_id)}
       </Text>
       {request.review_note ? <Text style={{ fontFamily: fontFamily.regular, fontSize: fontSize.xs, color: colors.muted }}>{String(request.review_note)}</Text> : null}
+      {actionError ? <Text style={{ fontFamily: fontFamily.regular, fontSize: fontSize.xs, color: colors.warning }}>{actionError}</Text> : null}
       <View style={{ flexDirection: "row", gap: spacing.sm }}>
         <Pressable disabled={busy} onPress={() => void decide("approve", conflict)} style={{ flex: 1, minHeight: 42, borderRadius: radius.md, backgroundColor: colors.brandPrimary, alignItems: "center", justifyContent: "center", opacity: busy ? 0.55 : 1 }}>
           <Text style={{ color: colors.onBrandPrimary, fontFamily: fontFamily.bold }}>{busy ? "Saving…" : conflict ? "Force approve" : "Approve"}</Text>
