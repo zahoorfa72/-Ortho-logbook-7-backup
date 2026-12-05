@@ -147,33 +147,85 @@ function selectedImplants(p: Patient) {
   })).filter((x:any) => x.name);
 }
 
+function resolvePatientImplantInventory(x: { name:string; inventoryId?:string; category?:string; size?:string }) {
+  const name = String(x.name || "").trim();
+  const category = String(x.category || "").trim();
+  const size = String(x.size || "").trim();
+  if (x.inventoryId) {
+    const byId = db.getFirstSync<any>(
+      "SELECT id,name,category,size,quantity,minimum_stock FROM inventory WHERE id=? LIMIT 1",
+      [x.inventoryId],
+    );
+    // A stale/mismatched link must never deduct a different implant just because
+    // its old ID still exists. Fall through to an exact descriptive match.
+    if (byId &&
+        String(byId.name || "").trim().toLocaleLowerCase() === name.toLocaleLowerCase() &&
+        (!category || String(byId.category || "").trim().toLocaleLowerCase() === category.toLocaleLowerCase()) &&
+        (!size || String(byId.size || "").trim().toLocaleLowerCase() === size.toLocaleLowerCase())) {
+      return byId;
+    }
+  }
+  const where = ["LOWER(TRIM(COALESCE(name,'')))=LOWER(TRIM(?))"];
+  const args:any[] = [name];
+  if (category) { where.push("LOWER(TRIM(COALESCE(category,'')))=LOWER(TRIM(?))"); args.push(category); }
+  if (size) { where.push("LOWER(TRIM(COALESCE(size,'')))=LOWER(TRIM(?))"); args.push(size); }
+  const matches = db.getAllSync<any>(
+    "SELECT id,name,category,size,quantity,minimum_stock FROM inventory WHERE " + where.join(" AND ") + " ORDER BY id",
+    args,
+  );
+  if (matches.length === 1) return matches[0];
+  if (matches.length > 1) {
+    throw new Error(`More than one inventory item matches "${name}". Re-select its exact category and size before saving this patient.`);
+  }
+  return null;
+}
+
 function validateImplants(p: Patient) {
-  const required = new Map<string, { name:string; inventoryId?:string; count:number }>();
+  const required = new Map<string, { item:any; count:number }>();
   for (const x of selectedImplants(p)) {
-    const key = x.inventoryId || x.name.toLowerCase();
-    const prev = required.get(key);
-    required.set(key, { name:x.name, inventoryId:x.inventoryId, count:(prev?.count || 0) + x.quantity });
+    const item = resolvePatientImplantInventory(x);
+    if (!item) throw new Error(`Implant "${x.name}" is not available in inventory. Re-select it from the current inventory list.`);
+    const previous = required.get(String(item.id));
+    required.set(String(item.id), { item, count:(previous?.count || 0) + x.quantity });
   }
   for (const req of required.values()) {
-    const item = req.inventoryId
-      ? db.getFirstSync<any>("SELECT name,quantity FROM inventory WHERE id=? LIMIT 1",[req.inventoryId])
-      : db.getFirstSync<any>("SELECT name,quantity FROM inventory WHERE LOWER(name)=? LIMIT 1",[req.name.toLowerCase()]);
-    if (!item) throw new Error(`Implant "${req.name}" is not available in inventory.`);
-    const available = Number(item.quantity) || 0;
-    if (available < req.count) throw new Error(`Insufficient stock for "${item.name}". Available: ${available}, required: ${req.count}.`);
+    const available = Number(req.item.quantity) || 0;
+    if (available < req.count) {
+      throw new Error(`Insufficient stock for "${req.item.name}". Available: ${available}, required: ${req.count}.`);
+    }
+  }
+}
+
+function applyPatientInventoryChange(p: Patient, direction: -1 | 1, type: string, userId: string | null) {
+  const grouped = new Map<string, { item:any; quantity:number }>();
+  for (const x of selectedImplants(p)) {
+    const item = resolvePatientImplantInventory(x);
+    if (!item) {
+      if (direction < 0) throw new Error(`Implant "${x.name}" is not available in inventory.`);
+      throw new Error(`Cannot return "${x.name}" because its original inventory item is missing.`);
+    }
+    const key = String(item.id);
+    const previous = grouped.get(key);
+    grouped.set(key, { item, quantity:(previous?.quantity || 0) + x.quantity });
+  }
+  for (const { item, quantity } of grouped.values()) {
+    changeInventory(
+      String(item.name || ""),
+      direction * quantity,
+      type,
+      direction < 0 ? `Used by patient ${p.mrNo || p.name}` : `Returned from patient ${p.mrNo || p.name}`,
+      userId,
+      String(item.id),
+    );
   }
 }
 
 function deduct(p: Patient, userId: string | null) {
-  for (const x of selectedImplants(p)) {
-    changeInventory(x.name, -x.quantity, "patient-use", `Used by patient ${p.mrNo || p.name}`, userId, x.inventoryId);
-  }
+  applyPatientInventoryChange(p, -1, "patient-use", userId);
 }
 
 function restoreStock(p: Patient, userId: string | null) {
-  for (const x of selectedImplants(p)) {
-    changeInventory(x.name, x.quantity, "patient-return", `Returned from patient ${p.mrNo || p.name}`, userId, x.inventoryId);
-  }
+  applyPatientInventoryChange(p, 1, "patient-return", userId);
 }
 
 type TrashPayload = { [key: string]: any; _stockAdjustment?: { inventoryId: string; quantity: number } };
@@ -498,18 +550,20 @@ async function savePatient(p: Patient, editing: boolean) {
     });
   }
 
-  validateImplants(p);
-  db.runSync(
-    "INSERT INTO patients (id,mr_no,name,gender,age,diagnosis,procedure,procedure_ii,implant,implant_ii,implant_id,implant_ii_id,address,file_name,photo_uri,photos_json,custom_data_json,date,created_at,created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-    [patientId, p.mrNo, p.name, p.gender, p.age, p.diagnosis, p.procedure, p.procedureII || "", p.implant, p.implantII, p.implantId || null, p.implantIIId || null, p.address, p.fileName, primaryPhoto, photosJson, JSON.stringify((p as any).customData || {}), p.date, now, uid],
-  );
-  db.runSync(
-    "INSERT INTO patient_history (id,patient_id,user_id,action,snapshot_json,created_at) VALUES (?,?,?,?,?,?)",
-    [id(), patientId, uid, "create", snapshot(p), now],
-  );
-  deduct({ ...p, id: patientId }, uid);
-  replacePatientImplants(patientId, p);
-  return { ...p, id: patientId };
+  return db.withTransactionSync(() => {
+    validateImplants(p);
+    db.runSync(
+      "INSERT INTO patients (id,mr_no,name,gender,age,diagnosis,procedure,procedure_ii,implant,implant_ii,implant_id,implant_ii_id,address,file_name,photo_uri,photos_json,custom_data_json,date,created_at,created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+      [patientId, p.mrNo, p.name, p.gender, p.age, p.diagnosis, p.procedure, p.procedureII || "", p.implant, p.implantII, p.implantId || null, p.implantIIId || null, p.address, p.fileName, primaryPhoto, photosJson, JSON.stringify((p as any).customData || {}), p.date, now, uid],
+    );
+    db.runSync(
+      "INSERT INTO patient_history (id,patient_id,user_id,action,snapshot_json,created_at) VALUES (?,?,?,?,?,?)",
+      [id(), patientId, uid, "create", snapshot(p), now],
+    );
+    deduct({ ...p, id: patientId }, uid);
+    replacePatientImplants(patientId, p);
+    return { ...p, id: patientId };
+  });
 }
 
 async function listPatients(options?: { includePhotos?: boolean; date?: string }): Promise<Patient[]> {
