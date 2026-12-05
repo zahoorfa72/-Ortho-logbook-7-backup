@@ -8,6 +8,7 @@ import { storage } from "@/src/utils/storage";
 import { db } from "@/src/db/database";
 import { checkSupabaseReachability } from "@/src/lib/supabase";
 import { refreshOrthoCloudSync } from "@/src/utils/sync/supabase-local-sync";
+import { getPendingPatientImagePdfUploadCount } from "@/src/utils/storage/google-drive";
 
 type CloudStatus = "connected" | "upload_pending" | "waiting_for_approval" | "email_confirmation_required" | "waiting_for_admin_invitation" | "offline_or_unavailable" | "";
 
@@ -25,7 +26,7 @@ export function SupabaseSyncStatus() {
   const [blockedPayloadCount, setBlockedPayloadCount] = useState(0);
   const [queuedCount, setQueuedCount] = useState(0);
   const [submittedCount, setSubmittedCount] = useState(0);
-  const [pdfSharingPending, setPdfSharingPending] = useState(false);
+  const [pendingPdfCount, setPendingPdfCount] = useState(0);
 
   const refresh = useCallback(async () => {
     if (!user) {
@@ -49,7 +50,10 @@ export function SupabaseSyncStatus() {
     setBlockedCount(Number(blockedRow?.count || 0));
     setBlockedPayloadCount(Number(blockedPayloadRow?.count || 0));
     setQueuedCount(Number(queuedRow?.count || 0));
-    setPdfSharingPending(Boolean(await storage.secureGet("ortho_supabase_pdf_sharing_pending_v1", false)));
+    // Do not trust the legacy secure-storage boolean: older builds could leave
+    // it set forever. Derive the warning from actual unconfirmed PDF archives.
+    const actualPendingPdfs = await getPendingPatientImagePdfUploadCount().catch(() => 0);
+    setPendingPdfCount(actualPendingPdfs);
   }, [user?.id]);
 
   const checkConnection = useCallback(async () => {
@@ -127,9 +131,13 @@ export function SupabaseSyncStatus() {
     icon = queuedCount > 0 ? "cloud-upload-outline" : "cloud-done-outline";
     color = colors.success;
   }
-  if (blockedPayloadCount > 0 || blockedCount > 0 || localConflictCount > 0 || (pdfSharingPending && status === "connected" && hasWorkspace)) {
+  if (blockedPayloadCount > 0 || blockedCount > 0 || localConflictCount > 0) {
     title = "Sync needs attention";
     icon = "alert-circle-outline";
+    color = colors.warning;
+  } else if (pendingPdfCount > 0 && status === "connected" && hasWorkspace) {
+    title = "PDF pending " + pendingPdfCount;
+    icon = "cloud-upload-outline";
     color = colors.warning;
   }
 

@@ -1479,6 +1479,52 @@ export async function uploadPatientImageArchivesToDrive(
     onProgress?.("Patient PDF sync deferred: " + String(error?.message || error) + ". The main data backup will continue.");
   }
 }
+let pendingPatientPdfRetry: Promise<number> | null = null;
+
+/** Counts patient PDFs whose local image archive has not been confirmed on Drive. */
+export async function getPendingPatientImagePdfUploadCount(): Promise<number> {
+  const archives = await getLocalPatientImageArchives();
+  return archives.filter((archive) =>
+    Number(archive.imageCount || 0) > 0 &&
+    (!archive.driveFileId || String(archive.driveSourceStamp || "") !== String(archive.sourceStamp || ""))
+  ).length;
+}
+
+/**
+ * Retry the durable local patient-PDF queue independently of the main backup.
+ * The archive manifest is the queue: a PDF stays pending until Drive confirms
+ * the same patient ID and source stamp.
+ */
+export function retryPendingPatientImagePdfUploads(): Promise<number> {
+  if (pendingPatientPdfRetry) return pendingPatientPdfRetry;
+  pendingPatientPdfRetry = (async () => {
+    let pending = await getPendingPatientImagePdfUploadCount();
+    if (!pending) return 0;
+    if (!getConnectedGoogleAccount()) await restoreGoogleAccountSilently();
+    if (!getConnectedGoogleAccount()) return pending;
+    // Rebuild only archives already marked pending, in case an earlier build
+    // saved the manifest but the local PDF file was lost or incomplete.
+    const archives = await getLocalPatientImageArchives();
+    const pendingArchives = archives.filter((archive) =>
+      Number(archive.imageCount || 0) > 0 &&
+      (!archive.driveFileId || String(archive.driveSourceStamp || "") !== String(archive.sourceStamp || ""))
+    );
+    for (const archive of pendingArchives) {
+      try {
+        await archivePatientImagesForPatient(archive.patientId);
+      } catch (error) {
+        console.warn("[drive-patient-pdf] local archive rebuild deferred:", archive.patientId, error);
+      }
+    }
+    await uploadPatientImageArchivesToDrive();
+    pending = await getPendingPatientImagePdfUploadCount();
+    return pending;
+  })().finally(() => {
+    pendingPatientPdfRetry = null;
+  });
+  return pendingPatientPdfRetry;
+}
+
 async function downloadPatientImageArchivesFromDrive(backup: any, onProgress?: (stage: string) => void): Promise<void> {
   const patientById = new Map<string, any>(
     (Array.isArray(backup?.patients) ? backup.patients : [])
