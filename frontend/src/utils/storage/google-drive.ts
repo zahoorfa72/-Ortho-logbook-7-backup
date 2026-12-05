@@ -1213,6 +1213,23 @@ async function findPatientPdfInFolder(fileName: string, folderId: string): Promi
   const data = await response.json();
   return Array.isArray(data.files) ? data.files.find((x: any) => x?.id && x.mimeType !== DRIVE_FOLDER_MIME) || null : null;
 }
+
+// Recover the existing PDF by patient identity even if an older app version
+// saved it under a previous filename or outside the dedicated folder. Reuse
+// and move that same Drive file instead of creating a duplicate.
+async function findPatientPdfByPatientId(patientId: string): Promise<any | null> {
+  const id = String(patientId || "").trim().slice(0, 100);
+  if (!id) return null;
+  const q = encodeURIComponent("appProperties has { key='orthoPatientId' and value='" +
+    escapeDriveQuery(id) + "' } and mimeType = 'application/pdf' and trashed = false");
+  const response = await driveRequest(DRIVE_API + "?q=" + q +
+    "&spaces=drive&pageSize=100&orderBy=modifiedTime%20desc&includeItemsFromAllDrives=true&supportsAllDrives=true&fields=files(id,name,mimeType,size,modifiedTime,parents,appProperties)");
+  const data = await response.json();
+  return Array.isArray(data.files)
+    ? data.files.find((item: any) => item?.id && item.mimeType === "application/pdf" &&
+        String(item.appProperties?.orthoPatientId || "") === id) || null
+    : null;
+}
 async function verifyPatientPdf(fileId: string): Promise<any> {
   const response = await driveRequest(DRIVE_API + "/" + encodeURIComponent(fileId) + "?supportsAllDrives=true&fields=id,name,mimeType,size,modifiedTime,parents,appProperties,trashed");
   const item = await response.json();
@@ -1298,16 +1315,16 @@ export async function ensurePatientImagePdfOnDrive(patientId: string, onProgress
     if (archive.driveFileId) {
       try {
         const verified = await verifyPatientPdf(archive.driveFileId);
-        if (String(verified.appProperties?.orthoPatientId || "") === archive.patientId &&
-            (Array.isArray(verified.parents) ? verified.parents : []).includes(folderId)) remote = verified;
+        if (String(verified.appProperties?.orthoPatientId || "") === archive.patientId) remote = verified;
       } catch { remote = null; }
     }
+    if (!remote) remote = await findPatientPdfByPatientId(archive.patientId);
     if (!remote) remote = await findPatientPdfInFolder(archive.fileName, folderId);
     if (remote && remote.mimeType === "application/pdf" &&
         Number(remote.size || 0) === Number(local.size || 0) &&
         String(remote.appProperties?.orthoPatientId || "") === archive.patientId &&
-        String(remote.appProperties?.orthoSourceStamp || "") === archive.sourceStamp &&
-        (Array.isArray(remote.parents) ? remote.parents : []).includes(folderId)) {
+        String(remote.appProperties?.orthoSourceStamp || "") === archive.sourceStamp) {
+      await ensureDriveFileInFolder(String(remote.id), folderId);
       await setPatientImageArchiveDriveState(archive.fileName, archive.sourceStamp, String(remote.id));
       return { fileId: String(remote.id), fileName: archive.fileName, url: "https://drive.google.com/file/d/" + encodeURIComponent(String(remote.id)) + "/view" };
     }
@@ -1424,19 +1441,19 @@ export async function uploadPatientImageArchivesToDrive(
         if (archive.driveFileId) {
           try {
             const verified = await verifyPatientPdf(archive.driveFileId);
-            if (String(verified.appProperties?.orthoPatientId || "") === archive.patientId &&
-                (Array.isArray(verified.parents) ? verified.parents : []).includes(folderId)) remote = verified;
+            if (String(verified.appProperties?.orthoPatientId || "") === archive.patientId) remote = verified;
           } catch { remote = null; }
         }
+        if (!remote) remote = await findPatientPdfByPatientId(archive.patientId);
         if (!remote) remote = await findPatientPdfInFolder(archive.fileName, folderId);
         const local = archive.localUri ? await FileSystem.getInfoAsync(archive.localUri) : null;
         const localExists = !!local?.exists && Number(local?.size || 0) >= 8;
         const remoteMatchesArchive = !!remote &&
           remote.mimeType === "application/pdf" &&
           String(remote.appProperties?.orthoSourceStamp || "") === archive.sourceStamp &&
-          String(remote.appProperties?.orthoPatientId || "") === archive.patientId &&
-          (Array.isArray(remote.parents) ? remote.parents : []).includes(folderId);
+          String(remote.appProperties?.orthoPatientId || "") === archive.patientId;
         if (remoteMatchesArchive && (!localExists || Number(remote.size || 0) === Number(local?.size || 0))) {
+          await ensureDriveFileInFolder(String(remote.id), folderId);
           await setPatientImageArchiveDriveState(archive.fileName, archive.sourceStamp, String(remote.id));
           continue;
         }
