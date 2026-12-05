@@ -1132,21 +1132,30 @@ export const api = {
           const billImage=String(entry?.billImage||"");
           const attachmentsJson=added===0 ? transactionAttachmentsJson : "[]";
           const description=String(body?.description||"").trim();
-          // Match the complete variant, not only category ID + size. Older rows
-          // can have a missing/stale category link; the saved label is a safe
-          // fallback. Units must match so boxes and pieces are never combined.
+          // The selected category + exact size + unit define the inventory
+          // variant. Do not require the display name to equal the category:
+          // older inventory rows may have a custom item name. Prefer the saved
+          // category ID, with a category-label fallback for legacy rows only.
           const existing=db.getFirstSync<any>(`
             SELECT i.* FROM inventory i
             LEFT JOIN inventory_categories c ON c.id=i.category_id
             WHERE LOWER(TRIM(COALESCE(i.size,'')))=LOWER(TRIM(?))
               AND LOWER(TRIM(COALESCE(i.unit,'pcs')))=LOWER(TRIM(?))
-              AND (LOWER(TRIM(COALESCE(i.name,'')))=LOWER(TRIM(?))
-                   OR LOWER(TRIM(COALESCE(i.category,'')))=LOWER(TRIM(?)))
-              AND (i.category_id=? OR LOWER(TRIM(COALESCE(NULLIF(i.category,''),c.name,'')))=LOWER(TRIM(?)))
+              AND (
+                i.category_id=?
+                OR (
+                  (i.category_id IS NULL OR TRIM(i.category_id)='')
+                  AND LOWER(TRIM(COALESCE(NULLIF(i.category,''),c.name,'')))=LOWER(TRIM(?))
+                )
+                OR (
+                  i.category_id<>?
+                  AND LOWER(TRIM(COALESCE(NULLIF(i.category,''),c.name,'')))=LOWER(TRIM(?))
+                )
+              )
             ORDER BY CASE WHEN i.category_id=? THEN 0 ELSE 1 END,
-              COALESCE(NULLIF(TRIM(i.added_date),''),'9999-12-31'), i.id
+              i.id
             LIMIT 1
-          `,[size,unit,categoryName,categoryName,categoryId,categoryName,categoryId]);
+          `,[size,unit,categoryId,categoryName,categoryId,categoryName,categoryId]);
           let inventoryId: string = "";
           if(existing){
             const next=Number(existing.quantity||0)+quantity;
