@@ -1,0 +1,34 @@
+name: Fix workspace staff cloud
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/fix-workspace-staff-cloud.yml
+      - scripts/fix_workspace_staff_cloud.py
+
+permissions:
+  contents: write
+
+concurrency:
+  group: fix-workspace-staff-cloud
+  cancel-in-progress: true
+
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+      - run: python3 scripts/fix_workspace_staff_cloud.py
+      - name: Commit
+        run: |
+          set -euo pipefail
+          if git diff --quiet -- frontend; then echo No change; exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add frontend/src/auth/supabase-auth.ts frontend/src/components/supabase-change-approval-alert.tsx
+          git commit -m "fix: resolve workspace for Approve; retry staff cloud invite accept"
+          git push
