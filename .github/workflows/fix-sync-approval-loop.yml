@@ -1,0 +1,34 @@
+name: Fix sync approval loop
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/fix-sync-approval-loop.yml
+      - scripts/fix_sync_approval_loop.py
+
+permissions:
+  contents: write
+
+concurrency:
+  group: fix-sync-approval-loop
+  cancel-in-progress: true
+
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+      - run: python3 scripts/fix_sync_approval_loop.py
+      - name: Commit
+        run: |
+          set -euo pipefail
+          if git diff --quiet -- frontend; then echo No change; exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add frontend/src/components/supabase-change-approval-alert.tsx frontend/src/utils/sync/supabase-local-sync.ts frontend/src/components/supabase-sync-status.tsx
+          git commit -m "fix: stop admin self-approval loop; clarify sync status; requeue staff blocks"
+          git push
