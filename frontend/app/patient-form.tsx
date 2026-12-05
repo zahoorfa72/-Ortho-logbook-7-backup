@@ -1552,11 +1552,13 @@ export default function PatientForm() {
       toast("Save this patient before updating the Drive PDF.", "error");
       return;
     }
+    if (!p.photos.length && !p.photoUri) {
+      toast("This patient has no images. The existing Google Drive PDF will be left unchanged.", "info");
+      return;
+    }
     Alert.alert(
       "Admin approval: update patient PDF?",
-      p.photos.length
-        ? "Replace this patient's existing Google Drive PDF with the current patient images? The existing Drive PDF will be updated in place; no extra copy will be created."
-        : "This patient currently has no images. Remove the images from this patient's existing Google Drive PDF? The change will happen only after you approve.",
+      "Replace this patient's existing Google Drive PDF with the current patient images? The existing Drive file will be updated in place; no extra copy will be created.",
       [
         { text: "Cancel", style: "cancel" },
         { text: "Approve PDF update", style: "destructive", onPress: () => { void (async () => {
@@ -1925,8 +1927,9 @@ export default function PatientForm() {
       } catch {}
       // New and edited patients with images immediately get a per-patient PDF
       // and a verified Drive upload. No-image patients leave any old Drive PDF untouched.
-      if (savedPatient?.id && Array.isArray(p.photos) && p.photos.length > 0) {
-        void uploadCurrentPatientImagesToDrive(String(savedPatient.id), p.photos.length);
+      const savedImageCount = Array.isArray(p.photos) ? p.photos.length : 0;
+      if (savedPatient?.id && (savedImageCount > 0 || Boolean(p.photoUri))) {
+        void uploadCurrentPatientImagesToDrive(String(savedPatient.id), Math.max(savedImageCount, p.photoUri ? 1 : 0));
       }
       if (!isEdit && savedPatient?.id) {
         try {
