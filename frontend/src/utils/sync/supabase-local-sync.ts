@@ -437,34 +437,38 @@ function mergeLocalSecretsIntoSetting(localRaw: string | null, remoteRaw: string
 }
 
 async function pullApprovedChanges(workspaceId: string, deviceId: string) {
-  const events = await pullApprovedOrthoChanges(workspaceId, getLocalCursor(workspaceId), 500);
-  if (runningWorkspace !== workspaceId || !events.length) return;
-  if (runningWorkspace !== workspaceId) return;
-  db.withTransactionSync(() => {
-    db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES('ortho_sync_suppressed','1')");
+  // Drain multiple pages in one sync pass. Previously only 500 events were
+  // applied per poll, so a large approval batch could leave the phone behind
+  // for several polling cycles and appear not to sync after approval.
+  for (let page = 0; page < 10; page++) {
+    const events = await pullApprovedOrthoChanges(workspaceId, getLocalCursor(workspaceId), 500);
+    if (runningWorkspace !== workspaceId || !events.length) return;
+    db.withTransactionSync(() => {
+      db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES('ortho_sync_suppressed','1')");
+      for (const event of events) {
+        applyApprovedEvent(event, workspaceId);
+        setLocalCursor(workspaceId, event.id);
+      }
+      db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES('ortho_sync_suppressed','0')");
+    });
     for (const event of events) {
-      applyApprovedEvent(event, workspaceId);
-      setLocalCursor(workspaceId, event.id);
+      if (event.entity_type !== "ortho_sync_settings") continue;
+      const key = String((event.payload as any)?.key || "");
+      if (!isCloudSyncableSetting(key)) continue;
+      if (event.operation === "delete") {
+        await AsyncStorage.removeItem(key);
+      } else if (typeof (event.payload as any)?.value_json === "string") {
+        const remoteValue = String((event.payload as any).value_json);
+        const localValue = await AsyncStorage.getItem(key);
+        const mergedValue = mergeLocalSecretsIntoSetting(localValue, remoteValue);
+        await AsyncStorage.setItem(key, mergedValue);
+        db.runSync("UPDATE ortho_sync_settings SET value_json=? WHERE key=?", [mergedValue, key]);
+      }
     }
-    db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES('ortho_sync_suppressed','0')");
-  });
-  for (const event of events) {
-    if (event.entity_type !== "ortho_sync_settings") continue;
-    const key = String((event.payload as any)?.key || "");
-    if (!isCloudSyncableSetting(key)) continue;
-    if (event.operation === "delete") {
-      await AsyncStorage.removeItem(key);
-    } else if (typeof (event.payload as any)?.value_json === "string") {
-      const remoteValue = String((event.payload as any).value_json);
-      const localValue = await AsyncStorage.getItem(key);
-      const mergedValue = mergeLocalSecretsIntoSetting(localValue, remoteValue);
-      await AsyncStorage.setItem(key, mergedValue);
-      db.runSync("UPDATE ortho_sync_settings SET value_json=? WHERE key=?", [mergedValue, key]);
-    }
+    await saveOrthoSyncCursor(workspaceId, deviceId, events[events.length - 1].id);
+    if (events.length < 500) return;
   }
-  await saveOrthoSyncCursor(workspaceId, deviceId, events[events.length - 1].id);
 }
-
 async function runSync(workspaceId: string, deviceId: string, userId: string) {
   if (syncInFlight) return syncInFlight;
   syncInFlight = (async () => {
