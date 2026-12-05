@@ -19,7 +19,37 @@ export type CloudLinkResult =
   | { status: "waiting_for_admin_invitation"; userId: string }
   | { status: "offline_or_unavailable"; message: string };
 
+
 const WORKSPACE_KEY = "ortho_supabase_workspace_id_v1";
+
+/** Resolve workspace id from secure storage or the live Supabase membership. */
+export async function resolveOrthoWorkspaceId(): Promise<string> {
+  try {
+    const cached = String(await storage.secureGet(WORKSPACE_KEY, "") || "").trim();
+    if (cached) return cached;
+  } catch {}
+  try {
+    const { data: sessionData } = await supabase.auth.getSession();
+    const userId = sessionData.session?.user?.id;
+    if (!userId) return "";
+    const { data: membership } = await supabase
+      .from("workspace_members")
+      .select("workspace_id")
+      .eq("user_id", userId)
+      .eq("active", true)
+      .limit(1)
+      .maybeSingle();
+    const workspaceId = membership?.workspace_id ? String(membership.workspace_id).trim() : "";
+    if (workspaceId) {
+      try { await storage.secureSet(WORKSPACE_KEY, workspaceId); } catch {}
+      return workspaceId;
+    }
+  } catch (error) {
+    console.warn("[supabase-auth] resolveOrthoWorkspaceId failed:", error);
+  }
+  return "";
+}
+
 const DEVICE_KEY_PREFIX = "ortho_supabase_device_id_v1:";
 const STATUS_KEY = "ortho_supabase_status_v1";
 const CUTOVER_KEY = "ortho_supabase_cutover_done_v1";
@@ -96,6 +126,17 @@ export async function linkOrthoLocalAccountToCloud(
       workspaceId = await createOrthoWorkspace("Ortho Logbook");
     }
     if (!workspaceId) {
+      try { await acceptOrthoWorkspaceInvitation(); } catch {}
+      const { data: membershipRetry } = await supabase
+        .from("workspace_members")
+        .select("workspace_id,role,can_edit_patients,full_app_access,active")
+        .eq("user_id", cloudUser.id)
+        .eq("active", true)
+        .limit(1)
+        .maybeSingle();
+      if (membershipRetry?.workspace_id) workspaceId = String(membershipRetry.workspace_id);
+    }
+    if (!workspaceId) {
       await storage.secureSet(STATUS_KEY, "waiting_for_admin_invitation");
       if (!cachedWorkspace) {
         stopOrthoCloudSync();
@@ -162,6 +203,17 @@ export async function resumeOrthoCloudSession(identity: LocalCloudIdentity): Pro
     applyCloudMembershipToLocalUser(identity.email, membership);
     let workspaceId = membership?.workspace_id ? String(membership.workspace_id) : "";
     if (!workspaceId && identity.role === "admin") workspaceId = await createOrthoWorkspace("Ortho Logbook");
+    if (!workspaceId) {
+      try { await acceptOrthoWorkspaceInvitation(); } catch {}
+      const { data: membershipRetry } = await supabase
+        .from("workspace_members")
+        .select("workspace_id,role,can_edit_patients,full_app_access,active")
+        .eq("user_id", sessionUser.id)
+        .eq("active", true)
+        .limit(1)
+        .maybeSingle();
+      if (membershipRetry?.workspace_id) workspaceId = String(membershipRetry.workspace_id);
+    }
     if (!workspaceId) {
       await storage.secureSet(STATUS_KEY, "waiting_for_admin_invitation");
       if (!cachedWorkspace) {

@@ -7,6 +7,7 @@ import { storage } from "@/src/utils/storage";
 import { supabase } from "@/src/lib/supabase";
 import { listOrthoWorkspaceMembers, reviewAllOrthoChanges, reviewOrthoChange } from "@/src/utils/sync/supabase-sync";
 import { forceResolveOrthoConflict } from "@/src/utils/sync/supabase-conflicts";
+import { resolveOrthoWorkspaceId } from "@/src/auth/supabase-auth";
 import { refreshOrthoCloudSync, applyOrthoWorkspaceRecordsSnapshot } from "@/src/utils/sync/supabase-local-sync";
 
 type ApprovalRequest = {
@@ -34,7 +35,7 @@ export function SupabaseChangeApprovalAlert() {
     if (!user || user.role !== "admin" || checking.current || AppState.currentState !== "active") return;
     checking.current = true;
     try {
-      const workspaceId = await storage.secureGet("ortho_supabase_workspace_id_v1", "");
+      const workspaceId = await resolveOrthoWorkspaceId();
       if (!workspaceId) return;
       const { data, error } = await supabase
         .from("change_requests")
@@ -108,9 +109,9 @@ export function SupabaseChangeApprovalAlert() {
 
   const decideAll = async (decision: "approve" | "decline") => {
     if (busy) return;
-    const workspaceId = await storage.secureGet("ortho_supabase_workspace_id_v1", "");
+    const workspaceId = await resolveOrthoWorkspaceId();
     if (!workspaceId) {
-      setActionError("Workspace not found. No approval decision was sent.");
+      setActionError("Cloud workspace not connected on this phone. Open Settings → Connect Cloud Account, then try Approve again.");
       return;
     }
     setBusy(true);
