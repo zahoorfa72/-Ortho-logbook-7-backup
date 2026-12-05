@@ -1554,6 +1554,21 @@ function restoreJsonArray(value:any){try{const parsed=JSON.parse(String(value ??
 
 export async function restoreBackup(backup:BackupData, options: { preserveLocalUsers?: boolean } = {}){
  initializeDatabase({ skipInventoryReset: true });
+ // Prevent one-time Receive Stock migrations from deleting restored receipts
+ // or rewriting quantities after a full restore.
+ try {
+   for (const key of [
+     "hold-inventory-reset-available-v5",
+     "received-stock-history-reset-v6",
+     "implant-portal-cleanup-v4",
+     "legacy-receipt-cleanup-v2",
+     "receive-stock-fresh-start-v1",
+     "stock-portal-fresh-start-v1",
+     "inventory-duplicate-variants-merged-v1",
+   ]) {
+     db.runSync("INSERT OR REPLACE INTO app_meta (key,value) VALUES (?,?)", [key, "done"]);
+   }
+ } catch {}
  if(!backup||![2,3,4,5,6,7,8,9,10,11,12].includes(backup.version)||backup.app!==BACKUP_APP)throw new Error("Invalid Ortho Logbook backup.");
  backup = materializeBackupPhotoReferences(backup);
  const patients=restoreArray((backup as any).patients);

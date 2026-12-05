@@ -299,8 +299,8 @@ async function pushPendingChanges(workspaceId: string, deviceId: string, role: O
         "UPDATE ortho_sync_outbox SET status='superseded' WHERE entity_type=? AND entity_id=? AND id<? AND status IN ('blocked_payload','blocked_permission','declined')",
         [item.entity_type, item.entity_id, item.id],
       );
-      // The server is authoritative: the primary administrator is auto-approved
-      // inside submit_change_request; never issue a second review call here.
+      // The server is authoritative: any workspace administrator is auto-approved
+      // inside submit_change_request; staff changes stay pending for admin review.
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       if (/too large|credentials|file paths|unsupported ortho logbook record type/i.test(message)) {

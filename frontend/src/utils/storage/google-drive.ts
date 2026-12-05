@@ -7,6 +7,7 @@ import { markBackupTaken } from "@/src/utils/backup-reminder";
 import { storage } from "@/src/utils/storage";
 import { db, initializeDatabase } from "@/src/db/database";
 import { archiveEligiblePatientImages, archivePatientImagesForPatient, getLocalPatientImageArchives, getPatientImageArchive, installPatientImageArchivePdf, removePatientImageArchive, setPatientImageArchiveDriveState, type PatientImageArchive } from "@/src/utils/storage/patient-image-archive";
+import { setDriveSyncState } from "@/src/utils/storage/drive-sync-status";
 
 const LAST_DRIVE_BACKUP_KEY = "ortho_drive_last_successful_backup";
 const LAST_DRIVE_CONTENT_HASH_KEY = "ortho_drive_last_uploaded_content_hash";
@@ -1387,8 +1388,10 @@ export async function ensurePatientImagePdfOnDrive(patientId: string, onProgress
       return { fileId: String(remote.id), fileName: archive.fileName, url: "https://drive.google.com/file/d/" + encodeURIComponent(String(remote.id)) + "/view" };
     }
     onProgress?.("Uploading this patient's PDF to Google Drive…");
+    try { setDriveSyncState({ phase: "uploading", updates: 1, message: "Backing up patient PDF: " + String(archive.patientName || "patient") }); } catch {}
     const verified = await uploadPatientPdf(archive, folderId, remote);
     await setPatientImageArchiveDriveState(archive.fileName, archive.sourceStamp, String(verified.id));
+    try { setDriveSyncState({ phase: "success", updates: 0, message: "Patient PDF updated in Drive · " + String(archive.patientName || "patient") }); } catch {}
     return { fileId: String(verified.id), fileName: archive.fileName, url: "https://drive.google.com/file/d/" + encodeURIComponent(String(verified.id)) + "/view" };
   }, onProgress);
 }

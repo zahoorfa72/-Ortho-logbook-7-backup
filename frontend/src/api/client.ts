@@ -1139,30 +1139,41 @@ export const api = {
           const billImage=String(entry?.billImage||"");
           const attachmentsJson=added===0 ? transactionAttachmentsJson : "[]";
           const description=String(body?.description||"").trim();
-          // The selected category + exact size + unit define the inventory
-          // variant. Do not require the display name to equal the category:
-          // older inventory rows may have a custom item name. Prefer the saved
-          // category ID, with a category-label fallback for legacy rows only.
-          const existing=db.getFirstSync<any>(`
-            SELECT i.* FROM inventory i
-            LEFT JOIN inventory_categories c ON c.id=i.category_id
-            WHERE LOWER(TRIM(COALESCE(i.size,'')))=LOWER(TRIM(?))
-              AND LOWER(TRIM(COALESCE(i.unit,'pcs')))=LOWER(TRIM(?))
-              AND (
-                i.category_id=?
-                OR (
-                  (i.category_id IS NULL OR TRIM(i.category_id)='')
-                  AND LOWER(TRIM(COALESCE(NULLIF(i.category,''),c.name,'')))=LOWER(TRIM(?))
-                )
-                OR (
-                  i.category_id<>?
-                  AND LOWER(TRIM(COALESCE(NULLIF(i.category,''),c.name,'')))=LOWER(TRIM(?))
-                )
-              )
-            ORDER BY CASE WHEN i.category_id=? THEN 0 ELSE 1 END,
-              i.id
-            LIMIT 1
-          `,[size,unit,categoryId,categoryName,categoryId,categoryName,categoryId]);
+          // Merge into an existing inventory row whenever category/name + size + unit
+          // already exist. Never create a duplicate variant for the same plate/size.
+          const norm = (value: unknown) => String(value ?? "").trim().replace(/\s+/g, " ").toLowerCase();
+          const nSize = norm(size);
+          const nUnit = norm(unit) || "pcs";
+          const nCat = norm(categoryName);
+          let existing=db.getFirstSync<any>(
+            `SELECT i.* FROM inventory i
+             LEFT JOIN inventory_categories c ON c.id=i.category_id
+             WHERE LOWER(TRIM(COALESCE(i.unit,'pcs')))=?
+               AND LOWER(TRIM(COALESCE(i.size,'')))=?
+               AND (
+                 i.category_id=?
+                 OR LOWER(TRIM(COALESCE(NULLIF(i.category,''),c.name,'')))=?
+                 OR LOWER(TRIM(COALESCE(i.name,'')))=?
+               )
+             ORDER BY CASE WHEN i.category_id=? THEN 0 ELSE 1 END, i.id
+             LIMIT 1`,
+            [nUnit, nSize, categoryId, nCat, nCat, categoryId],
+          );
+          // Legacy rows sometimes store the plate type in name and leave size empty
+          // or store the size text in name with category matching.
+          if(!existing && nSize){
+            existing=db.getFirstSync<any>(
+              `SELECT i.* FROM inventory i
+               LEFT JOIN inventory_categories c ON c.id=i.category_id
+               WHERE LOWER(TRIM(COALESCE(i.unit,'pcs')))=?
+                 AND (
+                   (LOWER(TRIM(COALESCE(i.name,'')))=? AND (i.category_id=? OR LOWER(TRIM(COALESCE(NULLIF(i.category,''),c.name,'')))=?))
+                   OR (LOWER(TRIM(COALESCE(i.name,'')))=? AND LOWER(TRIM(COALESCE(i.size,'')))=?)
+                 )
+               ORDER BY i.id LIMIT 1`,
+              [nUnit, nCat, categoryId, nCat, nCat, nSize],
+            );
+          }
           let inventoryId: string = "";
           if(existing){
             const next=Number(existing.quantity||0)+quantity;
