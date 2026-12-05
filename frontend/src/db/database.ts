@@ -212,6 +212,17 @@ export function initializeDatabase(options?: { skipInventoryReset?: boolean }) {
   addColumn("users", "role", "TEXT NOT NULL DEFAULT 'doctor'");
   addColumn("users", "can_edit_patients", "INTEGER NOT NULL DEFAULT 1");
   addColumn("users", "disabled", "INTEGER NOT NULL DEFAULT 0");
+  // One-time permission migration: existing staff accounts receive patient
+  // add/edit permission, while later administrator permission changes remain intact.
+  const staffPatientPermissionMigration = db.getFirstSync<any>(
+    "SELECT value FROM app_meta WHERE key='staff_patient_edit_permission_v1' LIMIT 1",
+  );
+  if (!staffPatientPermissionMigration) {
+    db.runSync("UPDATE users SET can_edit_patients=1 WHERE LOWER(role)='staff'");
+    db.runSync(
+      "INSERT OR REPLACE INTO app_meta (key,value) VALUES ('staff_patient_edit_permission_v1','1')",
+    );
+  }
   addColumn("inventory", "category_id", "TEXT");
   addColumn("inventory", "low_stock_triggered_at", "TEXT");
   addColumn("inventory_purchase_receipts", "batch_id", "TEXT");
