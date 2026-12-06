@@ -214,7 +214,7 @@ async function seedExistingLocalData(workspaceId: string, userId: string, role: 
     // request: that produced dozens of false requests on first connection.
     // Hydrate from the cloud once; keep genuine offline edits already present
     // in the outbox so those can still be submitted through normal approval.
-    if (remoteRecords.length) await applyWorkspaceRecordsSnapshot(workspaceId);
+    if (remoteRecords.length) await applyWorkspaceRecordsSnapshot(workspaceId, remoteRecords);
     db.runSync("INSERT OR REPLACE INTO ortho_sync_state(key,value) VALUES(?,?)", [seedKey, "done"]);
     return;
   }
@@ -518,19 +518,21 @@ async function pullApprovedChanges(workspaceId: string, deviceId: string) {
   }
 }
 
-async function applyWorkspaceRecordsSnapshot(workspaceId: string) {
-  const remoteRecords: any[] = [];
-  for (let offset = 0; ; offset += 1000) {
-    const { data, error } = await supabase.from("records")
-      .select("entity_type,entity_id,version,payload,deleted")
-      .eq("workspace_id", workspaceId)
-      .order("entity_type", { ascending: true })
-      .order("entity_id", { ascending: true })
-      .range(offset, offset + 999);
-    if (error) throw error;
-    const page = data || [];
-    remoteRecords.push(...page);
-    if (page.length < 1000) break;
+async function applyWorkspaceRecordsSnapshot(workspaceId: string, initialRecords?: any[]) {
+  const remoteRecords: any[] = initialRecords ? [...initialRecords] : [];
+  if (!initialRecords) {
+    for (let offset = 0; ; offset += 1000) {
+      const { data, error } = await supabase.from("records")
+        .select("entity_type,entity_id,version,payload,deleted")
+        .eq("workspace_id", workspaceId)
+        .order("entity_type", { ascending: true })
+        .order("entity_id", { ascending: true })
+        .range(offset, offset + 999);
+      if (error) throw error;
+      const page = data || [];
+      remoteRecords.push(...page);
+      if (page.length < 1000) break;
+    }
   }
   db.withTransactionSync(() => {
     db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES('ortho_sync_suppressed','1')");
