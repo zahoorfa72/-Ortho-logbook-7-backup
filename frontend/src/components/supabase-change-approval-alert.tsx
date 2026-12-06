@@ -181,8 +181,15 @@ export function SupabaseChangeApprovalAlert() {
         if (!result.conflicts) setActionError(result.approved > 0 ? `Applied ${result.approved} approved change(s).` : "");
       }
       try {
-        const { db } = await import("@/src/db/database");
-        db.runSync("UPDATE ortho_sync_outbox SET status='approved' WHERE status='submitted'");
+        // Only an approval marks this phone's own submitted rows approved.
+        // The old code ran this update for a decline too, so declined rows
+        // were marked approved locally and the decline was silently lost.
+        // On decline the rows are left alone: the next sync pass re-reads
+        // their server status, and the requester's phone reverts them.
+        if (decision === "approve") {
+          const { db } = await import("@/src/db/database");
+          db.runSync("UPDATE ortho_sync_outbox SET status='approved' WHERE status='submitted'");
+        }
       } catch {}
       // The server decision is committed. Pull only approved change events in
       // the background; never block the approval screen on a full workspace snapshot.

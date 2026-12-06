@@ -105,6 +105,54 @@ function movement(inventoryId: string, type: string, amount: number, quantityAft
   );
 }
 
+// One normalised inventory-variant lookup shared by Receive Stock, receipt
+// edits and restores. "440mm" and "440 mm", "9 Hole" and "9 hole", and
+// "pc"/"pcs" are the same variant; matching must never depend on which
+// spelling was saved first, or a second inventory row is created for stock
+// that already has one.
+function normalizeInventoryText(value: unknown): string {
+  return String(value ?? "").trim().replace(/\s+/g, " ").toLowerCase();
+}
+function normalizeInventoryUnit(value: unknown): string {
+  const u = normalizeInventoryText(value) || "pcs";
+  if (u === "pc" || u === "piece" || u === "pieces" || u === "unit" || u === "units") return "pcs";
+  return u;
+}
+function normalizeInventoryKey(value: unknown): string {
+  return normalizeInventoryText(value).replace(/ /g, "");
+}
+function findExistingInventoryRow(categoryId: string, categoryName: string, size: string, unit: string): any | null {
+  const nCat = normalizeInventoryKey(categoryName);
+  const nSize = normalizeInventoryKey(size);
+  const nUnit = normalizeInventoryUnit(unit);
+  if (!nCat) return null;
+  const rows = db.getAllSync<any>(
+    `SELECT i.*, c.name AS category_name FROM inventory i
+     LEFT JOIN inventory_categories c ON c.id=i.category_id`,
+  );
+  let fallback: any | null = null;
+  for (const row of rows) {
+    if (normalizeInventoryUnit(row.unit) !== nUnit) continue;
+    const rowSize = normalizeInventoryKey(row.size);
+    const rowCat = normalizeInventoryKey(row.category || row.category_name || "");
+    const rowName = normalizeInventoryKey(row.name);
+    const sameCategory = (categoryId && String(row.category_id || "") === categoryId) || (rowCat !== "" && rowCat === nCat);
+    const sameName = rowName === nCat;
+    if (nSize) {
+      if (rowSize === nSize && (sameCategory || sameName)) {
+        // Prefer the row already linked to this category id.
+        if (categoryId && String(row.category_id || "") === categoryId) return row;
+        if (!fallback) fallback = row;
+      }
+      // Legacy rows can carry the size in the name with an empty size column.
+      if (!rowSize && rowName === nSize && sameCategory && !fallback) fallback = row;
+    } else if ((sameCategory || sameName) && !fallback) {
+      fallback = row;
+    }
+  }
+  return fallback;
+}
+
 
 function syncLowStockState(inventoryId: string, quantity: number, minimumStock: number, at = nowIso()) {
   const low = Number(quantity) <= Number(minimumStock);
@@ -855,10 +903,48 @@ export const api = {
     }
     if (normalizedPath.startsWith("/inventory-history/")) {
       const iid = path.split("/").pop() || "";
-      return db.getAllSync<any>(
-        "SELECT h.*,u.name AS user_name FROM inventory_movements h LEFT JOIN users u ON u.id=h.user_id WHERE inventory_id=? ORDER BY created_at DESC",
+      // One combined history per inventory item: stock movements (adds,
+      // adjustments, usage), receive-stock receipts (the add history — a
+      // restored or legacy receipt has no movement row), and patient usage
+      // (which patient used how many). Previously only movements were shown,
+      // so usage showed no patient and receipts restored without a movement
+      // showed no add history at all. Bounded per source so a long-lived
+      // item cannot stall the history sheet.
+      const movements = db.getAllSync<any>(
+        "SELECT h.*,u.name AS user_name FROM inventory_movements h LEFT JOIN users u ON u.id=h.user_id WHERE inventory_id=? ORDER BY created_at DESC LIMIT 200",
         [iid],
-      ) as any;
+      ).map((h: any) => ({ ...h, kind: "movement" }));
+      const receipts = db.getAllSync<any>(
+        "SELECT id,batch_id,category,size,quantity,unit,added_date,created_at,created_by FROM stock_receipts WHERE inventory_id=? ORDER BY created_at DESC LIMIT 200",
+        [iid],
+      ).map((r: any) => ({
+        id: String(r.id), kind: "receipt", type: "purchase", amount: Number(r.quantity) || 0,
+        quantity_after: null, note: "Received stock" + (r.added_date ? " · " + String(r.added_date).slice(0, 10) : ""),
+        user_name: null, created_at: String(r.created_at || ""), batch_id: r.batch_id || null,
+      }));
+      const legacyReceipts = db.getAllSync<any>(
+        "SELECT id,batch_id,category,size,quantity,unit,added_date,created_at,created_by FROM inventory_purchase_receipts WHERE inventory_id=? ORDER BY created_at DESC LIMIT 200",
+        [iid],
+      ).map((r: any) => ({
+        id: String(r.id), kind: "receipt", type: "purchase", amount: Number(r.quantity) || 0,
+        quantity_after: null, note: "Received stock" + (r.added_date ? " · " + String(r.added_date).slice(0, 10) : ""),
+        user_name: null, created_at: String(r.created_at || ""), batch_id: r.batch_id || null,
+      }));
+      const usage = db.getAllSync<any>(
+        `SELECT pi.id,pi.quantity,pi.created_at,p.mr_no,p.name AS patient_name,p.date AS patient_date
+         FROM patient_implants pi JOIN patients p ON p.id=pi.patient_id
+         WHERE pi.inventory_id=? ORDER BY pi.created_at DESC LIMIT 200`,
+        [iid],
+      ).map((u: any) => ({
+        id: String(u.id), kind: "usage", type: "patient-use", amount: -(Number(u.quantity) || 0),
+        quantity_after: null,
+        note: "Used by patient " + String(u.mr_no || u.patient_name || ""),
+        user_name: null, created_at: String(u.created_at || u.patient_date || ""),
+        patient_name: String(u.patient_name || ""), mr_no: String(u.mr_no || ""),
+      }));
+      const combined = [...movements, ...receipts, ...legacyReceipts, ...usage]
+        .sort((a: any, b: any) => String(b.created_at || "").localeCompare(String(a.created_at || "")));
+      return combined as any;
     }
     if (normalizedPath === "/inventory-yearly-requirements") {
       await requireAdmin();
@@ -1129,12 +1215,12 @@ export const api = {
     }
     if (normalizedPath === "/inventory-categories") {
       await requireAdmin();
-      const name = String(body?.name || "").trim();
+      const name = String(body?.name || "").trim().replace(/\s+/g, " ");
       if (!name) throw new Error("Category name is required.");
-      const duplicate = db.getFirstSync<any>(
-        "SELECT id FROM inventory_categories WHERE LOWER(name)=LOWER(?) LIMIT 1",
-        [name],
-      );
+      // Whitespace-normalised match: "LCP  Distal" is the same category as
+      // "LCP Distal" and must not create a second category row.
+      const categories = db.getAllSync<any>("SELECT id,name FROM inventory_categories");
+      const duplicate = categories.find((c: any) => normalizeInventoryText(c.name) === normalizeInventoryText(name));
       if (duplicate) throw new Error("This inventory category already exists.");
       const categoryId = id();
       db.runSync(
@@ -1162,18 +1248,22 @@ export const api = {
       db.withTransactionSync(() => {
         for (const entry of items) {
           let categoryId = String(entry?.categoryId || "").trim();
-          let categoryName = String(entry?.category || "").trim();
+          // Collapse internal whitespace: "LCP  Distal Tibia" and
+          // "LCP Distal Tibia" are the same category and must never create
+          // a second category row.
+          let categoryName = String(entry?.category || "").trim().replace(/\s+/g, " ");
           if (!categoryId && !categoryName) throw new Error("Every item needs a category.");
           if (categoryId) {
             const cat=db.getFirstSync<any>("SELECT id,name FROM inventory_categories WHERE id=? LIMIT 1",[categoryId]);
             if(!cat) throw new Error("Inventory category not found.");
-            categoryName=String(cat.name||categoryName).trim();
+            categoryName=String(cat.name||categoryName).trim().replace(/\s+/g, " ");
           } else {
-            const cat=db.getFirstSync<any>("SELECT id,name FROM inventory_categories WHERE LOWER(name)=LOWER(?) LIMIT 1",[categoryName]);
-            if(cat){categoryId=cat.id;categoryName=String(cat.name||categoryName).trim();}
+            const cats=db.getAllSync<any>("SELECT id,name FROM inventory_categories");
+            const cat=cats.find((c:any)=>normalizeInventoryText(c.name)===normalizeInventoryText(categoryName));
+            if(cat){categoryId=cat.id;categoryName=String(cat.name||categoryName).trim().replace(/\s+/g, " ");}
             else {categoryId=id();db.runSync("INSERT INTO inventory_categories (id,name,created_at) VALUES (?,?,?)",[categoryId,categoryName,nowIso()]);}
           }
-          const size=String(entry?.size||"").trim();
+          const size=String(entry?.size||"").trim().replace(/\s+/g, " ");
           const quantity=Math.max(0,Number(entry?.quantity)||0);
           const minimumStock=Math.max(0,Number(entry?.minimumStock)||0);
           if(quantity<=0) throw new Error("Every item needs a quantity above 0.");
@@ -1184,61 +1274,9 @@ export const api = {
           const description=String(body?.description||"").trim();
           // Merge into an existing inventory row whenever category/name + size + unit
           // already exist. Never create a duplicate variant for the same plate/size.
-          const norm = (value: unknown) => String(value ?? "").trim().replace(/\s+/g, " ").toLowerCase();
-          const normUnit = (value: unknown) => {
-            const u = norm(value) || "pcs";
-            if (u === "pc" || u === "piece" || u === "pieces" || u === "unit" || u === "units") return "pcs";
-            return u;
-          };
-          const nSize = norm(size);
-          const nUnit = normUnit(unit);
-          const nCat = norm(categoryName);
-          let existing=db.getFirstSync<any>(
-            `SELECT i.* FROM inventory i
-             LEFT JOIN inventory_categories c ON c.id=i.category_id
-             WHERE LOWER(REPLACE(TRIM(COALESCE(i.unit,'pcs')),' ','')) IN (?, 'pc', 'piece', 'pieces')
-               AND LOWER(REPLACE(TRIM(COALESCE(i.size,'')),' ',''))=REPLACE(?,' ','')
-               AND (
-                 i.category_id=?
-                 OR LOWER(REPLACE(TRIM(COALESCE(NULLIF(i.category,''),c.name,'')),' ',''))=REPLACE(?,' ','')
-                 OR LOWER(REPLACE(TRIM(COALESCE(i.name,'')),' ',''))=REPLACE(?,' ','')
-               )
-             ORDER BY CASE WHEN i.category_id=? THEN 0 ELSE 1 END, i.id
-             LIMIT 1`,
-            [nUnit, nSize, categoryId, nCat, nCat, categoryId],
-          );
-          if(!existing && nSize){
-            existing=db.getFirstSync<any>(
-              `SELECT i.* FROM inventory i
-               LEFT JOIN inventory_categories c ON c.id=i.category_id
-               WHERE LOWER(REPLACE(TRIM(COALESCE(i.unit,'pcs')),' ','')) IN (?, 'pc', 'piece', 'pieces')
-                 AND (
-                   (LOWER(REPLACE(TRIM(COALESCE(i.name,'')),' ',''))=REPLACE(?,' ','') AND (i.category_id=? OR LOWER(REPLACE(TRIM(COALESCE(NULLIF(i.category,''),c.name,'')),' ',''))=REPLACE(?,' ','')))
-                   OR (LOWER(REPLACE(TRIM(COALESCE(i.name,'')),' ',''))=REPLACE(?,' ','') AND LOWER(REPLACE(TRIM(COALESCE(i.size,'')),' ',''))=REPLACE(?,' ',''))
-                 )
-               ORDER BY i.id LIMIT 1`,
-              [nUnit, nCat, categoryId, nCat, nCat, nSize],
-            );
-          }
-          // Final JS scan — SQL collation/spacing differences used to create duplicates.
-          if (!existing) {
-            const rows = db.getAllSync<any>(
-              `SELECT i.*, c.name AS category_name FROM inventory i
-               LEFT JOIN inventory_categories c ON c.id=i.category_id`,
-            );
-            existing = rows.find((row: any) => {
-              const rowUnit = normUnit(row.unit);
-              const rowSize = norm(row.size);
-              const rowCat = norm(row.category || row.category_name || "");
-              const rowName = norm(row.name);
-              if (rowUnit !== nUnit) return false;
-              if (rowSize === nSize && (rowCat === nCat || rowName === nCat || String(row.category_id || "") === categoryId)) return true;
-              if (!rowSize && nSize && rowName === nSize && (rowCat === nCat || String(row.category_id || "") === categoryId)) return true;
-              if (rowName === nCat && rowSize === nSize) return true;
-              if (rowName === nSize && rowCat === nCat) return true;
-              return false;
-            }) || null;
-          }
+          // One shared normalised lookup (see findExistingInventoryRow): size and
+          // category spellings such as "440mm"/"440 mm" must match the saved row.
+          const existing = findExistingInventoryRow(categoryId, categoryName, size, unit);
           let inventoryId: string = "";
           if(existing){
             const next=Number(existing.quantity||0)+quantity;
@@ -1444,26 +1482,34 @@ export const api = {
 
       const oldQty=Number(existing.quantity||0);
       let oldInventory=db.getFirstSync<any>("SELECT * FROM inventory WHERE id=? LIMIT 1",[existing.inventory_id]);
-      // Cloud sync can leave a receipt without its inventory row. Recreate it.
+      // Cloud sync can leave a receipt without its inventory row. Re-link it to
+      // the saved row for the same category/size first — recreating blindly
+      // made a duplicate inventory row for stock that already had one.
       if(!oldInventory){
-        const recreateId=String(existing.inventory_id||"").trim() || id();
-        const recreateName=String(existing.category||existing.name||"Inventory item").trim()||"Inventory item";
-        const recreateSize=String(existing.size||"").trim();
-        const recreateUnit=String(existing.unit||"pcs").trim()||"pcs";
         const recreateCategoryId=String(existing.category_id||"").trim()||null;
-        const recreateQty=Math.max(0,Number(existing.quantity||0));
-        const recreateMin=Math.max(0,Number(existing.minimum_stock||0));
-        const recreateDate=String(existing.added_date||new Date().toISOString().slice(0,10));
-        db.runSync(
-          "INSERT INTO inventory (id,name,quantity,unit,minimum_stock,category_id,category,size,added_date,bill_image,low_stock_triggered_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-          [recreateId,recreateName,recreateQty,recreateUnit,recreateMin,recreateCategoryId,recreateName,recreateSize,recreateDate,String(existing.bill_image||""),null],
-        );
-        if(String(existing.inventory_id||"")!==recreateId){
-          db.runSync("UPDATE stock_receipts SET inventory_id=? WHERE id=?",[recreateId,rid]);
-          existing.inventory_id=recreateId;
+        const recreateName=String(existing.category||existing.name||"Inventory item").trim().replace(/\s+/g, " ")||"Inventory item";
+        const recreateSize=String(existing.size||"").trim().replace(/\s+/g, " ");
+        const recreateUnit=String(existing.unit||"pcs").trim()||"pcs";
+        oldInventory=findExistingInventoryRow(recreateCategoryId||"", recreateName, recreateSize, recreateUnit);
+        if(oldInventory){
+          db.runSync("UPDATE stock_receipts SET inventory_id=? WHERE id=?",[oldInventory.id,rid]);
+          existing.inventory_id=oldInventory.id;
+        } else {
+          const recreateId=String(existing.inventory_id||"").trim() || id();
+          const recreateQty=Math.max(0,Number(existing.quantity||0));
+          const recreateMin=Math.max(0,Number(existing.minimum_stock||0));
+          const recreateDate=String(existing.added_date||new Date().toISOString().slice(0,10));
+          db.runSync(
+            "INSERT INTO inventory (id,name,quantity,unit,minimum_stock,category_id,category,size,added_date,bill_image,low_stock_triggered_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            [recreateId,recreateName,recreateQty,recreateUnit,recreateMin,recreateCategoryId,recreateName,recreateSize,recreateDate,String(existing.bill_image||""),null],
+          );
+          if(String(existing.inventory_id||"")!==recreateId){
+            db.runSync("UPDATE stock_receipts SET inventory_id=? WHERE id=?",[recreateId,rid]);
+            existing.inventory_id=recreateId;
+          }
+          oldInventory=db.getFirstSync<any>("SELECT * FROM inventory WHERE id=? LIMIT 1",[recreateId]);
+          if(!oldInventory) throw new Error("Could not rebuild the missing inventory item for this receipt.");
         }
-        oldInventory=db.getFirstSync<any>("SELECT * FROM inventory WHERE id=? LIMIT 1",[recreateId]);
-        if(!oldInventory) throw new Error("Could not rebuild the missing inventory item for this receipt.");
       }
 
       const categoryId=String(body?.categoryId||existing.category_id||oldInventory.category_id||"").trim();
@@ -1489,10 +1535,11 @@ export const api = {
         const sameName =
           normalizeVariant(oldInventory.name)===normalizeVariant(categoryName) ||
           normalizeVariant(oldInventory.category)===normalizeVariant(categoryName);
+        // Size is space-insensitive: "440mm" and "440 mm" are the same item.
         const sameInventory =
           sameCategory && sameName &&
-          normalizeVariant(oldInventory.size)===normalizeVariant(size) &&
-          normalizeVariant(oldInventory.unit||"pcs")===normalizeVariant(receiptUnit);
+          normalizeInventoryKey(oldInventory.size)===normalizeInventoryKey(size) &&
+          normalizeInventoryUnit(oldInventory.unit||"pcs")===normalizeInventoryUnit(receiptUnit);
 
         if(sameInventory){
           const nextQty=Number(oldInventory.quantity||0)-oldQty+quantity;
@@ -1528,19 +1575,10 @@ export const api = {
         db.runSync("UPDATE inventory SET minimum_stock=? WHERE id=?",[oldMin,oldInventory.id]);
         syncLowStockState(oldInventory.id, oldNext, oldMin);
 
-        let target=db.getFirstSync<any>(
-          `SELECT i.* FROM inventory i
-           LEFT JOIN inventory_categories c ON c.id=i.category_id
-           WHERE LOWER(TRIM(COALESCE(i.size,'')))=LOWER(TRIM(?))
-             AND LOWER(TRIM(COALESCE(i.unit,'pcs')))=LOWER(TRIM(?))
-             AND (LOWER(TRIM(COALESCE(i.name,'')))=LOWER(TRIM(?))
-                  OR LOWER(TRIM(COALESCE(i.category,'')))=LOWER(TRIM(?)))
-             AND (i.category_id=? OR LOWER(TRIM(COALESCE(NULLIF(i.category,''),c.name,'')))=LOWER(TRIM(?)))
-           ORDER BY CASE WHEN i.category_id=? THEN 0 ELSE 1 END,
-             COALESCE(NULLIF(TRIM(i.added_date),''),'9999-12-31'), i.id
-           LIMIT 1`,
-          [size,receiptUnit,categoryName,categoryName,categoryId,categoryName,categoryId],
-        );
+        // One shared normalised lookup: the old SQL matched only exact
+        // spellings, so editing a receipt to "440mm" when "440 mm" was saved
+        // created a duplicate inventory row instead of moving to the saved one.
+        let target=findExistingInventoryRow(categoryId, categoryName, size, receiptUnit);
         if(target && target.id===oldInventory.id) target=null;
 
         if(target){

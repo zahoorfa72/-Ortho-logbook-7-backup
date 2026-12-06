@@ -312,6 +312,7 @@ export function initializeDatabase(options?: { skipInventoryReset?: boolean }) {
     initializeOrthoSyncOutbox();
     try { mergeDuplicateInventoryVariants(); } catch {}
     try { recoverMissingStockReceiptsFromMovements(); } catch {}
+    try { backfillReceiveStockIntoInventory(); } catch {}
   } finally {
     // A throw anywhere in the migration pass used to strand the flag at "1":
     // the change listener then dropped every later patient/inventory edit,
@@ -351,6 +352,89 @@ const ORTHO_SYNC_TABLES: OrthoSyncTable[] = [
 ];
 
 
+
+// One-time backfill: every receive-stock receipt must belong to an inventory
+// row in its category/size variant. Older builds (and restores whose inventory
+// row went missing) left receipts listed in Receive Stock but with no inventory
+// row, so the item never appeared under its category/size in Inventory and the
+// size picker offered the size as "new" on every receive.
+// Runs once (marker below) inside the suppressed migration pass, so it never
+// creates approval requests. Idempotent by construction: every step is keyed
+// on the normalised (category, size, unit) variant, so a second run — e.g.
+// after a restore that did not carry app_meta — only re-links rows, never
+// duplicates them and never re-adds quantities to an existing inventory row.
+function backfillReceiveStockIntoInventory() {
+  try {
+    const marker = db.getFirstSync<any>("SELECT value FROM app_meta WHERE key=? LIMIT 1", [RECEIVE_STOCK_BACKFILL_MARKER]);
+    if (marker?.value === "done") return;
+    db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES('ortho_sync_suppressed','1')");
+    try {
+      const norm = (v: any) => String(v ?? "").trim().replace(/\s+/g, " ").toLowerCase();
+      // Size spellings such as "440mm" and "440 mm" are the same size.
+      const variantKey = (category: string, size: string, unit: string) =>
+        [norm(category).replace(/ /g, ""), norm(size).replace(/ /g, ""), norm(unit).replace(/ /g, "")].join("|");
+      const normUnit = (v: any) => {
+        const u = norm(v) || "pcs";
+        return u === "pc" || u === "piece" || u === "pieces" || u === "unit" || u === "units" ? "pcs" : u;
+      };
+      const ensureCategory = (name: string): string | null => {
+        const clean = String(name || "").trim().replace(/\s+/g, " ");
+        if (!clean) return null;
+        const categories = db.getAllSync<any>("SELECT id,name FROM inventory_categories");
+        const match = categories.find((c: any) => norm(c.name) === norm(clean));
+        if (match) return String(match.id);
+        const categoryId = Math.random().toString(36).slice(2) + Date.now().toString(36);
+        db.runSync("INSERT INTO inventory_categories (id,name,created_at) VALUES (?,?,?)", [categoryId, clean, new Date().toISOString()]);
+        return categoryId;
+      };
+      const variants = new Map<string, any>();
+      for (const row of db.getAllSync<any>("SELECT id,name,category_id,category,size,unit,quantity FROM inventory")) {
+        const key = variantKey(String(row.category || row.name || ""), String(row.size || ""), String(row.unit || "pcs"));
+        if (!variants.has(key)) variants.set(key, row);
+      }
+      // Quantities of receipts whose inventory row is missing, summed across
+      // both receipt tables per variant, so a recreated row carries the
+      // received total exactly once.
+      const missingTotals = new Map<string, number>();
+      const receiptRows: { table: string; row: any }[] = [];
+      for (const table of ["stock_receipts", "inventory_purchase_receipts"]) {
+        for (const r of db.getAllSync<any>(`SELECT id,inventory_id,category_id,category,size,quantity,unit FROM ${table} ORDER BY created_at ASC, id ASC`)) {
+          receiptRows.push({ table, row: r });
+          const inv = r.inventory_id ? db.getFirstSync<any>("SELECT id FROM inventory WHERE id=? LIMIT 1", [r.inventory_id]) : null;
+          if (inv) continue;
+          const key = variantKey(String(r.category || ""), String(r.size || ""), normUnit(r.unit));
+          missingTotals.set(key, (missingTotals.get(key) || 0) + Math.max(0, Number(r.quantity || 0)));
+        }
+      }
+      for (const { table, row: r } of receiptRows) {
+        const categoryName = String(r.category || "").trim().replace(/\s+/g, " ");
+        const size = String(r.size || "").trim().replace(/\s+/g, " ");
+        const unit = normUnit(r.unit);
+        const key = variantKey(categoryName, size, unit);
+        let inv = variants.get(key) || null;
+        if (!inv) {
+          const categoryId = ensureCategory(categoryName);
+          const qty = missingTotals.get(key) || 0;
+          const invId = Math.random().toString(36).slice(2) + Date.now().toString(36);
+          db.runSync("INSERT INTO inventory (id,name,quantity,unit,minimum_stock,category_id,category,size) VALUES (?,?,?,?,?,?,?,?)",
+            [invId, categoryName || "Inventory item", qty, unit, 0, categoryId, categoryName, size]);
+          inv = { id: invId, category_id: categoryId, category: categoryName, size, unit, quantity: qty };
+          variants.set(key, inv);
+        }
+        // Re-link the receipt to the variant row and repair stale category
+        // data. Never change the receipt quantity or an existing inventory
+        // row's quantity here: linked receipts are already counted in it.
+        db.runSync(`UPDATE ${table} SET inventory_id=?,category_id=?,category=?,size=?,unit=? WHERE id=?`,
+          [inv.id, inv.category_id || null, categoryName, size, unit, r.id]);
+      }
+      db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES(?,?)", [RECEIVE_STOCK_BACKFILL_MARKER, "done"]);
+    } finally {
+      db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES('ortho_sync_suppressed','0')");
+    }
+  } catch (error) {
+    console.warn("[inventory] receive-stock backfill skipped:", error);
+  }
+}
 
 function recoverMissingStockReceiptsFromMovements() {
   try {
@@ -397,9 +481,11 @@ function mergeDuplicateInventoryVariants() {
     db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES('ortho_sync_suppressed','1')");
     const rows = db.getAllSync<any>("SELECT id,name,category,category_id,size,unit,quantity,minimum_stock FROM inventory ORDER BY id");
     const norm = (v: any) => String(v ?? "").trim().replace(/\s+/g, " ").toLowerCase();
+    // "440mm" and "440 mm" are the same size: strip spaces for grouping so
+    // spelling variants merge into one inventory row instead of duplicating.
     const groups = new Map<string, any[]>();
     for (const row of rows) {
-      const key = [norm(row.category_id || row.category || row.name), norm(row.size), norm(row.unit || "pcs")].join("|");
+      const key = [norm(row.category_id || row.category || row.name), norm(row.size), norm(row.unit || "pcs")].map((part) => part.replace(/ /g, "")).join("|");
       const list = groups.get(key) || [];
       list.push(row);
       groups.set(key, list);
@@ -518,6 +604,7 @@ const LEGACY_RECEIPT_CLEANUP_MARKER = "legacy-receipt-cleanup-v2";
 const RECEIVE_STOCK_FRESH_START_MARKER = "receive-stock-fresh-start-v1";
 const STOCK_PORTAL_FRESH_START_MARKER = "stock-portal-fresh-start-v1";
 const INVENTORY_DUPLICATE_MERGE_MARKER = "inventory-duplicate-variants-merged-v1";
+const RECEIVE_STOCK_BACKFILL_MARKER = "receive-stock-backfill-v1";
 
 export function markInventoryResetDone() {
   db.runSync("INSERT OR REPLACE INTO app_meta (key,value) VALUES (?,?)", [INVENTORY_RESET_MARKER, "done"]);
