@@ -2,6 +2,37 @@ name: Build Android APK
 
 on:
   workflow_dispatch:
+    inputs:
+      supabase_url:
+        description: "New Supabase project URL"
+        required: false
+        type: string
+      supabase_publishable_key:
+        description: "New Supabase publishable key (never use service_role/secret)"
+        required: false
+        type: string
+      app_display_name:
+        description: "Android app name shown under the launcher icon"
+        required: false
+        default: "Ortho Logbook Custom"
+        type: string
+      app_package_id:
+        description: "Unique Android/iOS package ID"
+        required: false
+        default: "com.zahoorfa72.orthologbook.custom"
+        type: string
+      app_icon_path:
+        description: "Optional path inside frontend/ to the square launcher icon"
+        required: false
+        type: string
+      app_adaptive_icon_path:
+        description: "Optional path inside frontend/ to the Android adaptive icon foreground"
+        required: false
+        type: string
+      app_splash_image_path:
+        description: "Optional path inside frontend/ to the splash image"
+        required: false
+        type: string
   push:
     branches: [main]
 
@@ -13,6 +44,13 @@ env:
   NDK_VERSION: "27.1.12297006"
   ORG_GRADLE_PROJECT_reactNativeArchitectures: "arm64-v8a"
   EXPO_PUBLIC_USE_RN_FETCH: "1"
+  EXPO_PUBLIC_SUPABASE_URL: ${{ inputs.supabase_url || vars.EXPO_PUBLIC_SUPABASE_URL }}
+  EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ${{ inputs.supabase_publishable_key || vars.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY }}
+  APP_DISPLAY_NAME: ${{ inputs.app_display_name || vars.APP_DISPLAY_NAME || 'Ortho Logbook Custom' }}
+  APP_PACKAGE_ID: ${{ inputs.app_package_id || vars.APP_PACKAGE_ID || 'com.zahoorfa72.orthologbook.custom' }}
+  APP_ICON_PATH: ${{ inputs.app_icon_path || vars.APP_ICON_PATH }}
+  APP_ADAPTIVE_ICON_PATH: ${{ inputs.app_adaptive_icon_path || vars.APP_ADAPTIVE_ICON_PATH }}
+  APP_SPLASH_IMAGE_PATH: ${{ inputs.app_splash_image_path || vars.APP_SPLASH_IMAGE_PATH }}
 
 jobs:
   build:
@@ -23,6 +61,38 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Validate white-label Supabase configuration
+        run: |
+          set -euo pipefail
+          : "${EXPO_PUBLIC_SUPABASE_URL:?Enter supabase_url in Run workflow or set repository variable EXPO_PUBLIC_SUPABASE_URL}"
+          : "${EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY:?Enter supabase_publishable_key in Run workflow or set repository variable EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY}"
+          case "$EXPO_PUBLIC_SUPABASE_URL" in
+            https://*) ;;
+            *) echo "::error::Supabase URL must start with https://"; exit 1 ;;
+          esac
+          python3 - <<'PY'
+          import os, base64, json, sys
+          key = os.environ["EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY"].strip()
+          if key.startswith(("sb_secret_", "service_role")):
+              sys.exit("Do not use a Supabase secret or service_role key in the mobile app.")
+          if key.startswith("eyJ") and key.count(".") >= 2:
+              try:
+                  payload = key.split(".")[1]
+                  payload += "=" * (-len(payload) % 4)
+                  claims = json.loads(base64.urlsafe_b64decode(payload))
+                  if claims.get("role") == "service_role":
+                      sys.exit("The supplied JWT is a service_role key. Use the publishable/anon key.")
+              except Exception:
+                  pass
+          print("Supabase URL/key are present; no secret service-role key detected.")
+          PY
+          for value in "$APP_ICON_PATH" "$APP_ADAPTIVE_ICON_PATH" "$APP_SPLASH_IMAGE_PATH"; do
+            if [ -n "$value" ]; then
+              file="frontend/${value#./}"
+              test -f "$file" || { echo "::error::Branding image not found: $value"; exit 1; }
+            fi
+          done
 
       - name: Sanity check repository layout
         run: |
