@@ -7,7 +7,6 @@ import { useTheme, fontFamily } from "@/src/theme";
 import { storage } from "@/src/utils/storage";
 import { db } from "@/src/db/database";
 import { checkSupabaseReachability } from "@/src/lib/supabase";
-import { refreshOrthoCloudSync } from "@/src/utils/sync/supabase-local-sync";
 
 type CloudStatus = "connected" | "upload_pending" | "waiting_for_approval" | "email_confirmation_required" | "waiting_for_admin_invitation" | "offline_or_unavailable" | "";
 
@@ -57,10 +56,9 @@ export function SupabaseSyncStatus() {
     try {
       const reachable = await checkSupabaseReachability();
       setInternetReachable(reachable);
-      if (reachable) {
-        try { refreshOrthoCloudSync(); }
-        catch (error) { console.warn("[supabase-status] background sync deferred:", error); }
-      }
+      // Cloud sync has its own realtime subscription, foreground resume hook,
+      // and bounded fallback poll. A reachability probe must not launch another
+      // full sync pass every time the floating status widget checks internet.
     } catch (error) {
       console.warn("[supabase-status] cloud check deferred:", error);
       setInternetReachable(false);
@@ -82,8 +80,8 @@ export function SupabaseSyncStatus() {
     });
     const statusTimer = setInterval(() => {
       void refresh().catch(error => console.warn("[supabase-status] local status refresh deferred:", error));
-    }, 10_000);
-    const connectionTimer = setInterval(() => { void checkConnection(); }, 30_000);
+    }, 30_000);
+    const connectionTimer = setInterval(() => { void checkConnection(); }, 60_000);
     const subscription = AppState.addEventListener("change", state => {
       if (state === "active") {
         void refresh().catch(error => console.warn("[supabase-status] local status refresh deferred:", error));
