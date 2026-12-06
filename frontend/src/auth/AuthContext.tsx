@@ -189,7 +189,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       // A staff account may be logging in on a phone that has never stored its
       // local SQLite profile. Authenticate with Supabase, verify workspace
       // membership, then create a local offline-capable credential record.
-      let cloud;
+      let cloud: Awaited<ReturnType<typeof signInOrthoCloudUser>>;
       try {
         cloud = await signInOrthoCloudUser(cleanEmail, password);
       } catch (error) {
