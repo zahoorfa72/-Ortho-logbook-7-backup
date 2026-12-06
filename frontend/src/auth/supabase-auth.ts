@@ -4,7 +4,7 @@ import { storage } from "@/src/utils/storage";
 import { supabase, ORTHO_SUPABASE_CONFIGURED } from "@/src/lib/supabase";
 import { createOrthoWorkspace, listOrthoWorkspaceMembers, listOrthoPendingInvitations, updateOrthoWorkspaceMemberPermissionsByEmail } from "@/src/utils/sync/supabase-sync";
 import { startOrthoCloudSync, stopOrthoCloudSync } from "@/src/utils/sync/supabase-local-sync";
-import { acceptOrthoWorkspaceInvitation, inviteOrthoWorkspaceMemberByEmail, setOrthoWorkspaceMemberActiveByEmail } from "@/src/utils/sync/supabase-sync";
+import { inviteOrthoWorkspaceMemberByEmail, setOrthoWorkspaceMemberActiveByEmail } from "@/src/utils/sync/supabase-sync";
 import type { OrthoRole } from "@/src/utils/sync/supabase-sync";
 
 export type LocalCloudIdentity = {
@@ -119,31 +119,13 @@ export async function linkOrthoLocalAccountToCloud(
       stopOrthoCloudSync();
       await storage.secureRemove(WORKSPACE_KEY);
       const signedIn = await supabase.auth.signInWithPassword({ email, password });
-      if (signedIn.error || !signedIn.data.user) {
-        const registered = await supabase.auth.signUp({
-          email,
-          password,
-          options: { data: { display_name: identity.name } },
-        });
-        if (registered.error) throw registered.error;
-        if (!registered.data.session || !registered.data.user) {
-          await storage.secureSet(STATUS_KEY, "email_confirmation_required");
-          return { status: "email_confirmation_required" };
-        }
-        cloudUser = registered.data.user;
-      } else {
-        cloudUser = signedIn.data.user;
-      }
+      if (signedIn.error || !signedIn.data.user) throw signedIn.error || new Error("Cloud sign-in failed. Ask the administrator to create your invited account.");
+      cloudUser = signedIn.data.user;
     }
 
     const deviceId = await getOrthoDeviceId(cloudUser.id);
     const cachedWorkspace = String(await storage.secureGet(WORKSPACE_KEY, "") || "");
-    if (cachedWorkspace) {
-      await storage.secureSet(CUTOVER_KEY, true);
-      startOrthoCloudSync(cachedWorkspace, deviceId, identity.role, cloudUser.id);
-    }
-
-    await acceptOrthoWorkspaceInvitation();
+    // Never resume a cached workspace until the server confirms active membership.
     const membership = await getPreferredWorkspaceMembership(cloudUser.id, cachedWorkspace);
     applyCloudMembershipToLocalUser(email, membership);
 
@@ -152,16 +134,9 @@ export async function linkOrthoLocalAccountToCloud(
       workspaceId = await createOrthoWorkspace("Ortho Logbook");
     }
     if (!workspaceId) {
-      try { await acceptOrthoWorkspaceInvitation(); } catch {}
-      const membershipRetry = await getPreferredWorkspaceMembership(cloudUser.id, cachedWorkspace);
-      if (membershipRetry?.workspace_id) workspaceId = String(membershipRetry.workspace_id);
-    }
-    if (!workspaceId) {
+      stopOrthoCloudSync();
+      await storage.secureRemove(WORKSPACE_KEY);
       await storage.secureSet(STATUS_KEY, "waiting_for_admin_invitation");
-      if (!cachedWorkspace) {
-        stopOrthoCloudSync();
-        await storage.secureRemove(WORKSPACE_KEY);
-      }
       return { status: "waiting_for_admin_invitation", userId: cloudUser.id };
     }
 
@@ -209,29 +184,15 @@ export async function resumeOrthoCloudSession(identity: LocalCloudIdentity): Pro
 
     deviceId = await getOrthoDeviceId(sessionUser.id);
     cachedWorkspace = String(await storage.secureGet(WORKSPACE_KEY, "") || "");
-    // Resume the persistent queue immediately from cached workspace metadata.
-    // If the phone is offline, the worker keeps retrying until connectivity returns.
-    if (cachedWorkspace) {
-      await storage.secureSet(CUTOVER_KEY, true);
-      startOrthoCloudSync(cachedWorkspace, deviceId, identity.role, sessionUser.id);
-    }
-
-    await acceptOrthoWorkspaceInvitation();
+    // Cached workspace IDs are not authorization. Confirm current active membership first.
     const membership = await getPreferredWorkspaceMembership(sessionUser.id, cachedWorkspace);
     applyCloudMembershipToLocalUser(identity.email, membership);
     let workspaceId = membership?.workspace_id ? String(membership.workspace_id) : "";
     if (!workspaceId && identity.role === "admin") workspaceId = await createOrthoWorkspace("Ortho Logbook");
     if (!workspaceId) {
-      try { await acceptOrthoWorkspaceInvitation(); } catch {}
-      const membershipRetry = await getPreferredWorkspaceMembership(sessionUser.id, cachedWorkspace);
-      if (membershipRetry?.workspace_id) workspaceId = String(membershipRetry.workspace_id);
-    }
-    if (!workspaceId) {
+      stopOrthoCloudSync();
+      await storage.secureRemove(WORKSPACE_KEY);
       await storage.secureSet(STATUS_KEY, "waiting_for_admin_invitation");
-      if (!cachedWorkspace) {
-        stopOrthoCloudSync();
-        await storage.secureRemove(WORKSPACE_KEY);
-      }
       return { status: "waiting_for_admin_invitation", userId: sessionUser.id };
     }
     await storage.secureSet(WORKSPACE_KEY, workspaceId);
@@ -243,9 +204,9 @@ export async function resumeOrthoCloudSession(identity: LocalCloudIdentity): Pro
     return { status: "connected", userId: sessionUser.id, workspaceId };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    if (cachedWorkspace && sessionUser?.id && deviceId) {
-      startOrthoCloudSync(cachedWorkspace, deviceId, identity.role, sessionUser.id);
-    }
+    // Do not keep a cached workspace sync alive after membership verification fails.
+    stopOrthoCloudSync();
+    await storage.secureRemove(WORKSPACE_KEY);
     console.warn("[supabase-auth] saved cloud session could not resume:", message);
     await storage.secureSet(STATUS_KEY, "offline_or_unavailable");
     return { status: "offline_or_unavailable", message };
@@ -342,6 +303,8 @@ export async function inviteOrthoLocalUser(input: {
   role: OrthoRole;
   canEditPatients?: boolean;
   fullAppAccess?: boolean;
+  password?: string;
+  displayName?: string;
 }): Promise<{ pdfShared: boolean }> {
   const workspaceId = await resolveOrthoWorkspaceId();
   if (!workspaceId) throw new Error("The administrator must connect this device to the Ortho cloud workspace first.");
@@ -352,6 +315,17 @@ export async function inviteOrthoLocalUser(input: {
     canEditPatients: input.canEditPatients,
     fullAppAccess: input.fullAppAccess,
   });
+  if (input.password) {
+    const { error } = await supabase.functions.invoke("provision-ortho-invited-member", {
+      body: {
+        workspace_id: workspaceId,
+        email: input.email.trim().toLowerCase(),
+        password: input.password,
+        display_name: input.displayName || input.email,
+      },
+    });
+    if (error) throw new Error(error.message || "Could not create the invited cloud account.");
+  }
   let pdfShared = true;
   try {
     const drive = await import("@/src/utils/storage/google-drive");
@@ -374,22 +348,10 @@ export async function signInOrthoCloudUser(email: string, password: string): Pro
   const cleanEmail = email.trim().toLowerCase();
   let cloudUser: any = null;
   const signedIn = await supabase.auth.signInWithPassword({ email: cleanEmail, password });
-  if (!signedIn.error && signedIn.data.user) {
-    cloudUser = signedIn.data.user;
-  } else {
-    const registered = await supabase.auth.signUp({
-      email: cleanEmail,
-      password,
-      options: { data: { display_name: cleanEmail } },
-    });
-    if (registered.error) throw new Error(registered.error.message);
-    if (!registered.data.session || !registered.data.user) {
-      throw new Error("A cloud account was created or already exists. Verify the email address, then sign in again.");
-    }
-    cloudUser = registered.data.user;
+  if (signedIn.error || !signedIn.data.user) {
+    throw new Error(signedIn.error?.message || "Cloud sign-in failed. Ask your administrator to invite and provision this account.");
   }
-
-  await acceptOrthoWorkspaceInvitation();
+  cloudUser = signedIn.data.user;
   const { data: membership, error: membershipError } = await supabase
     .from("workspace_members")
     .select("workspace_id,role,can_edit_patients,full_app_access,active")
@@ -398,7 +360,7 @@ export async function signInOrthoCloudUser(email: string, password: string): Pro
     .limit(1)
     .maybeSingle();
   if (membershipError) throw membershipError;
-  if (!membership) throw new Error("This account has not been invited to an Ortho Logbook workspace. Ask your administrator to invite this email.");
+  if (!membership) throw new Error("Your account is waiting for administrator approval. You can sign in again after the administrator approves your workspace access.");
   const meta = cloudUser.user_metadata || {};
   return {
     id: cloudUser.id,
