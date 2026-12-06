@@ -5,11 +5,11 @@ on:
     inputs:
       supabase_url:
         description: "New Supabase project URL"
-        required: false
+        required: true
         type: string
       supabase_publishable_key:
         description: "New Supabase publishable key (never use service_role/secret)"
-        required: false
+        required: true
         type: string
       app_display_name:
         description: "Android app name shown under the launcher icon"
