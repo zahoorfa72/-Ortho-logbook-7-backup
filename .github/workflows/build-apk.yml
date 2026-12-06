@@ -33,8 +33,6 @@ on:
         description: "Optional path inside frontend/ to the splash image"
         required: false
         type: string
-  push:
-    branches: [main]
 
 concurrency:
   group: build-apk-${{ github.ref }}
