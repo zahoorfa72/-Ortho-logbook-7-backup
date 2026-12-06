@@ -1,0 +1,16 @@
+project_id = "ortho-logbook-template"
+
+[api]
+enabled = true
+schemas = ["public", "graphql_public", "ortho_logbook"]
+extra_search_path = ["public", "extensions", "ortho_logbook"]
+max_rows = 1000
+
+[db]
+port = 54322
+shadow_port = 54320
+major_version = 17
+
+[studio]
+enabled = true
+port = 54323
