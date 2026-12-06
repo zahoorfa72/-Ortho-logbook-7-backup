@@ -9,7 +9,7 @@
     "userInterfaceStyle": "automatic",
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.emergent.androidnobackend.vm3pwn",
+      "bundleIdentifier": "com.orthologbook.com",
       "infoPlist": {
         "UIBackgroundModes": [
           "fetch",
@@ -25,7 +25,7 @@
         "foregroundImage": "./assets/images/ortho-logo-app-adaptive.png",
         "backgroundColor": "#FFFFFF"
       },
-      "package": "com.emergent.androidnobackend.vm3pwn",
+      "package": "com.orthologbook.com",
       "softwareKeyboardLayoutMode": "resize",
       "versionCode": 9
     },
