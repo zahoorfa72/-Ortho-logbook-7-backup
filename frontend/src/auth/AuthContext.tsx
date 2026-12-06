@@ -40,8 +40,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     (async () => {
       try {
-        initializeDatabase();
-        ensureFullAppAccessColumn();
+        // DatabaseBootstrap initializes and migrates SQLite before AuthProvider mounts.
+        // Avoid running the full synchronous schema migration a second time at launch.
         const saved = await storage.secureGet(CURRENT_USER_KEY, null);
         if (typeof saved === "string" && saved) {
           const restored = getUserById(saved);
