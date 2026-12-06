@@ -5,7 +5,7 @@ import * as ImageManipulator from "expo-image-manipulator";
 import * as SecureStore from "expo-secure-store";
 import nacl from "tweetnacl";
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { db, initializeDatabase, markInventoryResetDone, repairDatabaseData } from "@/src/db/database";
+import { db, initializeDatabase, markInventoryResetDone } from "@/src/db/database";
 import { storage } from "@/src/utils/storage";
 import type { BrandingConfig } from "@/src/theme";
 import { archiveEligiblePatientImages, getLocalPatientImageArchives } from "@/src/utils/storage/patient-image-archive";
@@ -1585,6 +1585,15 @@ function restoreReal(value:any,fallback=0,min=-Infinity){const n=typeof value===
 function restoreJsonObject(value:any){try{const parsed=JSON.parse(String(value ?? "{}"));return parsed && typeof parsed==="object" && !Array.isArray(parsed) ? JSON.stringify(parsed) : "{}";}catch{return "{}";}}
 function restoreJsonArray(value:any){try{const parsed=JSON.parse(String(value ?? "[]"));return Array.isArray(parsed) ? JSON.stringify(parsed) : "[]";}catch{return "[]";}}
 
+// Backup imports are deliberate snapshot operations. Do not emit one
+// Supabase outbox event per restored row: large patient histories otherwise
+// create thousands of redundant sync jobs and slow the app after restore.
+function withSyncTrackingSuppressed<T>(work: () => T): T {
+  db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES('ortho_sync_suppressed','1')");
+  try { return work(); }
+  finally { db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES('ortho_sync_suppressed','0')"); }
+}
+
 export async function restoreBackup(backup:BackupData, options: { preserveLocalUsers?: boolean } = {}){
  initializeDatabase({ skipInventoryReset: true });
  // Prevent one-time Receive Stock migrations from deleting restored receipts
@@ -1624,7 +1633,7 @@ export async function restoreBackup(backup:BackupData, options: { preserveLocalU
  const intelligenceRevisions=restoreArray((backup as any).intelligenceRevisions);
  const knowledgeArticles=restoreArray((backup as any).knowledgeArticles);
  const intelligenceSettings=restoreArray((backup as any).intelligenceSettings);
-db.withTransactionSync(()=>{
+withSyncTrackingSuppressed(() => db.withTransactionSync(()=>{
   
   db.runSync("DELETE FROM ortho_intelligence_revisions");
   db.runSync("DELETE FROM ortho_intelligence_records");
@@ -1847,8 +1856,9 @@ const usedExpenseIds=new Set<string>();
       );
     }
   }
- });
- repairDatabaseData();
+ }));
+ // Inventory/category links are already mapped as part of restore; avoid a second
+ // synchronous whole-table repair pass on the UI thread.
  // Verify persisted settings before restore is reported as complete.
  if (backup.version >= 6 && backup.branding === null) {
    if (!(await storage.removeItem("ortho_branding"))) throw new Error("Could not clear saved branding during restore.");
@@ -1893,7 +1903,7 @@ export async function mergeBackup(backup: BackupData) {
  if(!backup||![2,3,4,5,6,7,8,9,10,11,12].includes(backup.version)||backup.app!==BACKUP_APP)throw new Error("Invalid Ortho Logbook backup.");
  backup = materializeBackupPhotoReferences(backup);
  const stats = { patients: 0, procedures: 0, inventory: 0, inventoryCategories: 0, patientImplants: 0, expenses: 0, users: 0, patientHistory: 0, inventoryMovements: 0, stockReceipts: 0, intelligenceRecords: 0, knowledgeArticles: 0 };
- db.withTransactionSync(() => {
+ withSyncTrackingSuppressed(() => db.withTransactionSync(() => {
   const has = (table: string, id: string) => !!db.getFirstSync<any>(`SELECT id FROM ${table} WHERE id=?`, [id]);
   for (const p of backup.patients) {
    if (has("patients", p.id)) continue;
@@ -2079,7 +2089,7 @@ for (const h of backup.patientHistory) {
     [restoreRowId(sourceId, "trash", usedTrashIds), restoreText(item.kind, "deleted-record"), restoreText(item.title, "Deleted item"), restoreText(item.payload_json, "{}"), deletedAt, expiresAt, restoreText(item.deleted_by) || null]
    );
   }
- });
+ }));
  // Verify persisted settings before restore is reported as complete.
  if (backup.version >= 6 && backup.branding === null) {
    if (!(await storage.removeItem("ortho_branding"))) throw new Error("Could not clear saved branding during restore.");
