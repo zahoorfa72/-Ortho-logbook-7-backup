@@ -58,7 +58,7 @@ export default function Signup() {
   };
 
   const verify = async () => {
-    if (!/^\\d{6}$/.test(code.trim())) {
+    if (!/^\d{6}$/.test(code.trim())) {
       toast("Enter the six-digit code from your email.", "error");
       return;
     }
@@ -102,7 +102,7 @@ export default function Signup() {
             <Field label="Password" testID="signup-password-input" value={password} onChangeText={setPassword} placeholder="At least 6 characters" secureTextEntry />
             <PrimaryButton title="Send Verification Code" testID="signup-submit-button" onPress={sendCode} loading={loading} />
           </> : <>
-            <Field label="Six-digit email code" value={code} onChangeText={v => setCode(v.replace(/\\D/g, "").slice(0, 6))} placeholder="123456" keyboardType="number-pad" />
+            <Field label="Six-digit email code" value={code} onChangeText={v => setCode(v.replace(/\D/g, "").slice(0, 6))} placeholder="123456" keyboardType="number-pad" />
             <PrimaryButton title="Verify Email & Create Account" onPress={verify} loading={loading} />
             <Pressable disabled={loading} onPress={resend} style={styles.resend}><Text style={styles.link}>Resend code</Text></Pressable>
           </>}
