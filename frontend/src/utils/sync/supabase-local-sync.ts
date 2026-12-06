@@ -208,6 +208,17 @@ async function seedExistingLocalData(workspaceId: string, userId: string, role: 
   for (const row of remoteRecords) remoteMap.set(String(row.entity_type) + "::" + String(row.entity_id), row);
   const isEmptyCloudBaseline = remoteRecords.length === 0 && role === "admin";
 
+  if (!isEmptyCloudBaseline) {
+    // A populated workspace is authoritative for a newly connected device.
+    // Do not turn every pre-existing local row into a separate approval
+    // request: that produced dozens of false requests on first connection.
+    // Hydrate from the cloud once; keep genuine offline edits already present
+    // in the outbox so those can still be submitted through normal approval.
+    if (remoteRecords.length) await applyWorkspaceRecordsSnapshot(workspaceId);
+    db.runSync("INSERT OR REPLACE INTO ortho_sync_state(key,value) VALUES(?,?)", [seedKey, "done"]);
+    return;
+  }
+
   db.withTransactionSync(() => {
     for (const [table, config] of Object.entries(TABLES)) {
       if (!canWriteEntity(table, role, permissions)) continue;
