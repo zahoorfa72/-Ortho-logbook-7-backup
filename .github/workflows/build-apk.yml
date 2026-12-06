@@ -122,16 +122,17 @@ jobs:
           installed=false
           for attempt in 1 2 3; do
             echo "Installing NDK/CMake (attempt $attempt of 3)"
-            if "$SDKMAN" --install "ndk;${NDK_VERSION}" "cmake;3.22.1"; then
+            if "$SDKMAN" --install "ndk;${NDK_VERSION}" "cmake;3.22.1" "build-tools;35.0.0"; then
               NDK_DIR="$ANDROID_HOME/ndk/${NDK_VERSION}"
               CMAKE_DIR="$ANDROID_HOME/cmake/3.22.1"
-              if [ -f "$NDK_DIR/source.properties" ] && [ -f "$CMAKE_DIR/bin/cmake" ]; then
+              APKSIGNER="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+              if [ -f "$NDK_DIR/source.properties" ] && [ -f "$CMAKE_DIR/bin/cmake" ] && [ -x "$APKSIGNER" ]; then
                 installed=true
                 break
               fi
             fi
             echo "SDK install was incomplete; cleaning partial NDK/CMake downloads before retry."
-            rm -rf "$ANDROID_HOME/ndk/${NDK_VERSION}" "$ANDROID_HOME/cmake/3.22.1"
+            rm -rf "$ANDROID_HOME/ndk/${NDK_VERSION}" "$ANDROID_HOME/cmake/3.22.1" "$ANDROID_HOME/build-tools/35.0.0"
             rm -rf "$ANDROID_HOME/temp/"* "$HOME/.android/cache/"*
             sleep $((attempt * 10))
           done
@@ -140,10 +141,14 @@ jobs:
             exit 1
           fi
 
+          APKSIGNER="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          test -x "$APKSIGNER" || { echo "::error::Android build-tools apksigner was not installed"; exit 1; }
+          echo "$ANDROID_HOME/build-tools/35.0.0" >> "$GITHUB_PATH"
           {
             echo "ANDROID_SDK_ROOT=$ANDROID_HOME"
             echo "ANDROID_NDK_HOME=$NDK_DIR"
             echo "ANDROID_NDK_ROOT=$NDK_DIR"
+            echo "ANDROID_BUILD_TOOLS=$ANDROID_HOME/build-tools/35.0.0"
           } >> "$GITHUB_ENV"
 
       - name: Set up ccache
