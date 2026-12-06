@@ -6,6 +6,12 @@ Ortho Logbook release APKs must use one permanent Android signing keystore. Do n
 
 For the current Ortho Logbook build, the default Android application ID is `com.orthologbook.com`. Keep this value unchanged for updates to that installed app.
 
+The supplied v1.1.3 APK was inspected: it is signed with an **Android Debug** certificate. Its certificate SHA-1 is:
+
+`5E:8F:16:06:2E:A3:CD:2C:4A:0D:54:78:76:BA:A6:F3:8C:AB:F6:25`
+
+This is the fingerprint to check against the Android OAuth client for that exact APK. The APK contains the public certificate, not its private key. Therefore, it cannot be used to recreate the signing keystore. A new release keystore will have a different SHA-1 and Android will reject an in-place update over the currently installed APK. Recover the original keystore used for v1.1.3 before producing an update; if it cannot be recovered, plan and test a data-safe migration before changing signing identity.
+
 **Before configuring a new key:** use the original v1.1.3 signing keystore if it is available. A different signing key can prevent Android from installing an update over the existing app. Do not create a replacement key until the original key's availability and installed APK signing certificate have been checked.
 
 ## Configure GitHub Actions secrets
