@@ -80,10 +80,10 @@ function isSensitiveFieldKey(key: string): boolean {
 
 function isInlineFileValue(value: string): boolean {
   const trimmed = value.trim();
-  if (/^(?:data:(?:image|application\\/pdf|application\\/octet-stream)[^,]*;base64,|file:\\/\\/|content:\\/\\/|blob:)/i.test(trimmed)) return true;
+  if (/^(?:data:(?:image|application\x2fpdf|application\x2foctet-stream)[^,]*;base64,|file:\x2f\x2f|content:\x2f\x2f|blob:)/i.test(trimmed)) return true;
   // Defensive guard for raw base64 file bodies accidentally stored in an
   // otherwise generic field. Ordinary clinical text is not affected.
-  return trimmed.length > 2048 && /^[A-Za-z0-9+/=\\r\\n]+$/.test(trimmed);
+  return trimmed.length > 2048 && /^[A-Za-z0-9+/=\r\n]+$/.test(trimmed);
 }
 
 function isFilePayloadFieldKey(key: string): boolean {
