@@ -135,7 +135,6 @@ export default function UserManagement() {
           await setOrthoLocalUserActive(u.email, false);
         } else {
           await setOrthoLocalUserActive(u.email, true);
-          const invitation = { pdfShared: true };
         }
         return { result, cloudSynced: true, cloudError: "" };
       } catch (error: any) {
