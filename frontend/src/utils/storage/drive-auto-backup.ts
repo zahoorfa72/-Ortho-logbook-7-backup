@@ -160,12 +160,14 @@ function scheduleBackup(tableName?: string) {
 // Background-task executions continue directly so queued backups can progress.
 function runBackupAfterInteractions(options: { verifyPatientPdfs?: boolean } = {}) {
   if (disposed) return;
-  if (AppState.currentState !== "active") {
-    void runBackup(options);
-    return;
-  }
+  // Never start a foreground JS/SQLite snapshot while Android is backgrounding
+  // the app. Doing so can leave the JS thread busy when the user returns and
+  // make the whole navigation stack appear frozen. The durable queue remains
+  // persisted; resume will schedule it again and OS BackgroundTask can run it
+  // when the platform grants background execution time.
+  if (AppState.currentState !== "active") return;
   InteractionManager.runAfterInteractions(() => {
-    if (!disposed) void runBackup(options);
+    if (!disposed && AppState.currentState === "active") void runBackup(options);
   });
 }
 
@@ -315,10 +317,14 @@ export function startAutomaticDriveBackup() {
       } catch { scheduleBackup("users"); }
       return;
     }
-    const latestId = latestOutboxId(entityType);
-    const previousId = lastObservedOutboxIds.get(entityType) ?? latestId;
-    lastObservedOutboxIds.set(entityType, latestId);
-    if (latestId > previousId) scheduleBackup(changedTable);
+    // SQLite change notifications are the reliable signal that a real local
+    // table was edited. Do not gate Drive backup scheduling on the Supabase
+    // outbox: some legitimate local edits/import paths do not append an outbox
+    // row (and trigger-generated writes are not consistently surfaced by every
+    // SQLite update-hook implementation). The Drive delta exporter compares
+    // actual row content and safely skips no-op notifications.
+    lastObservedOutboxIds.set(entityType, latestOutboxId(entityType));
+    scheduleBackup(changedTable);
   });
   let appStateSubscription: { remove: () => void } | null = null;
   try {
