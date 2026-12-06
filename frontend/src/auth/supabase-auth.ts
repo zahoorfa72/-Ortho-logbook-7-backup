@@ -55,6 +55,42 @@ const STATUS_KEY = "ortho_supabase_status_v1";
 const CUTOVER_KEY = "ortho_supabase_cutover_done_v1";
 const PDF_SHARING_PENDING_KEY = "ortho_supabase_pdf_sharing_pending_v1";
 
+/**
+ * Older setups can contain duplicate active workspace memberships for one
+ * account. Select the workspace that owns the clinic's patient records rather
+ * than relying on an unordered LIMIT 1 query.
+ */
+async function getPreferredWorkspaceMembership(userId: string, cachedWorkspaceId = "") {
+  const { data, error } = await supabase
+    .from("workspace_members")
+    .select("workspace_id,role,can_edit_patients,full_app_access,active")
+    .eq("user_id", userId)
+    .eq("active", true);
+  if (error) throw error;
+  const memberships = data || [];
+  if (memberships.length <= 1) return memberships[0] || null;
+
+  const ranked = await Promise.all(memberships.map(async (membership: any) => {
+    let patientCount = 0;
+    try {
+      const { count, error: countError } = await supabase
+        .from("records")
+        .select("entity_id", { count: "exact", head: true })
+        .eq("workspace_id", membership.workspace_id)
+        .eq("entity_type", "patients")
+        .eq("deleted", false);
+      if (!countError) patientCount = Number(count || 0);
+    } catch {}
+    return {
+      membership,
+      patientCount,
+      cached: String(membership.workspace_id) === String(cachedWorkspaceId),
+    };
+  }));
+  ranked.sort((a, b) => b.patientCount - a.patientCount || Number(b.cached) - Number(a.cached));
+  return ranked[0]?.membership || memberships[0] || null;
+}
+
 export async function getOrthoDeviceId(userId: string): Promise<string> {
   const key = DEVICE_KEY_PREFIX + userId;
   const saved = await storage.secureGet(key, "");
@@ -111,14 +147,7 @@ export async function linkOrthoLocalAccountToCloud(
     }
 
     await acceptOrthoWorkspaceInvitation();
-    const { data: membership, error: membershipError } = await supabase
-      .from("workspace_members")
-      .select("workspace_id,role,can_edit_patients,full_app_access,active")
-      .eq("user_id", cloudUser.id)
-      .eq("active", true)
-      .limit(1)
-      .maybeSingle();
-    if (membershipError) throw membershipError;
+    const membership = await getPreferredWorkspaceMembership(cloudUser.id, cachedWorkspace);
     applyCloudMembershipToLocalUser(email, membership);
 
     let workspaceId = membership?.workspace_id ? String(membership.workspace_id) : "";
@@ -127,13 +156,7 @@ export async function linkOrthoLocalAccountToCloud(
     }
     if (!workspaceId) {
       try { await acceptOrthoWorkspaceInvitation(); } catch {}
-      const { data: membershipRetry } = await supabase
-        .from("workspace_members")
-        .select("workspace_id,role,can_edit_patients,full_app_access,active")
-        .eq("user_id", cloudUser.id)
-        .eq("active", true)
-        .limit(1)
-        .maybeSingle();
+      const membershipRetry = await getPreferredWorkspaceMembership(cloudUser.id, cachedWorkspace);
       if (membershipRetry?.workspace_id) workspaceId = String(membershipRetry.workspace_id);
     }
     if (!workspaceId) {
@@ -192,26 +215,13 @@ export async function resumeOrthoCloudSession(identity: LocalCloudIdentity): Pro
     }
 
     await acceptOrthoWorkspaceInvitation();
-    const { data: membership, error: membershipError } = await supabase
-      .from("workspace_members")
-      .select("workspace_id,role,active")
-      .eq("user_id", sessionUser.id)
-      .eq("active", true)
-      .limit(1)
-      .maybeSingle();
-    if (membershipError) throw membershipError;
+    const membership = await getPreferredWorkspaceMembership(sessionUser.id, cachedWorkspace);
     applyCloudMembershipToLocalUser(identity.email, membership);
     let workspaceId = membership?.workspace_id ? String(membership.workspace_id) : "";
     if (!workspaceId && identity.role === "admin") workspaceId = await createOrthoWorkspace("Ortho Logbook");
     if (!workspaceId) {
       try { await acceptOrthoWorkspaceInvitation(); } catch {}
-      const { data: membershipRetry } = await supabase
-        .from("workspace_members")
-        .select("workspace_id,role,can_edit_patients,full_app_access,active")
-        .eq("user_id", sessionUser.id)
-        .eq("active", true)
-        .limit(1)
-        .maybeSingle();
+      const membershipRetry = await getPreferredWorkspaceMembership(sessionUser.id, cachedWorkspace);
       if (membershipRetry?.workspace_id) workspaceId = String(membershipRetry.workspace_id);
     }
     if (!workspaceId) {
