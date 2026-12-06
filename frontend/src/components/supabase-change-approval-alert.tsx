@@ -322,7 +322,7 @@ export function SupabaseChangeApprovalAlert() {
               </Text>
               {batch.slice(0, 3).map(item => (
                 <Text key={item.id} numberOfLines={1} style={{ fontFamily: fontFamily.regular, fontSize: fontSize.xs, color: colors.muted }}>
-                  {item.entity_type} · {item.operation || "change"} · {item.entity_id}
+                  {item.entity_type} · {item.entity_id}
                 </Text>
               ))}
               {batch.length > 3 ? <Text style={{ fontFamily: fontFamily.regular, fontSize: fontSize.xs, color: colors.muted }}>And {batch.length - 3} more changes from this same phone</Text> : null}
