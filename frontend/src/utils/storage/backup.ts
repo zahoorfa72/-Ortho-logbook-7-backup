@@ -843,7 +843,7 @@ async function createBackupData(filter: BackupFilter = { type: "all" }, onProgre
            trash_id: String(row.trash_id || ""),
            patient_id: String(row.patient_id || ""),
            photo_uri: "",
-           photos_json: JSON.stringify(embedded.photos_json || []),
+           photos_json: embedded.photos_json || [],
          };
        });
      }
