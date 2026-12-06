@@ -29,7 +29,6 @@ const DIRTY_TABLES_KEY = "ortho_drive_pending_tables_v1";
 let timer: ReturnType<typeof setTimeout> | null = null;
 let uploading = false;
 let refreshRequested = false;
-let backupPaused = false;
 let disposed = false;
 let initialized = false;
 let pendingTablesLoadPromise: Promise<void> | null = null;
@@ -123,7 +122,7 @@ function scheduleBackup(tableName?: string) {
     retryAttempt = 0;
   }
   void persistPendingTables();
-  if (!pendingTables.size || uploading || backupPaused) return;
+  if (!pendingTables.size || uploading) return;
   if (!tableName && lastBackupSuccessAt && Date.now() - lastBackupSuccessAt < 90_000) {
     return;
   }
@@ -134,7 +133,7 @@ function scheduleBackup(tableName?: string) {
 }
 
 async function runBackup(options: { verifyPatientPdfs?: boolean } = {}): Promise<boolean> {
-  if (disposed || uploading || backupPaused) return false;
+  if (disposed || uploading) return false;
   await loadPendingTables();
   if (!pendingTables.size) return true;
   if (!getConnectedGoogleAccount()) await restoreGoogleAccountSilently();
@@ -225,10 +224,10 @@ async function runBackup(options: { verifyPatientPdfs?: boolean } = {}): Promise
 export function triggerAutomaticDriveBackup(tableName: typeof ALL_SYNC_TABLES[number] | "branding" | "appSettings" = "branding") {
   scheduleBackup(tableName);
 }
-export function setAutomaticDriveBackupPaused(paused: boolean) {
-  backupPaused = paused;
-  if (paused) { if (timer) clearTimeout(timer); timer = null; return; }
-  if (pendingTables.size && !disposed) scheduleBackup();
+// Kept for backwards compatibility with older screens. Navigation must never
+// suspend the durable Drive backup queue; uploads are serialized by queueDriveOperation.
+export function setAutomaticDriveBackupPaused(_paused: boolean) {
+  if (pendingTables.size && !disposed && !uploading) scheduleBackup();
 }
 export function refreshAutomaticDriveBackup() {
   void loadPendingTables().then(async () => {
