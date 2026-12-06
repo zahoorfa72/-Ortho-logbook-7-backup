@@ -605,11 +605,19 @@ async function listPatients(options?: { includePhotos?: boolean; date?: string }
   if (patients.length) {
     const ids = patients.map((p) => p.id);
     const placeholders = ids.map(() => "?").join(",");
-    const implantRows = db.getAllSync<any>(
-      `SELECT id,patient_id,inventory_id,name,category,size,quantity FROM patient_implants
-       WHERE patient_id IN (${placeholders}) ORDER BY created_at ASC`,
-      ids,
-    );
+    // Keep each IN clause below SQLite's bind-variable limit. Large clinics
+    // can have more than 999 patient IDs, which otherwise makes the whole
+    // Logbook query fail even though the patient rows themselves are valid.
+    const implantRows: any[] = [];
+    for (let offset = 0; offset < ids.length; offset += 500) {
+      const idBatch = ids.slice(offset, offset + 500);
+      const batchPlaceholders = idBatch.map(() => "?").join(",");
+      implantRows.push(...db.getAllSync<any>(
+        `SELECT id,patient_id,inventory_id,name,category,size,quantity FROM patient_implants
+         WHERE patient_id IN (${batchPlaceholders}) ORDER BY created_at ASC`,
+        idBatch,
+      ));
+    }
     const byPatient = new Map<string, any[]>();
     for (const x of implantRows) {
       const list = byPatient.get(x.patient_id) || [];
