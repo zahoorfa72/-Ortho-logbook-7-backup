@@ -16,12 +16,13 @@ export default function Signup() {
   const styles = useStyles();
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
-  const { signup } = useAuth();
+  const { signup, resendSignupOtp, verifySignupOtp } = useAuth();
   const toast = useToast();
-
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [code, setCode] = useState("");
+  const [stage, setStage] = useState<"details" | "verify">("details");
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
@@ -35,7 +36,7 @@ export default function Signup() {
     } catch {}
   }, [toast]);
 
-  const onSubmit = async () => {
+  const sendCode = async () => {
     if (!name.trim() || !email.trim() || !password) {
       toast("Please fill in all fields.", "error");
       return;
@@ -46,11 +47,40 @@ export default function Signup() {
     }
     setLoading(true);
     try {
-      const recoveryCode = await signup(name, email, password);
-      toast(`Account created. Save your recovery code: ${recoveryCode}`, "success");
+      await signup(name, email, password);
+      setStage("verify");
+      toast("A six-digit verification code has been sent to your email.", "success");
+    } catch (e: any) {
+      toast(e?.message || "Could not send verification code.", "error");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const verify = async () => {
+    if (!/^\\d{6}$/.test(code.trim())) {
+      toast("Enter the six-digit code from your email.", "error");
+      return;
+    }
+    setLoading(true);
+    try {
+      await verifySignupOtp(name, email, password, code);
+      toast("Email verified. Admin account created.", "success");
       router.replace("/(tabs)");
     } catch (e: any) {
-      toast(e?.message || "Sign up failed.", "error");
+      toast(e?.message || "Verification failed.", "error");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const resend = async () => {
+    setLoading(true);
+    try {
+      await resendSignupOtp(email);
+      toast("A new verification code has been sent.", "success");
+    } catch (e: any) {
+      toast(e?.message || "Could not resend code.", "error");
     } finally {
       setLoading(false);
     }
@@ -58,68 +88,28 @@ export default function Signup() {
 
   return (
     <View style={styles.container}>
-      <KeyboardAwareScrollView
-        contentContainerStyle={[
-          styles.scroll,
-          { paddingTop: insets.top + spacing.xxl, paddingBottom: insets.bottom + spacing.xl },
-        ]}
-        bottomOffset={24}
-        keyboardShouldPersistTaps="handled"
-      >
-        <Pressable
-          testID="signup-back-button"
-          style={[styles.back, { top: insets.top + spacing.xs }]}
-          onPress={() => router.back()}
-        >
+      <KeyboardAwareScrollView contentContainerStyle={[styles.scroll, { paddingTop: insets.top + spacing.xxl, paddingBottom: insets.bottom + spacing.xl }]} bottomOffset={24} keyboardShouldPersistTaps="handled">
+        <Pressable testID="signup-back-button" style={[styles.back, { top: insets.top + spacing.xs }]} onPress={() => stage === "verify" ? setStage("details") : router.back()}>
           <Ionicons name="chevron-back" size={26} color={colors.onSurface} />
         </Pressable>
-
-        <View style={styles.logoWrap}>
-          <Ionicons name="person-add" size={36} color={colors.onBrandPrimary} />
-        </View>
-        <Text style={styles.title}>Create Admin Account</Text>
-        <Text style={styles.subtitle}>First-time setup for your logbook</Text>
-
+        <View style={styles.logoWrap}><Ionicons name={stage === "verify" ? "mail-open" : "person-add"} size={36} color={colors.onBrandPrimary} /></View>
+        <Text style={styles.title}>{stage === "verify" ? "Verify Your Email" : "Create Admin Account"}</Text>
+        <Text style={styles.subtitle}>{stage === "verify" ? "Enter the six-digit code sent to " + email : "First-time setup for your logbook"}</Text>
         <View style={styles.form}>
-          <Field
-            label="Full Name"
-            testID="signup-name-input"
-            value={name}
-            onChangeText={setName}
-            placeholder="Dr. Jane Doe"
-            autoCapitalize="words"
-          />
-          <Field
-            label="Email"
-            testID="signup-email-input"
-            value={email}
-            onChangeText={setEmail}
-            placeholder="you@hospital.com"
-            autoCapitalize="none"
-            keyboardType="email-address"
-            autoComplete="email"
-          />
-          <Field
-            label="Password"
-            testID="signup-password-input"
-            value={password}
-            onChangeText={setPassword}
-            placeholder="At least 6 characters"
-            secureTextEntry
-          />
-          <PrimaryButton
-            title="Create Account"
-            testID="signup-submit-button"
-            onPress={onSubmit}
-            loading={loading}
-          />
+          {stage === "details" ? <>
+            <Field label="Full Name" testID="signup-name-input" value={name} onChangeText={setName} placeholder="Dr. Jane Doe" autoCapitalize="words" />
+            <Field label="Email" testID="signup-email-input" value={email} onChangeText={setEmail} placeholder="you@hospital.com" autoCapitalize="none" keyboardType="email-address" autoComplete="email" />
+            <Field label="Password" testID="signup-password-input" value={password} onChangeText={setPassword} placeholder="At least 6 characters" secureTextEntry />
+            <PrimaryButton title="Send Verification Code" testID="signup-submit-button" onPress={sendCode} loading={loading} />
+          </> : <>
+            <Field label="Six-digit email code" value={code} onChangeText={v => setCode(v.replace(/\\D/g, "").slice(0, 6))} placeholder="123456" keyboardType="number-pad" />
+            <PrimaryButton title="Verify Email & Create Account" onPress={verify} loading={loading} />
+            <Pressable disabled={loading} onPress={resend} style={styles.resend}><Text style={styles.link}>Resend code</Text></Pressable>
+          </>}
         </View>
-
         <View style={styles.footer}>
           <Text style={styles.footerText}>Already have an account?</Text>
-          <Pressable testID="go-to-login-button" onPress={() => router.replace("/login")}>
-            <Text style={styles.link}>Log in</Text>
-          </Pressable>
+          <Pressable testID="go-to-login-button" onPress={() => router.replace("/login")}><Text style={styles.link}>Log in</Text></Pressable>
         </View>
       </KeyboardAwareScrollView>
     </View>
@@ -130,37 +120,12 @@ const useStyles = makeStyles((colors) => ({
   container: { flex: 1, backgroundColor: colors.surface },
   scroll: { flexGrow: 1, paddingHorizontal: spacing.xl, justifyContent: "center" },
   back: { position: "absolute", left: spacing.md, padding: spacing.sm, zIndex: 2 },
-  logoWrap: {
-    width: 76,
-    height: 76,
-    borderRadius: radius.lg,
-    backgroundColor: colors.brandPrimary,
-    alignItems: "center",
-    justifyContent: "center",
-    alignSelf: "center",
-    marginBottom: spacing.lg,
-  },
-  title: {
-    fontFamily: fontFamily.bold,
-    fontSize: fontSize.xxl,
-    color: colors.onSurface,
-    textAlign: "center",
-  },
-  subtitle: {
-    fontFamily: fontFamily.regular,
-    fontSize: fontSize.base,
-    color: colors.muted,
-    textAlign: "center",
-    marginTop: spacing.xs,
-    marginBottom: spacing.xxl,
-  },
+  logoWrap: { width: 76, height: 76, borderRadius: radius.lg, backgroundColor: colors.brandPrimary, alignItems: "center", justifyContent: "center", alignSelf: "center", marginBottom: spacing.lg },
+  title: { fontFamily: fontFamily.bold, fontSize: fontSize.xxl, color: colors.onSurface, textAlign: "center" },
+  subtitle: { fontFamily: fontFamily.regular, fontSize: fontSize.base, color: colors.muted, textAlign: "center", marginTop: spacing.xs, marginBottom: spacing.xxl },
   form: { marginBottom: spacing.lg },
-  footer: {
-    flexDirection: "row",
-    justifyContent: "center",
-    gap: spacing.xs,
-    marginTop: spacing.md,
-  },
+  footer: { flexDirection: "row", justifyContent: "center", gap: spacing.xs, marginTop: spacing.md },
   footerText: { fontFamily: fontFamily.regular, fontSize: fontSize.base, color: colors.muted },
   link: { fontFamily: fontFamily.bold, fontSize: fontSize.base, color: colors.brandPrimary },
+  resend: { alignItems: "center", padding: spacing.lg },
 }));
