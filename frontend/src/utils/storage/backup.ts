@@ -906,7 +906,11 @@ async function createBackupData(filter: BackupFilter = { type: "all" }, onProgre
   // verifier (never the user's plain-text password); role, permissions, disabled
   // status and recovery_code are retained so restored admin/staff accounts work.
   // Live access/session tokens are deliberately excluded from settings backups.
-  users:include("users") ? db.getAllSync<any>("SELECT * FROM users ORDER BY created_at ASC") : [],
+  // Password hashes are retained so restored members can authenticate offline.
+  // Recovery codes are plaintext secrets and are included only in encrypted phone exports.
+  users:include("users") ? db.getAllSync<any>(includeSensitiveSettings
+    ? "SELECT * FROM users ORDER BY created_at ASC"
+    : "SELECT id,email,name,password_hash,role,can_edit_patients,full_app_access,disabled,created_at FROM users ORDER BY created_at ASC") : [],
   patientHistory:embeddedHistory,
   intelligenceRecords:include("intelligenceRecords") ? await (async()=>{
     const f=whereForFilter(filter,"event_date");
