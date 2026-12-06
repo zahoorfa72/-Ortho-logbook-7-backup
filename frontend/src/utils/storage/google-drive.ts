@@ -3262,14 +3262,30 @@ async function backupIncrementalToGoogleDriveUnlocked(changedTables: string[], o
 
     const JOURNAL_NAME = "Ortho Logbook Backup Changes.orbackup";
     const journalFile = await findBackupByName(JOURNAL_NAME);
-    const allChanges: any = { ...delta };
+    let previousJournal: any = null;
+    if (journalFile?.id) {
+      // Preserve every earlier change. Replacing this single Drive file with
+      // only the newest delta silently dropped all prior edits from restore.
+      const candidate = await downloadDriveJsonValidated(String(journalFile.id), onProgress);
+      if (!candidate || candidate.app !== "Ortho Logbook" || candidate.incremental !== true ||
+          !String(candidate._baselineKey || "").startsWith(String(base.id) + ":")) {
+        throw new Error("The existing Drive changes file could not be safely merged with this master. It was left untouched; local changes remain queued.");
+      }
+      previousJournal = candidate;
+    }
+    const allChanges: any = previousJournal ? mergeIncrementalPayloads(previousJournal, delta) : { ...delta };
     allChanges._baselineKey = baselineKey;
     allChanges.incremental = true;
     allChanges.app = "Ortho Logbook";
     allChanges.createdAt = new Date().toISOString();
     allChanges.filter = { type: "all" };
     const journalText = JSON.stringify(allChanges);
-    onProgress?.("Uploading only the new changes (not the full master backup)...");
+    if (!journalText || journalText.length < 2) {
+      throw new Error("The combined Drive changes file is empty. Local changes remain queued for retry.");
+    }
+    onProgress?.(previousJournal
+      ? "Combining earlier confirmed changes with the new edits…"
+      : "Uploading the first change journal for this master…");
     const journalResult = await uploadContent(
       journalText,
       journalFile?.id ? String(journalFile.id) : undefined,
@@ -3278,6 +3294,17 @@ async function backupIncrementalToGoogleDriveUnlocked(changedTables: string[], o
     );
     if (!journalResult?.id) {
       throw new Error("Google Drive did not confirm the change journal upload. Local changes remain queued for retry.");
+    }
+    // Advance the local delta cursor only after the exact uploaded Drive file
+    // has been downloaded and checked for all changed table groups.
+    const verifiedJournal = await downloadDriveJsonValidated(String(journalResult.id), onProgress);
+    const expectedTables = Array.isArray(allChanges.changedTables) ? allChanges.changedTables : [];
+    if (!verifiedJournal || verifiedJournal.app !== "Ortho Logbook" ||
+        verifiedJournal.incremental !== true ||
+        !String(verifiedJournal._baselineKey || "").startsWith(String(base.id) + ":") ||
+        !Array.isArray(verifiedJournal.changedTables) ||
+        !expectedTables.every((table: string) => verifiedJournal.changedTables.includes(table))) {
+      throw new Error("The uploaded Drive changes file failed verification. Local changes remain queued for retry.");
     }
     await commitIncrementalSnapshotCache(baselineKey);
     try { await storage.setItem(LAST_JOURNAL_FINGERPRINT_KEY, fp); } catch {}
@@ -3296,7 +3323,7 @@ async function backupIncrementalToGoogleDriveUnlocked(changedTables: string[], o
         await ensureDriveFileInFolder(String(journalResult.id), String(shared.folderId));
       }
     } catch {}
-    onProgress?.("Changes uploaded");
+    onProgress?.("All earlier and new changes uploaded and verified");
     return {
       ...journalResult,
       skipped: false,
