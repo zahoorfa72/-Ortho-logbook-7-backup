@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useEffect, useState } from "react";
 import { InteractionManager } from "react-native";
+import * as SQLite from "expo-sqlite";
 import * as Crypto from "expo-crypto";
 import { queryClient } from "@/src/query-client";
 import { storage } from "@/src/utils/storage";
@@ -36,7 +37,11 @@ const toUser = (r: any): User => ({
   fullAppAccess: r.role === "admin" || Number(r.full_app_access ?? 0) === 1,
 });
 function getUserById(userId: string) {
-  return db.getFirstSync<any>(`SELECT id,email,name,role,can_edit_patients,full_app_access FROM users WHERE id=? AND disabled=0 LIMIT 1`, [userId]) ? toUser(db.getFirstSync<any>(`SELECT id,email,name,role,can_edit_patients,full_app_access FROM users WHERE id=? AND disabled=0 LIMIT 1`, [userId])) : null;
+  const row = db.getFirstSync<any>(
+    "SELECT id,email,name,role,can_edit_patients,full_app_access FROM users WHERE id=? AND disabled=0 LIMIT 1",
+    [userId],
+  );
+  return row ? toUser(row) : null;
 }
 function ensureFullAppAccessColumn() {
   try { db.execSync("ALTER TABLE users ADD COLUMN full_app_access INTEGER NOT NULL DEFAULT 0"); } catch {}
@@ -97,8 +102,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         console.warn("[auth] local permission refresh deferred:", error);
       }
     };
-    const timer = setInterval(refreshLocalPermissions, 5_000);
-    return () => clearInterval(timer);
+    // React to actual profile/permission writes instead of polling SQLite every
+    // five seconds. This removes constant synchronous database work from the
+    // UI thread while keeping permission changes visible immediately.
+    const subscription = SQLite.addDatabaseChangeListener((event: any) => {
+      if (String(event?.tableName || "") !== "users") return;
+      refreshLocalPermissions();
+    });
+    return () => subscription.remove();
   }, [user?.id, user?.role, user?.canEditPatients, user?.fullAppAccess]);
 
   const signup = async (name: string, email: string, password: string) => {
