@@ -12,6 +12,7 @@ import {
 } from "@/src/utils/storage/google-drive";
 import { setDriveSyncState, setDriveSyncRefreshHandler } from "@/src/utils/storage/drive-sync-status";
 import { storage } from "@/src/utils/storage";
+import { db } from "@/src/db/database";
 
 const DEBOUNCE_MS = 900;
 const INVENTORY_DEBOUNCE_MS = 250;
@@ -39,6 +40,28 @@ let retryAttempt = 0;
 const BACKGROUND_SYNC_TASK = "ortho-logbook-drive-backup";
 const inFlightTables = new Set<string>();
 let backgroundTaskRegistered = false;
+// The outbox is the authoritative journal for genuine local record edits.
+// SQLite also reports internal/no-op UPDATEs; those must not count as backup work.
+const lastObservedOutboxIds = new Map<string, number>();
+
+function latestOutboxId(entityType: string): number {
+  try {
+    const row = db.getFirstSync<any>(
+      "SELECT COALESCE(MAX(id),0) AS id FROM ortho_sync_outbox WHERE entity_type=?",
+      [entityType],
+    );
+    return Number(row?.id || 0);
+  } catch {
+    return 0;
+  }
+}
+
+function primeOutboxChangeBaselines() {
+  lastObservedOutboxIds.clear();
+  for (const entityType of Object.keys(tableMap)) {
+    lastObservedOutboxIds.set(entityType, latestOutboxId(entityType));
+  }
+}
 
 TaskManager.defineTask(BACKGROUND_SYNC_TASK, async ({ error }) => {
   if (error) {
@@ -261,9 +284,17 @@ export function startAutomaticDriveBackup() {
     await persistPendingTables();
     if (pendingTables.size) scheduleBackup();
   });
+  // Ignore historical pending rows on startup. Only a newly appended outbox
+  // entry after listener registration represents a real local data mutation.
+  primeOutboxChangeBaselines();
   const subscription = SQLite.addDatabaseChangeListener((event: any) => {
-    const changedTable = tableMap[String(event?.tableName || "")];
-    if (changedTable) scheduleBackup(changedTable);
+    const entityType = String(event?.tableName || "");
+    const changedTable = tableMap[entityType];
+    if (!changedTable) return;
+    const latestId = latestOutboxId(entityType);
+    const previousId = lastObservedOutboxIds.get(entityType) ?? latestId;
+    lastObservedOutboxIds.set(entityType, latestId);
+    if (latestId > previousId) scheduleBackup(changedTable);
   });
   let appStateSubscription: { remove: () => void } | null = null;
   try {

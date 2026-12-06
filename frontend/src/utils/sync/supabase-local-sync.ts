@@ -688,10 +688,18 @@ async function runSync(workspaceId: string, deviceId: string, userId: string): P
       const { data: authSession } = await supabase.auth.getSession();
       const memberEmail = String(authSession.session?.user?.email || "").trim().toLowerCase();
       if (memberEmail) {
-        db.runSync(
-          "UPDATE users SET role=?,can_edit_patients=?,full_app_access=? WHERE lower(email)=?",
-          [liveRole, livePermissions.can_edit_patients ? 1 : 0, livePermissions.full_app_access ? 1 : 0, memberEmail],
-        );
+        const canEdit = livePermissions.can_edit_patients ? 1 : 0;
+        const fullAccess = livePermissions.full_app_access ? 1 : 0;
+        const previousSuppression = db.getFirstSync<any>("SELECT value FROM app_meta WHERE key='ortho_sync_suppressed'")?.value;
+        db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES('ortho_sync_suppressed','1')");
+        try {
+          db.runSync(
+            "UPDATE users SET role=?,can_edit_patients=?,full_app_access=? WHERE lower(email)=? AND (COALESCE(role,'')<>? OR COALESCE(can_edit_patients,-1)<>? OR COALESCE(full_app_access,-1)<>?)",
+            [liveRole, canEdit, fullAccess, memberEmail, liveRole, canEdit, fullAccess],
+          );
+        } finally {
+          db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES('ortho_sync_suppressed',?)", [previousSuppression === "1" ? "1" : "0"]);
+        }
       }
       const registrationKey = workspaceId + ":" + deviceId + ":" + userId;
       if (registeredDeviceKey !== registrationKey) {

@@ -150,6 +150,20 @@ export async function linkOrthoLocalAccountToCloud(
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     console.warn("[supabase-auth] cloud linking deferred; local account remains available:", message);
+    // If this device already has a valid Supabase session and a cached workspace,
+    // keep the sync worker alive. runSync verifies live membership before it can
+    // upload or download anything, then retries automatically when connectivity returns.
+    try {
+      const { data: savedSession } = await supabase.auth.getSession();
+      const savedUser = savedSession.session?.user;
+      const savedWorkspace = String(await storage.secureGet(WORKSPACE_KEY, "") || "");
+      if (savedUser?.id && String(savedUser.email || "").toLowerCase() === email && savedWorkspace) {
+        const deviceId = await getOrthoDeviceId(savedUser.id);
+        startOrthoCloudSync(savedWorkspace, deviceId, identity.role, savedUser.id);
+      }
+    } catch (resumeError) {
+      console.warn("[supabase-auth] offline sync resume will retry later:", resumeError);
+    }
     await storage.secureSet(STATUS_KEY, "offline_or_unavailable");
     return { status: "offline_or_unavailable", message };
   }
@@ -204,10 +218,15 @@ export async function resumeOrthoCloudSession(identity: LocalCloudIdentity): Pro
     return { status: "connected", userId: sessionUser.id, workspaceId };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    // Do not keep a cached workspace sync alive after membership verification fails.
-    stopOrthoCloudSync();
-    await storage.secureRemove(WORKSPACE_KEY);
-    console.warn("[supabase-auth] saved cloud session could not resume:", message);
+    // A network failure is not a membership revocation. Preserve the cached
+    // workspace and retry in the background; runSync checks active membership
+    // with Supabase before it sends or applies any record.
+    if (sessionUser?.id && deviceId && cachedWorkspace) {
+      startOrthoCloudSync(cachedWorkspace, deviceId, identity.role, sessionUser.id);
+    } else {
+      stopOrthoCloudSync();
+    }
+    console.warn("[supabase-auth] saved cloud session could not resume; cached local data remains active:", message);
     await storage.secureSet(STATUS_KEY, "offline_or_unavailable");
     return { status: "offline_or_unavailable", message };
   }
@@ -216,15 +235,18 @@ export async function resumeOrthoCloudSession(identity: LocalCloudIdentity): Pro
 function applyCloudMembershipToLocalUser(email: string, membership: any) {
   if (!membership) return;
   try {
-    db.runSync(
-      "UPDATE users SET role=?,can_edit_patients=?,full_app_access=? WHERE lower(email)=?",
-      [
-        membership.role,
-        membership.can_edit_patients ? 1 : 0,
-        membership.full_app_access ? 1 : 0,
-        email.trim().toLowerCase(),
-      ],
-    );
+    const previousSuppression = db.getFirstSync<any>("SELECT value FROM app_meta WHERE key='ortho_sync_suppressed'")?.value;
+    db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES('ortho_sync_suppressed','1')");
+    try {
+      const canEdit = membership.can_edit_patients ? 1 : 0;
+      const fullAccess = membership.full_app_access ? 1 : 0;
+      db.runSync(
+        "UPDATE users SET role=?,can_edit_patients=?,full_app_access=? WHERE lower(email)=? AND (COALESCE(role,'')<>? OR COALESCE(can_edit_patients,-1)<>? OR COALESCE(full_app_access,-1)<>?)",
+        [membership.role, canEdit, fullAccess, email.trim().toLowerCase(), membership.role, canEdit, fullAccess],
+      );
+    } finally {
+      db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES('ortho_sync_suppressed',?)", [previousSuppression === "1" ? "1" : "0"]);
+    }
   } catch (error) {
     console.warn("[supabase-auth] local role cache refresh deferred:", error);
   }

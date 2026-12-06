@@ -463,6 +463,9 @@ function initializeOrthoSyncOutbox() {
     const oldObject = included.map((name) => `'${name.replace(/'/g, "''")}', OLD."${name}"`).join(",");
     const safeName = table.name.replace(/[^a-zA-Z0-9_]/g, "_");
     const suppress = `COALESCE((SELECT value FROM app_meta WHERE key='ortho_sync_suppressed'),'0') <> '1'`;
+    const changedColumns = included
+      .map((name) => `NEW."${name}" IS NOT OLD."${name}"`)
+      .join(" OR ");
     db.execSync(`
       CREATE TRIGGER IF NOT EXISTS "ortho_sync_${safeName}_insert"
       AFTER INSERT ON "${table.name}" WHEN ${suppress}
@@ -470,8 +473,9 @@ function initializeOrthoSyncOutbox() {
         INSERT INTO ortho_sync_outbox(entity_type,entity_id,operation,payload_json,created_at)
         VALUES('${table.name}',${keyExpression},'upsert',json_object(${newObject}),strftime('%Y-%m-%dT%H:%M:%fZ','now'));
       END;
-      CREATE TRIGGER IF NOT EXISTS "ortho_sync_${safeName}_update"
-      AFTER UPDATE ON "${table.name}" WHEN ${suppress}
+      DROP TRIGGER IF EXISTS "ortho_sync_${safeName}_update";
+      CREATE TRIGGER "ortho_sync_${safeName}_update"
+      AFTER UPDATE ON "${table.name}" WHEN ${suppress} AND (${changedColumns})
       BEGIN
         INSERT INTO ortho_sync_outbox(entity_type,entity_id,operation,payload_json,created_at)
         VALUES('${table.name}',${keyExpression},'upsert',json_object(${newObject}),strftime('%Y-%m-%dT%H:%M:%fZ','now'));
