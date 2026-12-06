@@ -1,7 +1,7 @@
 import * as Crypto from "expo-crypto";
 import { db } from "@/src/db/database";
 import { storage } from "@/src/utils/storage";
-import { supabase } from "@/src/lib/supabase";
+import { supabase, ORTHO_SUPABASE_CONFIGURED } from "@/src/lib/supabase";
 import { createOrthoWorkspace, listOrthoWorkspaceMembers, listOrthoPendingInvitations, updateOrthoWorkspaceMemberPermissionsByEmail } from "@/src/utils/sync/supabase-sync";
 import { startOrthoCloudSync, stopOrthoCloudSync } from "@/src/utils/sync/supabase-local-sync";
 import { acceptOrthoWorkspaceInvitation, inviteOrthoWorkspaceMemberByEmail, setOrthoWorkspaceMemberActiveByEmail } from "@/src/utils/sync/supabase-sync";
@@ -24,6 +24,7 @@ const WORKSPACE_KEY = "ortho_supabase_workspace_id_v1";
 
 /** Resolve workspace id from secure storage or the live Supabase membership. */
 export async function resolveOrthoWorkspaceId(): Promise<string> {
+  if (!ORTHO_SUPABASE_CONFIGURED) return "";
   let cached = "";
   try { cached = String(await storage.secureGet(WORKSPACE_KEY, "") || "").trim(); } catch {}
   try {
@@ -101,6 +102,10 @@ export async function linkOrthoLocalAccountToCloud(
   password: string,
 ): Promise<CloudLinkResult> {
   const email = identity.email.trim().toLowerCase();
+  if (!ORTHO_SUPABASE_CONFIGURED) {
+    await storage.secureSet(STATUS_KEY, "not_configured");
+    return { status: "offline_or_unavailable", message: "Supabase is not configured for this build. Add the new project's URL and publishable key, then rebuild the app." };
+  }
   try {
     const { data: sessionData } = await supabase.auth.getSession();
     let cloudUser = sessionData.session?.user || null;
@@ -176,6 +181,11 @@ export async function linkOrthoLocalAccountToCloud(
 }
 /** Resume an existing encrypted Supabase session when the app is reopened. */
 export async function resumeOrthoCloudSession(identity: LocalCloudIdentity): Promise<CloudLinkResult> {
+  if (!ORTHO_SUPABASE_CONFIGURED) {
+    stopOrthoCloudSync();
+    await storage.secureSet(STATUS_KEY, "not_configured");
+    return { status: "offline_or_unavailable", message: "Supabase is not configured for this build." };
+  }
   let sessionUser: any = null;
   let cachedWorkspace = "";
   let deviceId = "";
@@ -358,6 +368,9 @@ export async function signInOrthoCloudUser(email: string, password: string): Pro
   id: string; email: string; name: string; role: OrthoRole;
   canEditPatients: boolean; fullAppAccess: boolean;
 }> {
+  if (!ORTHO_SUPABASE_CONFIGURED) {
+    throw new Error("Cloud sign-in is not configured. Build this app with your Supabase project URL and publishable key.");
+  }
   const cleanEmail = email.trim().toLowerCase();
   let cloudUser: any = null;
   const signedIn = await supabase.auth.signInWithPassword({ email: cleanEmail, password });
