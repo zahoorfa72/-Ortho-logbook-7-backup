@@ -2,7 +2,7 @@
 import * as SQLite from "expo-sqlite";
 import * as BackgroundTask from "expo-background-task";
 import * as TaskManager from "expo-task-manager";
-import { AppState } from "react-native";
+import { AppState, InteractionManager } from "react-native";
 import {
   backupIncrementalToGoogleDrive,
   getLastDriveBackupStatus,
@@ -14,8 +14,8 @@ import { setDriveSyncState, setDriveSyncRefreshHandler } from "@/src/utils/stora
 import { storage } from "@/src/utils/storage";
 import { db } from "@/src/db/database";
 
-const DEBOUNCE_MS = 900;
-const INVENTORY_DEBOUNCE_MS = 250;
+const DEBOUNCE_MS = 1800;
+const INVENTORY_DEBOUNCE_MS = 1200;
 const INVENTORY_RELATED_TABLES = new Set([
   "inventoryCategories", "inventory", "inventoryMovements", "stockReceipts",
   "inventoryPurchaseReceipts", "yearlyRequirements", "patientImplants",
@@ -152,7 +152,21 @@ function scheduleBackup(tableName?: string) {
   if (timer) clearTimeout(timer);
   setDriveSyncState({ phase: "waiting", updates: pendingTables.size, message: "Checking whether saved data changed…" });
   const inventoryTouched = Array.from(pendingTables).some((name) => INVENTORY_RELATED_TABLES.has(name));
-  timer = setTimeout(() => { timer = null; void runBackup(); }, inventoryTouched ? INVENTORY_DEBOUNCE_MS : DEBOUNCE_MS);
+  timer = setTimeout(() => { timer = null; runBackupAfterInteractions(); }, inventoryTouched ? INVENTORY_DEBOUNCE_MS : DEBOUNCE_MS);
+}
+
+// Large SQLite snapshots can occupy the JS thread. Wait until navigation
+// gestures and screen transitions finish before starting a foreground export.
+// Background-task executions continue directly so queued backups can progress.
+function runBackupAfterInteractions(options: { verifyPatientPdfs?: boolean } = {}) {
+  if (disposed) return;
+  if (AppState.currentState !== "active") {
+    void runBackup(options);
+    return;
+  }
+  InteractionManager.runAfterInteractions(() => {
+    if (!disposed) void runBackup(options);
+  });
 }
 
 async function runBackup(options: { verifyPatientPdfs?: boolean } = {}): Promise<boolean> {
@@ -233,7 +247,7 @@ async function runBackup(options: { verifyPatientPdfs?: boolean } = {}): Promise
       if (timer) clearTimeout(timer);
       const delay = refreshRequested ? 0 : retryAttempt > 0 ? Math.min(300000, 30000 * (2 ** (retryAttempt - 1))) : DEBOUNCE_MS;
       refreshRequested = false;
-      timer = setTimeout(() => { timer = null; void runBackup(); }, delay);
+      timer = setTimeout(() => { timer = null; runBackupAfterInteractions(); }, delay);
     }
   }
 }
@@ -260,7 +274,7 @@ export function refreshAutomaticDriveBackup() {
       setDriveSyncState({ phase: "waiting", updates: pendingTables.size, message: "Retry requested · will resume after the current upload" });
       return;
     }
-    timer = setTimeout(() => { timer = null; void runBackup(); }, 0);
+    timer = setTimeout(() => { timer = null; runBackupAfterInteractions(); }, 0);
   });
 }
 export function startAutomaticDriveBackup() {
