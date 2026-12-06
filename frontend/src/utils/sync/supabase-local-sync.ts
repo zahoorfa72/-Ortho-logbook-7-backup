@@ -3,6 +3,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { db } from "@/src/db/database";
 import { storage } from "@/src/utils/storage";
 import { supabase } from "@/src/lib/supabase";
+import { queryClient } from "@/src/query-client";
 import {
   pullApprovedOrthoChanges,
   saveOrthoSyncCursor,
@@ -492,6 +493,16 @@ async function pullApprovedChanges(workspaceId: string, deviceId: string) {
       }
     }
     await saveOrthoSyncCursor(workspaceId, deviceId, events[events.length - 1].id);
+    const changedTypes = new Set(events.map(event => String(event.entity_type)));
+    if (changedTypes.has("patients") || changedTypes.has("patient_history") || changedTypes.has("patient_implants")) {
+      void queryClient.invalidateQueries({ queryKey: ["patients"] });
+      void queryClient.invalidateQueries({ queryKey: ["patient-custom-fields"] });
+    }
+    if (["inventory", "inventory_categories", "inventory_movements", "inventory_purchase_receipts", "stock_receipts", "inventory_yearly_requirements"].some(type => changedTypes.has(type))) {
+      void queryClient.invalidateQueries({ queryKey: ["inventory"] });
+      void queryClient.invalidateQueries({ queryKey: ["inventory-categories"] });
+      void queryClient.invalidateQueries({ queryKey: ["inventory-movements"] });
+    }
     if (events.length < 500) return;
   }
 }
@@ -657,7 +668,9 @@ async function runSync(workspaceId: string, deviceId: string, userId: string) {
       await pushPendingChanges(workspaceId, deviceId, liveRole, livePermissions, isEmptyCloudBaseline);
       await refreshSubmittedRequestStatuses(workspaceId, userId);
       await pullApprovedChanges(workspaceId, deviceId);
-      try { await applyWorkspaceRecordsSnapshot(workspaceId); } catch (e) { console.warn('[ortho-supabase-sync] records snapshot failed:', e); }
+      // Approved change_events are the incremental source of truth. Do not
+      // download and rewrite every workspace record on every 20-second pass:
+      // that full snapshot caused startup/network stalls and delayed local UI refresh.
       if (runningWorkspace === workspaceId) {
         // Submitted changes are in Supabase but await administrator review.
         // Pending rows have not been accepted by Supabase and are not synced.
@@ -718,6 +731,12 @@ export function refreshOrthoCloudSync() {
   if (runningWorkspace && currentDeviceId) {
     void runSync(runningWorkspace, currentDeviceId, currentUserId);
   }
+}
+
+/** Await one incremental sync pass after an administrator approves a batch. */
+export async function syncOrthoCloudNow(): Promise<void> {
+  if (!runningWorkspace || !currentDeviceId || !currentUserId) return;
+  await runSync(runningWorkspace, currentDeviceId, currentUserId);
 }
 
 export async function applyOrthoWorkspaceRecordsSnapshot() {
