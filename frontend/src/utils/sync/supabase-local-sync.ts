@@ -645,15 +645,20 @@ async function runSync(workspaceId: string, deviceId: string, userId: string) {
       }
       // The records table is keyed by workspace/entity and has no synthetic id.
       // Count a real column so PostgREST does not abort every sync pass.
-      const { count: remoteRecordCount, error: countError } = await supabase
-        .from("records")
-        .select("entity_id", { count: "exact", head: true })
-        .eq("workspace_id", workspaceId);
-      if (countError) throw countError;
-      const isEmptyCloudBaseline = liveRole === "admin" && Number(remoteRecordCount || 0) === 0;
       const seedKey = "seeded:" + workspaceId + ":" + userId;
       const seedMarker = db.getFirstSync<any>("SELECT value FROM ortho_sync_state WHERE key=?", [seedKey]);
-      if (seedMarker?.value !== "done") await seedExistingLocalData(workspaceId, userId, liveRole, livePermissions);
+      let isEmptyCloudBaseline = false;
+      if (seedMarker?.value !== "done") {
+        // This exact count is needed only for the one-time initial seed. Avoid
+        // repeating a full count query on every foreground sync pass.
+        const { count: remoteRecordCount, error: countError } = await supabase
+          .from("records")
+          .select("entity_id", { count: "exact", head: true })
+          .eq("workspace_id", workspaceId);
+        if (countError) throw countError;
+        isEmptyCloudBaseline = liveRole === "admin" && Number(remoteRecordCount || 0) === 0;
+        await seedExistingLocalData(workspaceId, userId, liveRole, livePermissions);
+      }
       
       // Re-queue permission blocks that are now allowed so staff patient edits reach admin.
       try {
