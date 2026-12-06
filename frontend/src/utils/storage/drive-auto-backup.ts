@@ -40,28 +40,6 @@ let retryAttempt = 0;
 const BACKGROUND_SYNC_TASK = "ortho-logbook-drive-backup";
 const inFlightTables = new Set<string>();
 let backgroundTaskRegistered = false;
-// The outbox is the authoritative journal for genuine local record edits.
-// SQLite also reports internal/no-op UPDATEs; those must not count as backup work.
-const lastObservedOutboxIds = new Map<string, number>();
-
-function latestOutboxId(entityType: string): number {
-  try {
-    const row = db.getFirstSync<any>(
-      "SELECT COALESCE(MAX(id),0) AS id FROM ortho_sync_outbox WHERE entity_type=?",
-      [entityType],
-    );
-    return Number(row?.id || 0);
-  } catch {
-    return 0;
-  }
-}
-
-function primeOutboxChangeBaselines() {
-  lastObservedOutboxIds.clear();
-  for (const entityType of Object.keys(tableMap)) {
-    lastObservedOutboxIds.set(entityType, latestOutboxId(entityType));
-  }
-}
 
 TaskManager.defineTask(BACKGROUND_SYNC_TASK, async ({ error }) => {
   if (error) {
@@ -300,9 +278,6 @@ export function startAutomaticDriveBackup() {
     await persistPendingTables();
     if (pendingTables.size) scheduleBackup();
   });
-  // Ignore historical pending rows on startup. Only a newly appended outbox
-  // entry after listener registration represents a real local data mutation.
-  primeOutboxChangeBaselines();
   const subscription = SQLite.addDatabaseChangeListener((event: any) => {
     const entityType = String(event?.tableName || "");
     const changedTable = tableMap[entityType];
@@ -317,13 +292,17 @@ export function startAutomaticDriveBackup() {
       } catch { scheduleBackup("users"); }
       return;
     }
-    // SQLite change notifications are the reliable signal that a real local
-    // table was edited. Do not gate Drive backup scheduling on the Supabase
-    // outbox: some legitimate local edits/import paths do not append an outbox
-    // row (and trigger-generated writes are not consistently surfaced by every
-    // SQLite update-hook implementation). The Drive delta exporter compares
-    // actual row content and safely skips no-op notifications.
-    lastObservedOutboxIds.set(entityType, latestOutboxId(entityType));
+    // Restore, startup repair and cloud-apply transactions explicitly suppress
+    // sync tracking. Respect that same guard here so importing hundreds of
+    // records does not enqueue hundreds of backup writes or compete with the
+    // restore transaction on the UI thread.
+    try {
+      const suppressed = db.getFirstSync<any>("SELECT value FROM app_meta WHERE key='ortho_sync_suppressed'")?.value;
+      if (suppressed === "1") return;
+    } catch {}
+    // Actual SQLite table changes, not Supabase outbox IDs, are the source of
+    // truth for Drive backup scheduling. Some local edits intentionally bypass
+    // the approval outbox but still must be archived to Drive.
     scheduleBackup(changedTable);
   });
   let appStateSubscription: { remove: () => void } | null = null;
