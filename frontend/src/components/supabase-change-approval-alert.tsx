@@ -113,15 +113,35 @@ export function SupabaseChangeApprovalAlert() {
 
   useEffect(() => {
     mounted.current = true;
+    let cancelled = false;
+    let approvalChannel: ReturnType<typeof supabase.channel> | null = null;
     void checkRequests();
+    // Show a submitted request as soon as Supabase publishes it. Keep the
+    // five-second foreground poll as a recovery path if realtime disconnects.
+    void resolveOrthoWorkspaceId().then((workspaceId) => {
+      if (cancelled || !workspaceId) return;
+      approvalChannel = supabase
+        .channel("ortho-approval-requests-" + workspaceId)
+        .on("postgres_changes", {
+          event: "*",
+          schema: "ortho_logbook",
+          table: "change_requests",
+          filter: "workspace_id=eq." + workspaceId,
+        }, () => { void checkRequests(); })
+        .subscribe();
+    }).catch((error) => {
+      console.warn("[supabase-approval] realtime subscription deferred; polling remains active:", error);
+    });
     const timer = setInterval(() => { void checkRequests(); }, 5_000);
     const subscription = AppState.addEventListener("change", state => {
       if (state === "active") void checkRequests();
     });
     return () => {
+      cancelled = true;
       mounted.current = false;
       clearInterval(timer);
       subscription.remove();
+      if (approvalChannel) void supabase.removeChannel(approvalChannel);
     };
   }, [checkRequests]);
 
