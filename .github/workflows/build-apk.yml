@@ -4,14 +4,12 @@ on:
   workflow_dispatch:
     inputs:
       supabase_url:
-        description: "New Ortho Logbook Supabase project URL"
+        description: "New Supabase project URL"
         required: true
-        default: "https://uutnmwsochqvcvkntmcb.supabase.co"
         type: string
       supabase_publishable_key:
-        description: "New Ortho Logbook Supabase publishable key (never use service_role/secret)"
+        description: "New Supabase publishable key (never use service_role/secret)"
         required: true
-        default: "sb_publishable_btGt_EivsT3JregmRaIW4Q_3npOVRy5"
         type: string
       app_display_name:
         description: "Android app name shown under the launcher icon"
