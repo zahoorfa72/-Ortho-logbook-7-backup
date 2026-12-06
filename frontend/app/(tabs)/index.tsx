@@ -49,8 +49,6 @@ import {
 } from "@/src/utils/backup-reminder";
 import { buildPatientListHtml, generateAndSharePdf } from "@/src/utils/pdf";
 import { deletePatientImagePdfFromDrive } from "@/src/utils/storage/google-drive";
-import { listOrthoWorkspaceMembers } from "@/src/utils/sync/supabase-sync";
-import { resolveOrthoWorkspaceId } from "@/src/auth/supabase-auth";
 
 type LabScanStatus = {
   status: "not-scanned" | "queued" | "scanning" | "success" | "failed" | "stopped";
@@ -1166,9 +1164,14 @@ export default function Logbook() {
 
   const requestExport = useCallback(async () => { if (await hasAdminPin()) setPinPromptFor("export"); else openPdfFilter(); }, [openPdfFilter]);
   const requestSettings = useCallback(async () => {
-    if (await hasAdminPin()) setPinPromptFor("settings");
-    else router.push("/settings");
-  }, []);
+    try {
+      const protectedByPin = await hasAdminPin();
+      if (protectedByPin) setPinPromptFor("settings");
+      else router.push("/settings");
+    } catch (error: any) {
+      toast(error?.message || "Could not open Settings. Please try again.", "error");
+    }
+  }, [toast]);
 
   const infectionResults = (item: Patient) => [
     ["HCV+", Boolean(item.hcvPlus) || String(item.customData?.hcvPlus || "").toLowerCase() === "true"],
