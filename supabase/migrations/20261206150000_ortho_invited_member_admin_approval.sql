@@ -112,7 +112,8 @@ set search_path = ''
 as $function$
 begin
   if auth.uid() is null then raise exception 'Authentication required'; end if;
-  raise exception 'Administrator approval is required before workspace access can be enabled';
+  -- Compatibility no-op: only approve_workspace_invitation may create membership.
+  return null;
 end;
 $function$;
 
