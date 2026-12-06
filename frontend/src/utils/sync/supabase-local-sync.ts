@@ -688,9 +688,11 @@ async function runSync(workspaceId: string, deviceId: string, userId: string): P
       const { data: authSession } = await supabase.auth.getSession();
       const memberEmail = String(authSession.session?.user?.email || "").trim().toLowerCase();
       if (memberEmail) {
+        const canEdit = livePermissions.can_edit_patients ? 1 : 0;
+        const fullAccess = livePermissions.full_app_access ? 1 : 0;
         db.runSync(
-          "UPDATE users SET role=?,can_edit_patients=?,full_app_access=? WHERE lower(email)=?",
-          [liveRole, livePermissions.can_edit_patients ? 1 : 0, livePermissions.full_app_access ? 1 : 0, memberEmail],
+          "UPDATE users SET role=?,can_edit_patients=?,full_app_access=? WHERE lower(email)=? AND (COALESCE(role,'')<>? OR COALESCE(can_edit_patients,-1)<>? OR COALESCE(full_app_access,-1)<>?)",
+          [liveRole, canEdit, fullAccess, memberEmail, liveRole, canEdit, fullAccess],
         );
       }
       const registrationKey = workspaceId + ":" + deviceId + ":" + userId;
