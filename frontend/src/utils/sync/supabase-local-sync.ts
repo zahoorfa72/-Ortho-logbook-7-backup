@@ -681,9 +681,16 @@ async function runSync(workspaceId: string, deviceId: string, userId: string): P
             try {
               await reviewOrthoChange(String(row.id), "approve", "Auto-approved leftover admin request");
               try {
+                // Only the outbox row for THIS request may be marked
+                // approved. The previous OR clause was always true (the
+                // request id is never null), so one admin self-approval
+                // marked every pending/submitted row in the outbox as
+                // approved — including staff changes the server had never
+                // seen. Those rows then never reached pushPendingChanges
+                // and could stall in the queue indefinitely.
                 db.runSync(
-                  "UPDATE ortho_sync_outbox SET status='approved' WHERE cloud_request_id=? OR (status IN ('pending','submitted') AND ? IS NOT NULL)",
-                  [String(row.id), String(row.id)],
+                  "UPDATE ortho_sync_outbox SET status='approved' WHERE cloud_request_id=?",
+                  [String(row.id)],
                 );
               } catch {}
             } catch {}
