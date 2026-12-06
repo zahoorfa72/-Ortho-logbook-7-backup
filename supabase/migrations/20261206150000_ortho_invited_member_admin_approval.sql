@@ -122,3 +122,5 @@ revoke all on function ortho_logbook.accept_workspace_invitation() from public, 
 grant execute on function ortho_logbook.accept_workspace_invitation() to authenticated;
 revoke all on function ortho_logbook.invite_workspace_member_by_email(uuid,text,text,boolean,boolean) from public, anon;
 grant execute on function ortho_logbook.invite_workspace_member_by_email(uuid,text,text,boolean,boolean) to authenticated;
+
+notify pgrst, 'reload schema';
