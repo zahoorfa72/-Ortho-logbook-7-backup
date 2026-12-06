@@ -119,9 +119,8 @@ export default function RootLayout() {
     "JetBrainsMono-Bold": require("../assets/fonts/JetBrainsMono-Bold.ttf"),
   });
 
-  if (!loaded) {
-    return <View style={{ flex: 1, backgroundColor: "#FFFFFF" }} />;
-  }
+  // Render the local app shell immediately; custom fonts swap in when ready.
+  // Blocking the entire route tree on six font files delayed first paint.
 
   return (
     <ErrorBoundary>
