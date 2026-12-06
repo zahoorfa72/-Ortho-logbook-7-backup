@@ -120,8 +120,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const verifySignupOtp = async (name: string, email: string, password: string, token: string) => {
     const cleanEmail = email.trim().toLowerCase();
     const cleanName = name.trim();
-    const code = token.replace(/\\s/g, "");
-    if (!/^\\d{6}$/.test(code)) throw new Error("Enter the six-digit code sent to your email.");
+    const code = token.replace(/\s/g, "");
+    if (!/^\d{6}$/.test(code)) throw new Error("Enter the six-digit code sent to your email.");
     const { data, error } = await supabase.auth.verifyOtp({ email: cleanEmail, token: code, type: "signup" });
     if (error) throw error;
     if (!data.user || !data.session) throw new Error("Email verification did not return a signed-in account. Request a new code and try again.");
@@ -154,8 +154,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const resetPasswordWithOtp = async (email: string, token: string, newPassword: string) => {
     const cleanEmail = email.trim().toLowerCase();
-    const code = token.replace(/\\s/g, "");
-    if (!/^\\d{6}$/.test(code)) throw new Error("Enter the six-digit recovery code.");
+    const code = token.replace(/\s/g, "");
+    if (!/^\d{6}$/.test(code)) throw new Error("Enter the six-digit recovery code.");
     if (newPassword.length < 6) throw new Error("Password must be at least 6 characters.");
     const { data, error } = await supabase.auth.verifyOtp({ email: cleanEmail, token: code, type: "recovery" });
     if (error) throw error;
