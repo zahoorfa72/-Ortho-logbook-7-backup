@@ -34,7 +34,19 @@ function migrateInventorySchema() {
   } catch {}
 }
 
+// Schema creation and one-time migrations are process-lifetime work, not
+// per-request work. Every api.get/post/put/del call used to re-run the whole
+// initializeDatabase() pass — dozens of CREATE/ALTER statements, PRAGMA
+// checks, duplicate-merge scans and trigger rebuilds, all synchronously on
+// the JS thread — so every list load and every save paid that cost and the
+// app stalled. It also raced restores: a concurrent call reset the
+// ortho_sync_suppressed flag to "0" mid-restore. Run it once per process;
+// a later call is a no-op because the schema is already in place. If it
+// throws part-way, the flag stays false so the next call retries.
+let databaseInitialized = false;
+
 export function initializeDatabase(options?: { skipInventoryReset?: boolean }) {
+  if (databaseInitialized) return;
   db.execSync(`
     PRAGMA journal_mode = WAL;
     CREATE TABLE IF NOT EXISTS patients (
@@ -301,6 +313,7 @@ export function initializeDatabase(options?: { skipInventoryReset?: boolean }) {
   try { recoverMissingStockReceiptsFromMovements(); } catch {}
   // From this point onward only explicit application mutations are tracked.
   db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES('ortho_sync_suppressed','0')");
+  databaseInitialized = true;
 }
 
 type OrthoSyncTable = { name: string; key: string[]; omit?: string[] };
