@@ -15,6 +15,7 @@ type ApprovalRequest = {
   entity_type: string;
   entity_id: string;
   requested_by: string;
+  device_id?: string | null;
   status: "pending" | "conflict";
   created_at: string;
   review_note?: string | null;
@@ -40,7 +41,7 @@ export function SupabaseChangeApprovalAlert() {
       if (!workspaceId) return;
       const { data, error } = await supabase
         .from("change_requests")
-        .select("id,entity_type,entity_id,requested_by,status,created_at,review_note")
+        .select("id,entity_type,entity_id,requested_by,device_id,status,created_at,review_note")
         .eq("workspace_id", workspaceId)
         .in("status", ["pending", "conflict"])
         .order("created_at", { ascending: true })
@@ -196,6 +197,34 @@ export function SupabaseChangeApprovalAlert() {
     }
   };
 
+  const decideConflictBatch = async (batch: ApprovalRequest[], decision: "approve" | "decline") => {
+    if (busy || !batch.length) return;
+    setBusy(true);
+    let completed = 0;
+    try {
+      // Keep calls sequential: each forced approval increments the server
+      // record version, so parallel calls for the same record can race.
+      for (const request of batch) {
+        if (decision === "approve") {
+          await forceResolveOrthoConflict(request.id, "approve", "Administrator approved the complete device sync batch");
+        } else {
+          await reviewOrthoChange(request.id, "decline", "Administrator declined the complete device sync batch");
+        }
+        completed++;
+      }
+      setActionError(decision === "approve"
+        ? `Force-approved ${completed} changes in one batch.`
+        : `Declined ${completed} conflicting changes in one batch.`);
+      await syncOrthoCloudNow();
+      await checkRequests();
+    } catch (error) {
+      setActionError(`${completed} of ${batch.length} decisions saved. Remaining conflicts are still available for review. ` + (error instanceof Error ? error.message : "Please refresh and retry."));
+      await checkRequests();
+    } finally {
+      if (mounted.current) setBusy(false);
+    }
+  };
+
   const decideConflict = async (request: ApprovalRequest, decision: "approve" | "decline") => {
     if (busy) return;
     setBusy(true);
@@ -206,7 +235,7 @@ export function SupabaseChangeApprovalAlert() {
         await reviewOrthoChange(request.id, "decline", "Declined after conflict review");
       }
       setActionError("");
-      refreshOrthoCloudSync();
+      void syncOrthoCloudNow().catch(error => console.warn("[approval] conflict sync deferred:", error));
       await checkRequests();
     } catch (error) {
       setActionError(error instanceof Error ? error.message : "Could not save the conflict decision.");
@@ -230,6 +259,15 @@ export function SupabaseChangeApprovalAlert() {
 
   const pending = requests.filter((item) => item.status === "pending");
   const conflicts = requests.filter((item) => item.status === "conflict");
+  // Conflicts from the same user/device are one sync batch, not separate
+  // administrator decisions. Keep unrelated devices/users in separate groups.
+  const conflictGroups = Array.from(conflicts.reduce((groups, item) => {
+    const key = String(item.requested_by) + "::" + String(item.device_id || "unknown-device");
+    const group = groups.get(key) || [];
+    group.push(item);
+    groups.set(key, group);
+    return groups;
+  }, new Map<string, ApprovalRequest[]>()).values());
   if (!pending.length && !conflicts.length && !actionError) return null;
 
   return (
@@ -272,31 +310,32 @@ export function SupabaseChangeApprovalAlert() {
       {conflicts.length > 0 ? (
         <View style={{ borderRadius: radius.lg, borderWidth: 1, borderColor: colors.warning, backgroundColor: colors.surfaceSecondary, padding: spacing.md, gap: spacing.sm }}>
           <Text style={{ fontFamily: fontFamily.bold, fontSize: fontSize.sm, color: colors.onSurface }}>
-            {conflicts.length} sync conflicts need review
+            {conflicts.length} sync conflicts · {conflictGroups.length} review batch{conflictGroups.length === 1 ? "" : "es"}
           </Text>
           <Text style={{ fontFamily: fontFamily.regular, fontSize: fontSize.xs, color: colors.muted }}>
-            These records changed on another phone. Review them separately to avoid overwriting newer data.
+            Conflicts created by the same user on the same phone are grouped together. Force approval applies every change in that batch and may replace newer versions.
           </Text>
-          {conflicts.slice(0, 3).map((item) => (
-            <View key={item.id} style={{ gap: spacing.xs, borderTopWidth: 1, borderTopColor: colors.border, paddingTop: spacing.sm }}>
-              <Text style={{ fontFamily: fontFamily.regular, fontSize: fontSize.xs, color: colors.onSurface }}>
-                {item.entity_type} · {item.entity_id}
+          {conflictGroups.map((batch, index) => (
+            <View key={String(batch[0]?.requested_by) + ":" + String(batch[0]?.device_id || index)} style={{ gap: spacing.xs, borderTopWidth: 1, borderTopColor: colors.border, paddingTop: spacing.sm }}>
+              <Text style={{ fontFamily: fontFamily.medium, fontSize: fontSize.sm, color: colors.onSurface }}>
+                {requesterNamesById[batch[0].requested_by] || "Unknown sender"} · {batch.length} changes
               </Text>
-              <Text style={{ fontFamily: fontFamily.regular, fontSize: fontSize.xs, color: colors.muted }}>
-                Submitted by: {requesterNamesById[item.requested_by] || "Unknown sender"}
-              </Text>
-              {item.review_note ? <Text style={{ fontFamily: fontFamily.regular, fontSize: fontSize.xs, color: colors.muted }}>{item.review_note}</Text> : null}
-              <View style={{ flexDirection: "row", gap: spacing.sm }}>
-                <Pressable disabled={busy} onPress={() => void decideConflict(item, "approve")} style={{ flex: 1, minHeight: 38, borderRadius: radius.md, backgroundColor: colors.brandPrimary, alignItems: "center", justifyContent: "center", opacity: busy ? 0.55 : 1 }}>
-                  <Text style={{ color: colors.onBrandPrimary, fontFamily: fontFamily.bold }}>Force approve</Text>
+              {batch.slice(0, 3).map(item => (
+                <Text key={item.id} numberOfLines={1} style={{ fontFamily: fontFamily.regular, fontSize: fontSize.xs, color: colors.muted }}>
+                  {item.entity_type} · {item.operation || "change"} · {item.entity_id}
+                </Text>
+              ))}
+              {batch.length > 3 ? <Text style={{ fontFamily: fontFamily.regular, fontSize: fontSize.xs, color: colors.muted }}>And {batch.length - 3} more changes from this same phone</Text> : null}
+              <View style={{ flexDirection: "row", gap: spacing.sm, marginTop: spacing.xs }}>
+                <Pressable disabled={busy} onPress={() => void decideConflictBatch(batch, "approve")} style={{ flex: 1, minHeight: 40, borderRadius: radius.md, backgroundColor: colors.brandPrimary, alignItems: "center", justifyContent: "center", opacity: busy ? 0.55 : 1 }}>
+                  <Text style={{ color: colors.onBrandPrimary, fontFamily: fontFamily.bold }}>{busy ? "Saving…" : `Force approve batch (${batch.length})`}</Text>
                 </Pressable>
-                <Pressable disabled={busy} onPress={() => void decideConflict(item, "decline")} style={{ flex: 1, minHeight: 38, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, alignItems: "center", justifyContent: "center", opacity: busy ? 0.55 : 1 }}>
-                  <Text style={{ color: colors.onSurface, fontFamily: fontFamily.bold }}>Decline</Text>
+                <Pressable disabled={busy} onPress={() => void decideConflictBatch(batch, "decline")} style={{ flex: 1, minHeight: 40, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, alignItems: "center", justifyContent: "center", opacity: busy ? 0.55 : 1 }}>
+                  <Text style={{ color: colors.onSurface, fontFamily: fontFamily.bold }}>Decline batch</Text>
                 </Pressable>
               </View>
             </View>
           ))}
-          {conflicts.length > 3 ? <Text style={{ fontFamily: fontFamily.regular, fontSize: fontSize.xs, color: colors.muted }}>Showing first 3 conflicts. Others remain queued safely.</Text> : null}
         </View>
       ) : null}
       {actionError ? <Text style={{ fontFamily: fontFamily.regular, fontSize: fontSize.xs, color: colors.warning }}>{actionError}</Text> : null}
