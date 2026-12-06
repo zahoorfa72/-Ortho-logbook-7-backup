@@ -1,10 +1,17 @@
 import { createClient } from "@supabase/supabase-js";
 import * as SecureStore from "expo-secure-store";
 
-const SUPABASE_URL =
-  process.env.EXPO_PUBLIC_SUPABASE_URL || "https://naqhkkugxykpwekbsacl.supabase.co";
-const SUPABASE_PUBLISHABLE_KEY =
-  process.env.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY || "sb_publishable_U9ivJfKAc60Hke83TRa9SQ_toDRtijT";
+// Each white-label build must supply its own Supabase project URL and public
+// publishable key. Never fall back to the maintainer's production project.
+const SUPABASE_URL = String(process.env.EXPO_PUBLIC_SUPABASE_URL || "").trim();
+const SUPABASE_PUBLISHABLE_KEY = String(process.env.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY || "").trim();
+export const ORTHO_SUPABASE_CONFIGURED = Boolean(SUPABASE_URL && SUPABASE_PUBLISHABLE_KEY);
+
+// Keep local/offline mode usable when a developer has not configured cloud
+// credentials yet. This placeholder is never contacted by the reachability
+// check or the auth bootstrap guards.
+const CLIENT_URL = SUPABASE_URL || "https://supabase-not-configured.invalid";
+const CLIENT_KEY = SUPABASE_PUBLISHABLE_KEY || "not-configured";
 
 // Supabase session tokens are kept in the device's encrypted secure storage,
 // not AsyncStorage, SQLite, backups, or source-controlled configuration.
@@ -14,7 +21,7 @@ const secureAuthStorage = {
   removeItem: (key: string) => SecureStore.deleteItemAsync(key),
 };
 
-export const supabase = createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
+export const supabase = createClient(CLIENT_URL, CLIENT_KEY, {
   db: { schema: "ortho_logbook" },
   auth: {
     storage: secureAuthStorage,
@@ -30,6 +37,7 @@ export const supabase = createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
 
 /** Checks that this phone can actually reach the configured Supabase service. */
 export async function checkSupabaseReachability(): Promise<boolean> {
+  if (!ORTHO_SUPABASE_CONFIGURED) return false;
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 6_000);
   try {
@@ -47,4 +55,3 @@ export async function checkSupabaseReachability(): Promise<boolean> {
 }
 
 export const ORTHO_SUPABASE_SCHEMA = "ortho_logbook";
-export const ORTHO_SUPABASE_CONFIGURED = Boolean(SUPABASE_URL && SUPABASE_PUBLISHABLE_KEY);
