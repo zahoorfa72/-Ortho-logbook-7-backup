@@ -296,6 +296,32 @@ async function pushPendingChanges(workspaceId: string, deviceId: string, role: O
         "SELECT version FROM ortho_sync_versions WHERE entity_type=? AND entity_id=?",
         [item.entity_type, item.entity_id],
       );
+      // Startup repairs or older buggy builds may have left an outbox row
+      // even though the record never changed. Compare against the authoritative
+      // cloud row before creating a request; unchanged rows are not edits.
+      const { data: cloudRecord, error: cloudRecordError } = await supabase
+        .from("records")
+        .select("version,payload,deleted")
+        .eq("workspace_id", workspaceId)
+        .eq("entity_type", String(item.entity_type))
+        .eq("entity_id", String(item.entity_id))
+        .maybeSingle();
+      if (cloudRecordError) throw cloudRecordError;
+      const localPayload = cleanPayload(JSON.parse(String(item.payload_json || "{}")));
+      const cloudIsSame = item.operation === "delete"
+        ? Boolean(cloudRecord?.deleted)
+        : Boolean(cloudRecord && !cloudRecord.deleted &&
+          stableStringify(localPayload) === stableStringify(cleanPayload(cloudRecord.payload || {})));
+      if (cloudIsSame) {
+        db.runSync("UPDATE ortho_sync_outbox SET status='superseded' WHERE id=?", [item.id]);
+        if (cloudRecord?.version != null) {
+          db.runSync(
+            "INSERT OR REPLACE INTO ortho_sync_versions(entity_type,entity_id,version) VALUES(?,?,?)",
+            [item.entity_type, item.entity_id, Number(cloudRecord.version)],
+          );
+        }
+        continue;
+      }
       const requestId = await submitOrthoChange({
         workspaceId,
         deviceId,
