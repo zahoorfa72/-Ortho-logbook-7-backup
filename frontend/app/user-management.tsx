@@ -12,7 +12,7 @@ import { useToast } from "@/src/components/toast";
 import { useAuth } from "@/src/auth/AuthContext";
 import { inviteOrthoLocalUser, setOrthoLocalUserActive, updateOrthoLocalUserPermissions, resetOrthoCloudMemberPassword, resolveOrthoWorkspaceId } from "@/src/auth/supabase-auth";
 import { storage } from "@/src/utils/storage";
-import { listOrthoPendingInvitations, listOrthoWorkspaceMembers } from "@/src/utils/sync/supabase-sync";
+import { approveOrthoWorkspaceInvitation, listOrthoPendingInvitations, listOrthoWorkspaceMembers } from "@/src/utils/sync/supabase-sync";
 import { api } from "@/src/api/client";
 import { fontFamily, fontSize, makeStyles, radius, spacing, useTheme } from "@/src/theme";
 
@@ -82,7 +82,10 @@ export default function UserManagement() {
     mutationFn: async () => {
       const result = await api.post("/users", { name, email, password, role, canEditPatients: true, fullAppAccess: false });
       try {
-        const invitation = await inviteOrthoLocalUser({ email, role: role as "doctor" | "staff", canEditPatients: true, fullAppAccess: false });
+        const invitation = await inviteOrthoLocalUser({
+          email, role: role as "doctor" | "staff", canEditPatients: true, fullAppAccess: false,
+          password, displayName: name,
+        });
         return { result, cloudInvited: true, inviteError: invitation.pdfShared ? "" : "Cloud invitation saved, but Google Drive patient-PDF folder sharing is pending." };
       } catch (error: any) {
         return { result, cloudInvited: false, inviteError: String(error?.message || error || "Cloud invitation failed.") };
@@ -347,8 +350,23 @@ export default function UserManagement() {
         {(cloudInvitationsQuery.data || []).map((invitation) => (
           <View key={invitation.id} style={styles.card}>
             <Text style={styles.name}>{invitation.email}</Text>
-            <Text style={styles.meta}>{invitation.role} · {invitation.active ? "Waiting for first cloud login" : "Invitation paused"}</Text>
+            <Text style={styles.meta}>{invitation.role} · {invitation.active ? "Awaiting administrator approval" : "Invitation paused"}</Text>
             <View style={styles.actions}>
+              {invitation.active ? (
+                <Pressable
+                  onPress={() => {
+                    void approveOrthoWorkspaceInvitation(invitation.id).then(() => {
+                      qc.invalidateQueries({ queryKey: ["ortho-cloud-invitations"] });
+                      qc.invalidateQueries({ queryKey: ["ortho-cloud-members"] });
+                      toast("Workspace access approved. The member can now sign in.", "success");
+                    }).catch((error: any) => toast(error?.message || "Could not approve this invitation.", "error"));
+                  }}
+                  style={styles.actionBtn}
+                >
+                  <Ionicons name="checkmark-circle-outline" size={16} color={colors.brandPrimary} />
+                  <Text style={styles.actionText}>Approve access</Text>
+                </Pressable>
+              ) : null}
               <Pressable
                 onPress={() => {
                   const action = invitation.active
