@@ -8,7 +8,7 @@ on:
       - "supabase/**"
       - ".github/workflows/ortho-supabase-typecheck.yml"
   push:
-    branches: [feat/supabase-live-sync-foundation]
+    branches: [main, feat/supabase-live-sync-foundation]
     paths:
       - "frontend/**"
       - "supabase/**"
@@ -33,3 +33,13 @@ jobs:
       - name: TypeScript check
         working-directory: frontend
         run: npx tsc --noEmit
+      - name: Validate white-label Expo configuration
+        working-directory: frontend
+        env:
+          EXPO_PUBLIC_SUPABASE_URL: "https://example.supabase.co"
+          EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY: "sb_publishable_ci_validation_only"
+          APP_DISPLAY_NAME: "Ortho Logbook CI"
+          APP_PACKAGE_ID: "com.example.orthologbook.ci"
+        run: |
+          npx expo config --type public --json > /tmp/expo-config.json
+          node -e 'const c=require("/tmp/expo-config.json"); if(c.name!=="Ortho Logbook CI" || c.android?.package!=="com.example.orthologbook.ci") process.exit(1); console.log("White-label app name/package configuration validated.");'
