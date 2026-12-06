@@ -560,8 +560,21 @@ async function applyWorkspaceRecordsSnapshot(workspaceId: string) {
   });
 }
 
-async function runSync(workspaceId: string, deviceId: string, userId: string) {
-  if (syncInFlight) return syncInFlight;
+let syncRerunRequested = false;
+
+async function runSync(workspaceId: string, deviceId: string, userId: string): Promise<void> {
+  if (syncInFlight) {
+    // If an approval/realtime event arrives during another sync pass, do not
+    // lose that signal. Run one fresh incremental pass as soon as the current
+    // pass finishes instead of waiting for the next 20-second poll.
+    syncRerunRequested = true;
+    await syncInFlight;
+    if (syncRerunRequested && runningWorkspace === workspaceId) {
+      syncRerunRequested = false;
+      await runSync(workspaceId, deviceId, userId);
+    }
+    return;
+  }
   syncInFlight = (async () => {
     try {
       if (runningWorkspace !== workspaceId) return;
@@ -695,7 +708,11 @@ async function runSync(workspaceId: string, deviceId: string, userId: string) {
       syncInFlight = null;
     }
   })();
-  return syncInFlight;
+  await syncInFlight;
+  if (syncRerunRequested && runningWorkspace === workspaceId) {
+    syncRerunRequested = false;
+    await runSync(workspaceId, deviceId, userId);
+  }
 }
 
 export function startOrthoCloudSync(workspaceId: string, deviceId: string, role: OrthoRole, userId: string) {
