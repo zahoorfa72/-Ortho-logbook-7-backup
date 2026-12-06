@@ -4,6 +4,7 @@ import { db } from "@/src/db/database";
 import { storage } from "@/src/utils/storage";
 import { supabase } from "@/src/lib/supabase";
 import { queryClient } from "@/src/query-client";
+import { triggerAutomaticDriveBackup } from "@/src/utils/storage/drive-auto-backup";
 import {
   pullApprovedOrthoChanges,
   saveOrthoSyncCursor,
@@ -58,6 +59,35 @@ let currentUserId = "";
 let registeredDeviceKey = "";
 let currentRole: OrthoRole = "doctor";
 let permissionSignature = "";
+// A single failed pass must not flip the phone to "Reconnecting" or lock the
+// user out: on flaky mobile data one request in a pass routinely fails while
+// the next pass succeeds. Only repeated failures change the status, and only
+// repeated "no membership" passes lock local editing out (see runSync).
+let consecutiveSyncFailures = 0;
+let consecutiveMissingMembership = 0;
+let lastSyncStartedAt = 0;
+// Supabase entity_type (snake_case) -> Drive auto-backup table name.
+const DRIVE_TABLE_BY_ENTITY: Record<string, string> = {
+  patients: "patients",
+  procedures: "procedures",
+  inventory_categories: "inventoryCategories",
+  inventory: "inventory",
+  patient_implants: "patientImplants",
+  patient_custom_fields: "patientCustomFields",
+  implant_records: "implantRecords",
+  expenses: "expenses",
+  deleted_records: "trash",
+  patient_history: "patientHistory",
+  inventory_movements: "inventoryMovements",
+  inventory_purchase_receipts: "inventoryPurchaseReceipts",
+  stock_receipts: "stockReceipts",
+  inventory_yearly_requirements: "yearlyRequirements",
+  ortho_intelligence_records: "intelligenceRecords",
+  ortho_intelligence_revisions: "intelligenceRevisions",
+  ortho_knowledge_articles: "knowledgeArticles",
+  ortho_intelligence_settings: "intelligenceSettings",
+  ortho_sync_settings: "appSettings",
+};
 
 function quoteIdentifier(value: string) { return '"' + value.replace(/"/g, '""') + '"'; }
 function entityId(table: string, row: Record<string, any>): string {
@@ -292,6 +322,34 @@ async function pushPendingChanges(workspaceId: string, deviceId: string, role: O
   const pending = db.getAllSync<any>(
     "SELECT * FROM ortho_sync_outbox WHERE status='pending' ORDER BY id ASC LIMIT 100",
   );
+  const submittedRequestIds: string[] = [];
+  // One batched read for the whole pass. The old code fetched the cloud row
+  // per outbox row (up to 100 sequential round-trips per pass), so on flaky
+  // mobile data a pass almost never finished: the status stayed
+  // "Reconnecting" and the queue never drained. If the batch read fails,
+  // leave the rows pending for the next pass instead of submitting blind —
+  // the no-change diff below is what stops unchanged rows becoming requests.
+  const cloudByKey = new Map<string, any>();
+  try {
+    const types = Array.from(new Set(pending.map((row) => String(row.entity_type))));
+    for (const entityType of types) {
+      const ids = Array.from(new Set(pending.filter((row) => String(row.entity_type) === entityType).map((row) => String(row.entity_id))));
+      for (let offset = 0; offset < ids.length; offset += 100) {
+        const batch = ids.slice(offset, offset + 100);
+        const { data, error } = await supabase
+          .from("records")
+          .select("entity_type,entity_id,version,payload,deleted")
+          .eq("workspace_id", workspaceId)
+          .eq("entity_type", entityType)
+          .in("entity_id", batch);
+        if (error) throw error;
+        for (const record of data || []) cloudByKey.set(String(record.entity_type) + "::" + String(record.entity_id), record);
+      }
+    }
+  } catch (error) {
+    console.warn("[ortho-supabase-sync] cloud diff unavailable; pending changes stay queued for the next pass:", error);
+    return;
+  }
   for (const item of pending) {
     if (runningWorkspace !== workspaceId) return;
     if (!canWriteEntity(String(item.entity_type), role, permissions)) {
@@ -316,14 +374,7 @@ async function pushPendingChanges(workspaceId: string, deviceId: string, role: O
       // Startup repairs or older buggy builds may have left an outbox row
       // even though the record never changed. Compare against the authoritative
       // cloud row before creating a request; unchanged rows are not edits.
-      const { data: cloudRecord, error: cloudRecordError } = await supabase
-        .from("records")
-        .select("version,payload,deleted")
-        .eq("workspace_id", workspaceId)
-        .eq("entity_type", String(item.entity_type))
-        .eq("entity_id", String(item.entity_id))
-        .maybeSingle();
-      if (cloudRecordError) throw cloudRecordError;
+      const cloudRecord = cloudByKey.get(String(item.entity_type) + "::" + String(item.entity_id));
       const localPayload = cleanPayload(JSON.parse(String(item.payload_json || "{}")));
       const cloudIsSame = item.operation === "delete"
         ? Boolean(cloudRecord?.deleted)
@@ -350,26 +401,16 @@ async function pushPendingChanges(workspaceId: string, deviceId: string, role: O
         idempotencyKey: String(deviceId) + ":" + String(item.id),
       });
       if (runningWorkspace !== workspaceId) return;
-      let { data: requestState, error: requestStateError } = await supabase
-        .from("change_requests")
-        .select("status")
-        .eq("id", requestId)
-        .maybeSingle();
-      if (requestStateError) throw requestStateError;
-      if (role === "admin" && String(requestState?.status || "") === "pending") {
-        for (let attempt = 0; attempt < 3; attempt++) {
-          try {
-            await reviewOrthoChange(String(requestId), "approve", "Auto-approved admin change on device");
-            requestState = { status: "approved" };
-            break;
-          } catch (approveError) {
-            console.warn("[ortho-supabase-sync] admin self-approve attempt failed:", attempt, approveError);
-          }
-        }
-      }
-      const serverStatus = String(requestState?.status || "pending");
-      const localStatus = ["approved", "declined", "conflict"].includes(serverStatus) ? serverStatus : "submitted";
-      db.runSync("UPDATE ortho_sync_outbox SET status=?,cloud_request_id=? WHERE id=?", [localStatus, requestId, item.id]);
+      // The server auto-approves administrators (and audit-history rows) at
+      // submit time; staff changes stay pending. Do not spend a round-trip
+      // per row re-reading the status — the batched status read at the end of
+      // this pass corrects every submitted row at once, and the admin
+      // self-approve loop at the top of runSync covers any row the server
+      // left pending. A declined status is deliberately NOT applied here:
+      // declines are reverted by refreshSubmittedRequestStatuses, which is
+      // the only place that knows how to undo the local change.
+      db.runSync("UPDATE ortho_sync_outbox SET status=?,cloud_request_id=? WHERE id=?", ["submitted", requestId, item.id]);
+      submittedRequestIds.push(String(requestId));
       db.runSync(
         "UPDATE ortho_sync_outbox SET status='superseded' WHERE entity_type=? AND entity_id=? AND id<? AND status IN ('blocked_payload','blocked_permission','declined')",
         [item.entity_type, item.entity_id, item.id],
@@ -387,6 +428,33 @@ async function pushPendingChanges(workspaceId: string, deviceId: string, role: O
       // Continue with other pending rows. A single network/RPC failure must not
       // block every later patient or inventory change in the outbox.
       continue;
+    }
+  }
+  // Correct submitted rows in one batched read: rows the server auto-approved
+  // (administrators, audit-history rows) become approved instead of sitting
+  // as "waiting for approval" until the next pass.
+  if (submittedRequestIds.length && runningWorkspace === workspaceId) {
+    try {
+      for (let offset = 0; offset < submittedRequestIds.length; offset += 100) {
+        const ids = submittedRequestIds.slice(offset, offset + 100);
+        const { data, error } = await supabase
+          .from("change_requests")
+          .select("id,status")
+          .eq("workspace_id", workspaceId)
+          .in("id", ids);
+        if (error) throw error;
+        for (const request of data || []) {
+          const status = String(request.status || "");
+          if (status === "approved" || status === "conflict") {
+            db.runSync(
+              "UPDATE ortho_sync_outbox SET status=? WHERE cloud_request_id=? AND status='submitted'",
+              [status, String(request.id)],
+            );
+          }
+        }
+      }
+    } catch (error) {
+      console.warn("[ortho-supabase-sync] submitted-status refresh deferred:", error);
     }
   }
 }
@@ -466,14 +534,110 @@ function applyApprovedEvent(event: CloudChange, workspaceId: string) {
   );
 }
 
+// An administrator decline used to stop at the server: the request was marked
+// declined, but the change stayed in the local database, in the outbox and in
+// the user's view — and a later seed could re-submit it. A decline must undo
+// the local change: restore the previous cloud value for an edit (or bring
+// back a row whose delete was declined), and delete a locally added row that
+// the cloud never had. Runs under sync suppression so the revert itself never
+// creates a new approval request, and the reverted tables are queued for
+// Drive backup so the decline also leaves the backup journal.
+async function revertDeclinedChange(
+  workspaceId: string,
+  requestId: string,
+  entityType: string,
+  entityId: string,
+): Promise<boolean> {
+  const config = TABLES[entityType];
+  if (!config) return false;
+  // A newer local edit to the same row supersedes the declined one: keep the
+  // newer change (it will be submitted on its own) and only drop the request.
+  const newer = db.getFirstSync<any>(
+    "SELECT id FROM ortho_sync_outbox WHERE entity_type=? AND entity_id=? AND status IN ('pending','submitted') AND id NOT IN (SELECT id FROM ortho_sync_outbox WHERE cloud_request_id=?) ORDER BY id DESC LIMIT 1",
+    [entityType, entityId, requestId],
+  );
+  if (newer) {
+    db.runSync("DELETE FROM ortho_sync_outbox WHERE cloud_request_id=?", [requestId]);
+    return true;
+  }
+  const { data: cloudRecord, error } = await supabase
+    .from("records")
+    .select("version,payload,deleted")
+    .eq("workspace_id", workspaceId)
+    .eq("entity_type", entityType)
+    .eq("entity_id", entityId)
+    .maybeSingle();
+  if (error) throw error;
+  const previousSuppression = db.getFirstSync<any>("SELECT value FROM app_meta WHERE key='ortho_sync_suppressed'")?.value;
+  db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES('ortho_sync_suppressed','1')");
+  try {
+    db.withTransactionSync(() => {
+      if (cloudRecord && !cloudRecord.deleted) {
+        const payload = cleanPayload(cloudRecord.payload || {});
+        const columns = db.getAllSync<any>(`PRAGMA table_info(${quoteIdentifier(entityType)})`);
+        const allowed = new Set(columns.map((column: any) => String(column.name)));
+        const names = Object.keys(payload).filter((key) => allowed.has(key) && !(config.omit || []).includes(key));
+        const primary = config.key;
+        if (names.length && primary.every((key) => names.includes(key))) {
+          const values = names.map((key) => payload[key]);
+          const conflictTarget = primary.map(quoteIdentifier).join(",");
+          const updates = names.filter((key) => !primary.includes(key));
+          const updateClause = updates.length
+            ? updates.map((key) => `${quoteIdentifier(key)}=excluded.${quoteIdentifier(key)}`).join(",")
+            : primary.map((key) => `${quoteIdentifier(key)}=excluded.${quoteIdentifier(key)}`).join(",");
+          db.runSync(
+            `INSERT INTO ${quoteIdentifier(entityType)}(${names.map(quoteIdentifier).join(",")}) VALUES(${names.map(() => "?").join(",")}) ON CONFLICT(${conflictTarget}) DO UPDATE SET ${updateClause}`,
+            values,
+          );
+        }
+        db.runSync(
+          "INSERT OR REPLACE INTO ortho_sync_versions(entity_type,entity_id,version) VALUES(?,?,?)",
+          [entityType, entityId, Number(cloudRecord.version || 0)],
+        );
+      } else {
+        // No cloud row: the declined change was a new local add. Delete it.
+        const primary = config.key;
+        if (primary.length === 1) {
+          db.runSync(`DELETE FROM ${quoteIdentifier(entityType)} WHERE ${quoteIdentifier(primary[0])}=?`, [entityId]);
+        }
+        db.runSync("DELETE FROM ortho_sync_versions WHERE entity_type=? AND entity_id=?", [entityType, entityId]);
+      }
+      db.runSync("DELETE FROM ortho_sync_outbox WHERE cloud_request_id=?", [requestId]);
+      // Any other queued rows for this entity predate the revert; drop them
+      // so the declined value cannot be re-submitted by a later pass.
+      db.runSync(
+        "DELETE FROM ortho_sync_outbox WHERE entity_type=? AND entity_id=? AND status IN ('pending','submitted','blocked_permission','blocked_payload','declined')",
+        [entityType, entityId],
+      );
+    });
+  } finally {
+    db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES('ortho_sync_suppressed',?)", [previousSuppression === "1" ? "1" : "0"]);
+  }
+  try {
+    const driveTable = DRIVE_TABLE_BY_ENTITY[entityType];
+    if (driveTable) triggerAutomaticDriveBackup(driveTable as any);
+  } catch {}
+  if (entityType === "patients" || entityType === "patient_history" || entityType === "patient_implants") {
+    void queryClient.invalidateQueries({ queryKey: ["patients"] });
+  }
+  if (["inventory", "inventory_categories", "inventory_movements", "inventory_purchase_receipts", "stock_receipts", "inventory_yearly_requirements"].includes(entityType)) {
+    void queryClient.invalidateQueries({ queryKey: ["inventory"] });
+    void queryClient.invalidateQueries({ queryKey: ["inventory-categories"] });
+    void queryClient.invalidateQueries({ queryKey: ["inventory-purchase-receipts"] });
+  }
+  return true;
+}
+
 async function refreshSubmittedRequestStatuses(workspaceId: string, _userId: string) {
   // Query only the requests that this phone is still waiting on. The old
   // requested_by query used a fixed 500-row limit, so workspaces with more than
   // 500 approved requests could leave local outbox rows stuck as submitted.
   const outstanding = db.getAllSync<any>(
-    "SELECT id,cloud_request_id FROM ortho_sync_outbox WHERE status='submitted' AND cloud_request_id IS NOT NULL ORDER BY id ASC",
+    "SELECT id,entity_type,entity_id,cloud_request_id FROM ortho_sync_outbox WHERE status='submitted' AND cloud_request_id IS NOT NULL ORDER BY id ASC",
   );
   const requestIds = Array.from(new Set(outstanding.map((row) => String(row.cloud_request_id || "").trim()).filter(Boolean)));
+  const outboxByRequest = new Map<string, any>();
+  for (const row of outstanding) outboxByRequest.set(String(row.cloud_request_id), row);
   for (let offset = 0; offset < requestIds.length; offset += 100) {
     const ids = requestIds.slice(offset, offset + 100);
     const { data, error } = await supabase
@@ -486,12 +650,23 @@ async function refreshSubmittedRequestStatuses(workspaceId: string, _userId: str
       const status = request.status === "approved" ? "approved"
         : request.status === "conflict" ? "conflict"
         : request.status === "declined" ? "declined" : "submitted";
-      if (status !== "submitted") {
-        db.runSync(
-          "UPDATE ortho_sync_outbox SET status=? WHERE cloud_request_id=? AND status='submitted'",
-          [status, request.id],
-        );
+      if (status === "submitted") continue;
+      const outboxRow = outboxByRequest.get(String(request.id));
+      if (status === "declined" && outboxRow) {
+        // Revert first: the outbox row is only removed once the local change
+        // is actually undone. If the revert fails (network), the row stays
+        // submitted and the next pass retries instead of losing the decline.
+        try {
+          await revertDeclinedChange(workspaceId, String(request.id), String(outboxRow.entity_type), String(outboxRow.entity_id));
+        } catch (revertError) {
+          console.warn("[ortho-supabase-sync] declined change could not be reverted yet; will retry:", revertError);
+        }
+        continue;
       }
+      db.runSync(
+        "UPDATE ortho_sync_outbox SET status=? WHERE cloud_request_id=? AND status='submitted'",
+        [status, request.id],
+      );
     }
   }
 }
@@ -635,6 +810,7 @@ async function runSync(workspaceId: string, deviceId: string, userId: string): P
     return;
   }
   syncInFlight = (async () => {
+    lastSyncStartedAt = Date.now();
     try {
       if (runningWorkspace !== workspaceId) return;
       // A crash mid-seed can leave triggers suppressed forever, so no new
@@ -651,6 +827,13 @@ async function runSync(workspaceId: string, deviceId: string, userId: string): P
         .maybeSingle();
       if (membershipError) throw membershipError;
       if (!membership) {
+        // A single empty membership result must not lock the user out: it
+        // also happens when the token is mid-refresh or the request races
+        // a reconnect, and the previous code then zeroed local editing
+        // permission and dropped the cached workspace. Only a membership
+        // that stays missing across several passes is a real removal.
+        consecutiveMissingMembership += 1;
+        if (consecutiveMissingMembership < 3) return;
         const { data: inactiveSession } = await supabase.auth.getSession();
         const inactiveEmail = String(inactiveSession.session?.user?.email || "").trim().toLowerCase();
         if (inactiveEmail) {
@@ -663,6 +846,7 @@ async function runSync(workspaceId: string, deviceId: string, userId: string): P
         registeredDeviceKey = "";
         return;
       }
+      consecutiveMissingMembership = 0;
       const liveRole = membership.role as OrthoRole;
       const livePermissions: SyncPermissions = {
         can_edit_patients: Boolean(membership.can_edit_patients),
@@ -774,9 +958,16 @@ async function runSync(workspaceId: string, deviceId: string, userId: string): P
         )?.count || 0);
         const nextStatus = pendingCount > 0 ? "upload_pending" : submittedCount > 0 ? "waiting_for_approval" : "connected";
         await storage.secureSet("ortho_supabase_status_v1", nextStatus);
+        consecutiveSyncFailures = 0;
       }
     } catch (error) {
-      if (runningWorkspace === workspaceId) await storage.secureSet("ortho_supabase_status_v1", "offline_or_unavailable");
+      // One failed pass is normal on flaky mobile data and must not flip the
+      // phone to "Reconnecting" or block local work: the next poll retries.
+      // Only repeated failures change the status.
+      consecutiveSyncFailures += 1;
+      if (runningWorkspace === workspaceId && consecutiveSyncFailures >= 2) {
+        await storage.secureSet("ortho_supabase_status_v1", "offline_or_unavailable");
+      }
       console.warn("[ortho-supabase-sync] sync pass deferred; local data remains queued:", error);
     } finally {
       syncInFlight = null;
@@ -810,6 +1001,11 @@ export function startOrthoCloudSync(workspaceId: string, deviceId: string, role:
       // Resume token refresh first, repair a nearly-expired session if needed,
       // then immediately run the incremental sync. Never clear the cached
       // workspace just because the first foreground request races token refresh.
+      // Debounced: every app switch used to fire a full sync pass on top of
+      // the 30s poll and the realtime event, so a flapping network restarted
+      // the pass faster than it could finish and the status never settled.
+      // A pass that started within the last 5s is still fresh; skip this one.
+      if (Date.now() - lastSyncStartedAt < 5_000) return;
       void (async () => {
         try {
           const { data } = await supabase.auth.getSession();

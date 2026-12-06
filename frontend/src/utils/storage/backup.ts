@@ -1715,6 +1715,43 @@ withSyncTrackingSuppressed(() => db.withTransactionSync(()=>{
     const itemSize=restoreText(i.size);
     db.runSync("INSERT INTO inventory (id,name,category_id,category,size,quantity,unit,minimum_stock,added_date,bill_image,low_stock_triggered_at,low_stock_since) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",[restoredInventoryId,itemName,cid,itemCategory,itemSize,restoreReal(i.quantity,0,0),restoreText(i.unit,"pcs"),restoreReal(i.minimum_stock,0,0),restoreText(i.added_date)||null,restoreText(i.bill_image)||null,restoreText(i.low_stock_triggered_at)||null,restoreText(i.low_stock_since)||null]);
   }
+  // A backup can contain receipts whose inventory row is missing from the
+  // backup itself (deleted on the source phone, or a partial backup).
+  // Dropping those receipts used to cut received stock out of inventory on
+  // a new phone. Recreate the variant row from the receipt instead, keyed
+  // on the normalised category/size/unit so a second restore links to the
+  // same row instead of duplicating it.
+  const restoreVariantKey = (category: string, size: string, unit: string) =>
+    [String(category || "").trim().replace(/\s+/g, " ").toLowerCase().replace(/ /g, ""),
+     String(size || "").trim().replace(/\s+/g, " ").toLowerCase().replace(/ /g, ""),
+     String(unit || "pcs").trim().toLowerCase()].join("|");
+  // Inventory rows created by ensureRestoredInventory during this restore.
+  // Only these rows may have receipt quantities added to them: a pre-existing
+  // row already counts its stock.
+  const createdRestoredInventoryIds = new Set<string>();
+  const ensureRestoredInventory = (category: string, size: string, unit: string, quantity: number): string => {
+    const key = restoreVariantKey(category, size, unit);
+    const rows = db.getAllSync<any>("SELECT id,category,size,unit FROM inventory");
+    const match = rows.find((row: any) => restoreVariantKey(String(row.category || ""), String(row.size || ""), String(row.unit || "pcs")) === key);
+    if (match) {
+      if (createdRestoredInventoryIds.has(String(match.id))) {
+        db.runSync("UPDATE inventory SET quantity=quantity+? WHERE id=?", [Math.max(0, Number(quantity) || 0), String(match.id)]);
+      }
+      return String(match.id);
+    }
+    const cleanCategory = restoreText(category, "Uncategorized");
+    let cid = categoryIds.get(cleanCategory.toLowerCase()) || null;
+    if (!cid) {
+      cid = Math.random().toString(36).slice(2) + Date.now().toString(36);
+      db.runSync("INSERT INTO inventory_categories (id,name,created_at) VALUES (?,?,?)", [cid, cleanCategory, new Date().toISOString()]);
+      categoryIds.set(cleanCategory.toLowerCase(), cid);
+    }
+    const invId = Math.random().toString(36).slice(2) + Date.now().toString(36);
+    db.runSync("INSERT INTO inventory (id,name,category_id,category,size,quantity,unit,minimum_stock,added_date,bill_image,low_stock_triggered_at,low_stock_since) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+      [invId, cleanCategory, cid, cleanCategory, restoreText(size), Math.max(0, Number(quantity) || 0), restoreText(unit, "pcs"), 0, null, null, null, null]);
+    createdRestoredInventoryIds.add(invId);
+    return invId;
+  };
   // Restore patient inventory selections without creating duplicate rows.
   // Older backups/restore versions could contain the same patient + implant more
   // than once. Combine identical selections into one row and keep the quantity.
@@ -1815,14 +1852,14 @@ const usedExpenseIds=new Set<string>();
   }
   const usedReceiptIds=new Set<string>();
   for(const r of inventoryPurchaseReceipts){
-    const inventoryId=inventoryIdMap.get(String(r.inventory_id||""));
-    if(!inventoryId) continue;
+    let inventoryId=inventoryIdMap.get(String(r.inventory_id||""));
+    if(!inventoryId) inventoryId=ensureRestoredInventory(String(r.category||""),String(r.size||""),String(r.unit||"pcs"),Number(r.quantity||0));
     db.runSync("INSERT INTO inventory_purchase_receipts (id,inventory_id,category_id,category,size,quantity,unit,minimum_stock,added_date,bill_image,created_at,created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",[restoreRowId(r.id,"receipt",usedReceiptIds),inventoryId,r.category_id||null,restoreText(r.category),restoreText(r.size),restoreReal(r.quantity,0,0),restoreText(r.unit,"pcs"),restoreReal(r.minimum_stock,0,0),restoreText(r.added_date),restoreText(r.bill_image),restoreText(r.created_at,new Date().toISOString()),restoreText(r.created_by)||null]);
   }
   const usedStockReceiptIds=new Set<string>();
   for(const r of stockReceipts){
-    const inventoryId=inventoryIdMap.get(String(r.inventory_id||""));
-    if(!inventoryId) continue;
+    let inventoryId=inventoryIdMap.get(String(r.inventory_id||""));
+    if(!inventoryId) inventoryId=ensureRestoredInventory(String(r.category||""),String(r.size||""),String(r.unit||"pcs"),Number(r.quantity||0));
     db.runSync("INSERT INTO stock_receipts (id,inventory_id,batch_id,category_id,category,size,quantity,unit,minimum_stock,added_date,bill_image,attachments_json,description,created_at,created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",[
       restoreRowId(r.id,"stock-receipt",usedStockReceiptIds),
       inventoryId,
@@ -1921,6 +1958,48 @@ export async function mergeBackup(backup: BackupData) {
  const stats = { patients: 0, procedures: 0, inventory: 0, inventoryCategories: 0, patientImplants: 0, expenses: 0, users: 0, patientHistory: 0, inventoryMovements: 0, stockReceipts: 0, intelligenceRecords: 0, knowledgeArticles: 0 };
  withSyncTrackingSuppressed(() => db.withTransactionSync(() => {
   const has = (table: string, id: string) => !!db.getFirstSync<any>(`SELECT id FROM ${table} WHERE id=?`, [id]);
+  // Incoming inventory ids -> the local row they ended up in. A merge can
+  // fold an incoming row into an existing local row (same item, different
+  // phone); every receipt, movement and implant that referenced the incoming
+  // id must follow it, or it is left pointing at a row that does not exist
+  // and its quantity silently drops out of inventory.
+  const inventoryIdMap = new Map<string, string>();
+  // Inventory rows created by ensureMergedInventory during this merge. Only
+  // these rows may have receipt quantities added to them (see the helper):
+  // a pre-existing row already counts its stock.
+  const createdInventoryIds = new Set<string>();
+  const variantKeyFor = (category: string, size: string, unit: string) =>
+    [String(category || "").trim().replace(/\s+/g, " ").toLowerCase().replace(/ /g, ""),
+     String(size || "").trim().replace(/\s+/g, " ").toLowerCase().replace(/ /g, ""),
+     String(unit || "pcs").trim().toLowerCase()].join("|");
+  const ensureMergedInventory = (category: string, size: string, unit: string, quantity: number): string => {
+    const key = variantKeyFor(category, size, unit);
+    const rows = db.getAllSync<any>("SELECT id,category,size,unit FROM inventory");
+    const match = rows.find((row: any) => variantKeyFor(String(row.category || ""), String(row.size || ""), String(row.unit || "pcs")) === key);
+    if (match) {
+      // A row created by this restore exists only because of receipts in this
+      // backup, so a second receipt for the same variant adds its quantity
+      // to it. A pre-existing row already counts its stock: never touch it.
+      if (createdInventoryIds.has(String(match.id))) {
+        db.runSync("UPDATE inventory SET quantity=quantity+? WHERE id=?", [Math.max(0, Number(quantity) || 0), String(match.id)]);
+      }
+      return String(match.id);
+    }
+    const cleanCategory = String(category || "").trim().replace(/\s+/g, " ");
+    let cid: string | null = null;
+    const localCat = db.getAllSync<any>("SELECT id,name FROM inventory_categories")
+      .find((c: any) => String(c.name || "").trim().replace(/\s+/g, " ").toLowerCase() === cleanCategory.toLowerCase());
+    if (localCat) cid = String(localCat.id);
+    else if (cleanCategory) {
+      cid = Math.random().toString(36).slice(2) + Date.now().toString(36);
+      db.runSync("INSERT INTO inventory_categories (id,name,created_at) VALUES (?,?,?)", [cid, cleanCategory, new Date().toISOString()]);
+    }
+    const invId = Math.random().toString(36).slice(2) + Date.now().toString(36);
+    db.runSync("INSERT INTO inventory (id,name,category_id,category,size,quantity,unit,minimum_stock,added_date,bill_image,low_stock_triggered_at,low_stock_since) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+      [invId, cleanCategory || "Unnamed item", cid, cleanCategory, String(size || "").trim().replace(/\s+/g, " "), Math.max(0, Number(quantity) || 0), String(unit || "pcs").trim() || "pcs", 0, null, null, null, null]);
+    createdInventoryIds.add(invId);
+    return invId;
+  };
   for (const p of backup.patients) {
    if (has("patients", p.id)) continue;
    const photos=restorePatientPhotos(p);
@@ -1961,7 +2040,7 @@ export async function mergeBackup(backup: BackupData) {
    // Critical: importing the same backup again must never add its quantity again.
    // If this exact inventory row already exists by primary key, it was already
    // imported from this backup/source and must be skipped.
-   if (sourceId && has("inventory", sourceId)) continue;
+   if (sourceId && has("inventory", sourceId)) { inventoryIdMap.set(sourceId, sourceId); continue; }
 
    const categoryName = String(i.category||"").trim();
    let categoryId = i.category_id || categoryIds.get(categoryName.toLowerCase()) || null;
@@ -1996,14 +2075,17 @@ export async function mergeBackup(backup: BackupData) {
      categoryId || existing.category_id || null, categoryName||existing.category||"",
      i.size||existing.size||"", existing.id
     ]);
+    if (sourceId) inventoryIdMap.set(sourceId, String(existing.id));
     continue;
    }
+   const insertedId = sourceId || (Math.random().toString(36).slice(2)+Date.now().toString(36));
    db.runSync("INSERT INTO inventory (id,name,category_id,category,size,quantity,unit,minimum_stock,added_date,bill_image,low_stock_triggered_at,low_stock_since) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", [
-    sourceId || (Math.random().toString(36).slice(2)+Date.now().toString(36)),
+    insertedId,
     i.name, categoryId, categoryName, i.size||"", Number(i.quantity||0), i.unit||"pcs",
     Number(i.minimum_stock||0), incomingDate||null, incomingBill||null,
     restoreText(i.low_stock_triggered_at)||null, restoreText(i.low_stock_since)||null
    ]);
+   if (sourceId) inventoryIdMap.set(sourceId, insertedId);
    stats.inventory++;
   }
   for (const rec of backup.implantRecords || []) {
@@ -2014,7 +2096,7 @@ export async function mergeBackup(backup: BackupData) {
   for (const pi of backup.patientImplants || []) {
    if (has("patient_implants", pi.id)) continue;
    const patientId=String(pi.patient_id||"");
-   const inventoryId=String(pi.inventory_id||"");
+   const inventoryId=inventoryIdMap.get(String(pi.inventory_id||"")) || String(pi.inventory_id||"");
    const name=String(pi.name||"").trim();
    const category=String(pi.category||"").trim();
    const size=String(pi.size||"").trim();
@@ -2075,12 +2157,19 @@ for (const h of backup.patientHistory) {
   }
   for (const r of backup.inventoryPurchaseReceipts || []) {
    if (has("inventory_purchase_receipts", r.id)) continue;
-   db.runSync("INSERT INTO inventory_purchase_receipts (id,inventory_id,category_id,category,size,quantity,unit,minimum_stock,added_date,bill_image,created_at,created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",[r.id,r.inventory_id,r.category_id||null,r.category||"",r.size||"",Number(r.quantity||0),r.unit||"pcs",Number(r.minimum_stock||0),r.added_date||null,r.bill_image||null,r.created_at||new Date().toISOString(),r.created_by||null]);
+   // Follow the inventory row this receipt merged into; if its inventory row
+   // is absent from the backup entirely, recreate the variant from the
+   // receipt instead of inserting a receipt that points at nothing.
+   const receiptInventoryId = inventoryIdMap.get(String(r.inventory_id || "")) ||
+     ensureMergedInventory(String(r.category || ""), String(r.size || ""), String(r.unit || "pcs"), Number(r.quantity || 0));
+   db.runSync("INSERT INTO inventory_purchase_receipts (id,inventory_id,category_id,category,size,quantity,unit,minimum_stock,added_date,bill_image,created_at,created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",[r.id,receiptInventoryId,r.category_id||null,r.category||"",r.size||"",Number(r.quantity||0),r.unit||"pcs",Number(r.minimum_stock||0),r.added_date||null,r.bill_image||null,r.created_at||new Date().toISOString(),r.created_by||null]);
   }
   for (const r of backup.stockReceipts || []) {
    if (has("stock_receipts", r.id)) continue;
+   const receiptInventoryId = inventoryIdMap.get(String(r.inventory_id || "")) ||
+     ensureMergedInventory(String(r.category || ""), String(r.size || ""), String(r.unit || "pcs"), Number(r.quantity || 0));
    db.runSync("INSERT INTO stock_receipts (id,inventory_id,batch_id,category_id,category,size,quantity,unit,minimum_stock,added_date,bill_image,attachments_json,description,created_at,created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", [
-     r.id,r.inventory_id,r.batch_id||null,r.category_id||null,r.category||"",r.size||"",
+     r.id,receiptInventoryId,r.batch_id||null,r.category_id||null,r.category||"",r.size||"",
      Number(r.quantity||0),r.unit||"pcs",Number(r.minimum_stock||0),r.added_date||null,
      r.bill_image||null,r.attachments_json||"[]",r.description||null,r.created_at||new Date().toISOString(),r.created_by||null
    ]);
@@ -2088,7 +2177,8 @@ for (const h of backup.patientHistory) {
   }
   for (const m of backup.inventoryMovements) {
    if (has("inventory_movements", m.id)) continue;
-   db.runSync("INSERT INTO inventory_movements (id,inventory_id,user_id,type,amount,quantity_after,note,created_at) VALUES (?,?,?,?,?,?,?,?)", [m.id,m.inventory_id,m.user_id||null,m.type,Number(m.amount||0),Number(m.quantity_after||0),m.note||null,m.created_at]);
+   const movementInventoryId = inventoryIdMap.get(String(m.inventory_id || "")) || m.inventory_id;
+   db.runSync("INSERT INTO inventory_movements (id,inventory_id,user_id,type,amount,quantity_after,note,created_at) VALUES (?,?,?,?,?,?,?,?)", [m.id,movementInventoryId,m.user_id||null,m.type,Number(m.amount||0),Number(m.quantity_after||0),m.note||null,m.created_at]);
    stats.inventoryMovements++;
   }
   // Keep unexpired deleted-record payloads and tombstones when merging a backup.

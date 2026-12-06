@@ -645,22 +645,23 @@ function HistoryModal({ item, onClose }: { item: InventoryItem | null; onClose: 
     <Modal visible transparent animationType="slide" onRequestClose={onClose}>
       <View style={styles.modalOverlay}>
         <View style={styles.modalCard}>
-          <Text style={styles.modalTitle}>Movement History</Text>
+          <Text style={styles.modalTitle}>Item History</Text>
           <Text style={styles.historyName}>{item.name}</Text>
           <FlatList
             data={data}
-            keyExtractor={(x: any) => x.id}
+            keyExtractor={(x: any) => String(x.kind || "movement") + ":" + String(x.id)}
             renderItem={({ item: h }: any) => (
               <View style={styles.historyRow}>
-                <Text style={styles.historyType}>{h.type}</Text>
+                <Text style={styles.historyType}>{h.kind === "receipt" ? "Received stock" : h.kind === "usage" ? "Used" : h.type}</Text>
                 <Text style={styles.historyMeta}>
                   {h.amount > 0 ? "+" : ""}
-                  {h.amount} → {h.quantity_after} · {h.user_name || "Unknown"}
+                  {h.amount}{h.quantity_after != null ? " → " + h.quantity_after : ""}{h.user_name ? " · " + h.user_name : ""}
                 </Text>
-                <Text style={styles.historyMeta}>{new Date(h.created_at).toLocaleString()}</Text>
+                {h.note ? <Text style={styles.historyMeta}>{h.note}</Text> : null}
+                <Text style={styles.historyMeta}>{h.created_at ? new Date(h.created_at).toLocaleString() : ""}</Text>
               </View>
             )}
-            ListEmptyComponent={<Text style={styles.historyMeta}>No movements recorded.</Text>}
+            ListEmptyComponent={<Text style={styles.historyMeta}>No history recorded for this item.</Text>}
           />
           <Pressable onPress={onClose} style={styles.cancel}>
             <Text style={[styles.cancelText, { color: colors.muted }]}>Close</Text>

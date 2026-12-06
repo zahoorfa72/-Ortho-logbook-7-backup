@@ -17,7 +17,7 @@ export type CloudLinkResult =
   | { status: "connected"; userId: string; workspaceId: string }
   | { status: "email_confirmation_required" }
   | { status: "waiting_for_admin_invitation"; userId: string }
-  | { status: "offline_or_unavailable"; message: string };
+  | { status: "offline_or_unavailable"; message: string; userId?: string };
 
 
 const WORKSPACE_KEY = "ortho_supabase_workspace_id_v1";
@@ -130,6 +130,15 @@ export async function linkOrthoLocalAccountToCloud(
     applyCloudMembershipToLocalUser(email, membership);
 
     let workspaceId = membership?.workspace_id ? String(membership.workspace_id) : "";
+    if (!workspaceId && cachedWorkspace) {
+      // Membership could not be confirmed (token mid-refresh, flaky LTE).
+      // Never wipe the cached workspace for a transient empty result: keep
+      // syncing against it and let runSync re-verify live membership on
+      // every pass. Only a workspace that was never cached goes to "waiting".
+      startOrthoCloudSync(cachedWorkspace, deviceId, identity.role, cloudUser.id);
+      await storage.secureSet(STATUS_KEY, "offline_or_unavailable");
+      return { status: "offline_or_unavailable", message: "Cloud membership could not be confirmed. Local work continues; sync will retry.", userId: cloudUser.id };
+    }
     if (!workspaceId && identity.role === "admin") {
       workspaceId = await createOrthoWorkspace("Ortho Logbook");
     }
@@ -202,6 +211,14 @@ export async function resumeOrthoCloudSession(identity: LocalCloudIdentity): Pro
     const membership = await getPreferredWorkspaceMembership(sessionUser.id, cachedWorkspace);
     applyCloudMembershipToLocalUser(identity.email, membership);
     let workspaceId = membership?.workspace_id ? String(membership.workspace_id) : "";
+    if (!workspaceId && cachedWorkspace) {
+      // Same transient-membership guard as linkOrthoLocalAccountToCloud: a
+      // single empty result must not wipe the cached workspace and lock the
+      // user out. Keep syncing against it; runSync re-verifies membership.
+      startOrthoCloudSync(cachedWorkspace, deviceId, identity.role, sessionUser.id);
+      await storage.secureSet(STATUS_KEY, "offline_or_unavailable");
+      return { status: "offline_or_unavailable", message: "Cloud membership could not be confirmed. Local work continues; sync will retry.", userId: sessionUser.id };
+    }
     if (!workspaceId && identity.role === "admin") workspaceId = await createOrthoWorkspace("Ortho Logbook");
     if (!workspaceId) {
       stopOrthoCloudSync();

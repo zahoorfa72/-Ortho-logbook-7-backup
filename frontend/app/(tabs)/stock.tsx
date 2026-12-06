@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { ActivityIndicator, Alert, Modal, Pressable, RefreshControl, ScrollView, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, Alert, FlatList, Modal, Pressable, RefreshControl, ScrollView, Text, TextInput, View } from "react-native";
 import * as ImagePicker from "expo-image-picker";
 import * as DocumentPicker from "expo-document-picker";
 import * as FileSystem from "expo-file-system/legacy";
@@ -41,6 +41,11 @@ const newRow=(groupId?:string):StockRow=>({
 
 
 const normalizeOcr=(v:string)=>String(v||"").toLowerCase().replace(/[^a-z0-9.]+/g," ").trim().replace(/\s+/g," ");
+// "440mm" and "440 mm" are the same size; "LCP  Distal" and "LCP Distal" are
+// the same category. Picker matching strips all whitespace so a saved
+// size/category is found however it was typed, instead of being offered
+// as "new" and creating a duplicate row.
+const looseKey=(v:string)=>String(v||"").trim().toLowerCase().replace(/\s+/g,"");
 function editDistance(a:string,b:string){const x=normalizeOcr(a),y=normalizeOcr(b);const dp=Array.from({length:x.length+1},(_,i)=>Array.from({length:y.length+1},(_,j)=>i===0?j:j===0?i:0));for(let i=1;i<=x.length;i++)for(let j=1;j<=y.length;j++)dp[i][j]=Math.min(dp[i-1][j]+1,dp[i][j-1]+1,dp[i-1][j-1]+(x[i-1]===y[j-1]?0:1));return dp[x.length][y.length];}
 function bestOcrMatch(text:string, options:string[]){const hay=normalizeOcr(text);let best={value:"",score:0};for(const value of options){const n=normalizeOcr(value);if(!n)continue;let score=hay.includes(n)?1:n.includes(hay)&&hay.length>2?.85:Math.max(0,1-editDistance(hay,n)/Math.max(hay.length,n.length,1));const tokens=n.split(" ").filter(t=>t.length>2);if(tokens.length&&tokens.every(t=>hay.includes(t)))score=Math.max(score,.82);if(score>best.score)best={value,score};}return best;}
 function parseInvoiceOcr(text:string,categories:any[],inventory:any[]){
@@ -107,6 +112,7 @@ export default function StockScreen(){
   const [selectedSizeValues,setSelectedSizeValues]=useState<string[]>([]);
   const [stockSearch,setStockSearch]=useState("");
   const [ocrBusy,setOcrBusy]=useState(false);
+  const [historyReceipt,setHistoryReceipt]=useState<any>(null);
   const [reportFromDate,setReportFromDate]=useState(new Date().toISOString().slice(0,7)+"-01");
   const [reportToDate,setReportToDate]=useState(new Date().toISOString().slice(0,10));
   const [exportingReport,setExportingReport]=useState(false);
@@ -165,10 +171,10 @@ export default function StockScreen(){
       // Always resolve the category ID against the current saved category list.
       // Older rows and categories restored from backups can carry stale IDs.
       const normalizeRow = (row: StockRow) => {
-        const categoryName = String(row.category || "").trim();
+        const categoryName = String(row.category || "").trim().replace(/\s+/g, " ");
         const matched = (Array.isArray(stockCategories) ? stockCategories : []).find((cat: any) =>
           String(cat?.id || "") === String(row.categoryId || "") ||
-          (categoryName && String(cat?.name || "").trim().toLocaleLowerCase() === categoryName.toLocaleLowerCase())
+          (categoryName && looseKey(String(cat?.name || "")) === looseKey(categoryName))
         );
         if (!matched) throw new Error(categoryName ? `Inventory category "${categoryName}" not found. Please select the category again.` : "Select an inventory category for every item.");
         return { ...row, categoryId: String(matched.id), category: String(matched.name) };
@@ -298,17 +304,19 @@ export default function StockScreen(){
     const selectedByKey=new Map<string,string>();
     selectedSizeValues.forEach(value=>{
       const size=String(value||"").trim();
-      if(size)selectedByKey.set(size.toLowerCase(),size);
+      // "440mm" and "440 mm" are one size: dedupe on the loose key so one
+      // save cannot create two rows for the same variant.
+      if(size)selectedByKey.set(looseKey(size),size);
     });
     const selected=Array.from(selectedByKey.values());
     if(!selected.length){toast("Select at least one size.","error");return;}
     const existing=new Map<string,StockRow>();
     group.rows.forEach(row=>{
-      const key=row.size.trim().toLowerCase();
+      const key=looseKey(row.size);
       if(key)existing.set(key,row);
     });
     const nextRows=selected.map(size=>{
-      const old=existing.get(size.toLowerCase());
+      const old=existing.get(looseKey(size));
       return old?old:{...newRow(group.groupId),categoryId:group.categoryId,category:group.category,size,quantity:"",minimumStock:"1"};
     });
     setStockRows(rows=>{
@@ -443,7 +451,11 @@ export default function StockScreen(){
     : [...new Set([...categorySizes.map((x:any)=>String(x?.size||"").trim()),...(activePickerGroup?.rows||[]).map(row=>row.size.trim())].filter(Boolean))]
       .sort((a,b)=>a.localeCompare(b,undefined,{numeric:true,sensitivity:"base"}))
       .map(x=>({id:x,label:x}));
-  const filteredPicker=pickerValues.filter(x=>x.label.toLowerCase().includes(stockSearch.trim().toLowerCase()));
+  const filteredPicker=pickerValues.filter(x=>looseKey(x.label).includes(looseKey(stockSearch.trim())));
+  // Never offer to create a size/category that already exists under a
+  // different spelling: "440mm" must select saved "440 mm", not create it.
+  const pickerSearchKey=looseKey(stockSearch.trim());
+  const newOptionHidden=Boolean(stockSearch.trim()) && pickerValues.some(x=>looseKey(x.label)===pickerSearchKey);
 
   const openPicker=(groupId:string,type:"category"|"size")=>{
     const group=stockGroups.find(item=>item.groupId===groupId);
@@ -580,6 +592,7 @@ export default function StockScreen(){
 
           </View>
           <View style={styles.itemActions}>
+            {s.inventory_id?<Pressable onPress={()=>setHistoryReceipt(s)} hitSlop={8}><Ionicons name="time-outline" size={20} color={colors.brandPrimary}/></Pressable>:null}
             <Pressable onPress={()=>editReceipt(s)} hitSlop={8}><Ionicons name="create-outline" size={20} color={colors.brandPrimary}/></Pressable>
             <Pressable onPress={()=>deleteReceipt(s)} hitSlop={8}><Ionicons name="trash-outline" size={20} color={colors.error}/></Pressable>
           </View>
@@ -700,9 +713,17 @@ export default function StockScreen(){
           <Ionicons name="search" size={18} color={colors.muted}/>
           <TextInput autoFocus value={stockSearch} onChangeText={setStockSearch} placeholder={stockPicker==="category"?"Search categories":"Search sizes"} placeholderTextColor={colors.muted} style={styles.pickerInput}/>
         </View>
-        {stockSearch.trim()?<Pressable style={styles.newOption} onPress={async()=>{
+        {stockSearch.trim() && !newOptionHidden?<Pressable style={styles.newOption} onPress={async()=>{
           const term=stockSearch.trim();
           if(stockPicker==="category"){
+            // The saved category may exist under a different spelling; use
+            // it instead of creating a duplicate.
+            const saved=(Array.isArray(stockCategories)?stockCategories:[]).find((cat:any)=>looseKey(String(cat?.name||""))===looseKey(term));
+            if(saved){
+              applyReceiptCategory(stockPickerRow,{id:String(saved.id),name:String(saved.name)});
+              closePicker();
+              return;
+            }
             try{
               const cat=await api.post<any>("/inventory-categories",{name:term});
               applyReceiptCategory(stockPickerRow,{id:String(cat.id),name:String(cat.name)});
@@ -712,7 +733,7 @@ export default function StockScreen(){
           }else if(editingReceipt){
             setSelectedSizeValues([term]);
           }else{
-            const exists=selectedSizeValues.some(size=>size.toLowerCase()===term.toLowerCase());
+            const exists=selectedSizeValues.some(size=>looseKey(size)===looseKey(term));
             if(!exists)setSelectedSizeValues(current=>[...current,term]);
           }
         }}>
@@ -744,7 +765,49 @@ export default function StockScreen(){
         </Pressable>:null}
       </View></View>
     </Modal>
+
+    <StockHistoryModal item={historyReceipt} onClose={() => setHistoryReceipt(null)} />
   </View>;
+}
+
+function StockHistoryModal({ item, onClose }: { item: any | null; onClose: () => void }) {
+  const { colors } = useTheme();
+  const styles = useStyles();
+  const { data = [] } = useQuery<any[]>({
+    queryKey: ["inventory-history", item?.inventory_id],
+    queryFn: async () => await api.get<any[]>("/inventory-history/" + item!.inventory_id),
+    enabled: !!item?.inventory_id,
+  });
+  if (!item) return null;
+  return (
+    <Modal visible transparent animationType="slide" onRequestClose={onClose}>
+      <View style={styles.modalOverlay}>
+        <View style={styles.modalCard}>
+          <Text style={styles.modalTitle}>Item History</Text>
+          <Text style={styles.historyName}>{String(item.category || "Inventory item")}{item.size ? " · " + item.size : ""}</Text>
+          <FlatList
+            data={data}
+            keyExtractor={(x: any) => String(x.kind || "movement") + ":" + String(x.id)}
+            renderItem={({ item: h }: any) => (
+              <View style={styles.historyRow}>
+                <Text style={styles.historyType}>{h.kind === "receipt" ? "Received stock" : h.kind === "usage" ? "Used" : h.type}</Text>
+                <Text style={styles.historyMeta}>
+                  {h.amount > 0 ? "+" : ""}
+                  {h.amount}{h.quantity_after != null ? " → " + h.quantity_after : ""}{h.user_name ? " · " + h.user_name : ""}
+                </Text>
+                {h.note ? <Text style={styles.historyMeta}>{h.note}</Text> : null}
+                <Text style={styles.historyMeta}>{h.created_at ? new Date(h.created_at).toLocaleString() : ""}</Text>
+              </View>
+            )}
+            ListEmptyComponent={<Text style={styles.historyMeta}>No history recorded for this item.</Text>}
+          />
+          <Pressable onPress={onClose} style={styles.cancel}>
+            <Text style={[styles.cancelText, { color: colors.muted }]}>Close</Text>
+          </Pressable>
+        </View>
+      </View>
+    </Modal>
+  );
 }
 
 const useStyles=makeStyles(colors=>({
@@ -807,6 +870,13 @@ const useStyles=makeStyles(colors=>({
   pickerEmpty:{padding:spacing.lg,textAlign:"center",color:colors.muted},
   cancel:{alignItems:"center",padding:spacing.md},
   cancelText:{fontFamily:fontFamily.semibold,color:colors.muted},
+  modalOverlay:{flex:1,backgroundColor:"rgba(15,23,42,0.4)",justifyContent:"flex-end"},
+  modalCard:{backgroundColor:colors.surface,borderTopLeftRadius:radius.lg,borderTopRightRadius:radius.lg,padding:spacing.lg,maxHeight:"85%"},
+  modalTitle:{fontFamily:fontFamily.bold,fontSize:fontSize.xl,color:colors.onSurface,marginBottom:spacing.lg},
+  historyName:{fontFamily:fontFamily.bold,fontSize:fontSize.lg,color:colors.onSurface,marginBottom:spacing.base},
+  historyRow:{paddingVertical:spacing.base,borderBottomWidth:1,borderBottomColor:colors.border},
+  historyType:{fontFamily:fontFamily.semibold,color:colors.onSurface},
+  historyMeta:{fontSize:fontSize.sm,color:colors.muted,marginTop:spacing.xs},
   center:{flex:1,alignItems:"center",justifyContent:"center",gap:spacing.md},
   centerBox:{height:260,alignItems:"center",justifyContent:"center"},
   blocked:{fontFamily:fontFamily.bold,fontSize:fontSize.lg,color:colors.onSurface}

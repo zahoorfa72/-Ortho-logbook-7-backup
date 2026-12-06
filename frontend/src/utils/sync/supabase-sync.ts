@@ -240,12 +240,20 @@ export async function saveOrthoSyncCursor(
   if (error) throw new Error(error.message);
 }
 
+let approvedChannelSequence = 0;
+
 export function subscribeToOrthoApprovedChanges(
   workspaceId: string,
   onChange: (event: CloudChange) => void,
 ): () => void {
+  // supabase.channel() returns the EXISTING channel when the topic already
+  // exists, so restarting sync (foreground resume racing a role change)
+  // used to attach a second .on() binding to the same channel: every
+  // approved change then fired the sync pass twice. Give each subscription
+  // its own topic; the previous unsubscribe still removes the old channel.
+  const topic = "ortho-approved-" + workspaceId + ":" + String(++approvedChannelSequence);
   const channel = supabase
-    .channel("ortho-approved-" + workspaceId)
+    .channel(topic)
     .on("postgres_changes", {
       event: "INSERT",
       schema: "ortho_logbook",
