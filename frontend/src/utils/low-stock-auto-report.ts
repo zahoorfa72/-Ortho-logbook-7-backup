@@ -120,6 +120,30 @@ export async function loadLowStockReportConfig(): Promise<LowStockReportConfig |
 }
 export async function saveLowStockReportConfig(config: LowStockReportConfig): Promise<void> {
   await SecureStore.setItemAsync(CONFIG_KEY, JSON.stringify(config));
+  void import("@/src/utils/storage/drive-auto-backup").then((m) => m.triggerAutomaticDriveBackup("appSettings")).catch(() => undefined);
+}
+
+// Phone backups are encrypted and may retain delivery credentials. Google Drive
+// snapshots are currently readable JSON, so never copy API tokens into them.
+export async function getLowStockReportConfigForBackup(includeSecrets: boolean): Promise<LowStockReportConfig | null> {
+  const config = await loadLowStockReportConfig();
+  if (!config) return null;
+  if (includeSecrets) return { ...config };
+  return { ...config, resendApiKey: "", whatsappToken: "" };
+}
+
+export async function restoreLowStockReportConfigFromBackup(value: unknown): Promise<void> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return;
+  const incoming = value as LowStockReportConfig;
+  const current = await loadLowStockReportConfig();
+  const restored: LowStockReportConfig = {
+    ...incoming,
+    // A Drive backup intentionally omits API credentials. Keep credentials
+    // already present on this device rather than clearing them during restore.
+    resendApiKey: String(incoming.resendApiKey || current?.resendApiKey || ""),
+    whatsappToken: String(incoming.whatsappToken || current?.whatsappToken || ""),
+  };
+  await SecureStore.setItemAsync(CONFIG_KEY, JSON.stringify(restored));
 }
 export async function getLowStockReportState(): Promise<ReportState> {
   try {
@@ -144,6 +168,7 @@ async function saveState(state: ReportState) {
   // Queue/history may grow while offline; AsyncStorage handles larger local
   // JSON state better than the small-value secure credential store.
   await AsyncStorage.setItem(STATE_KEY, JSON.stringify(state));
+  void import("@/src/utils/storage/drive-auto-backup").then((m) => m.triggerAutomaticDriveBackup("appSettings")).catch(() => undefined);
 }
 
 function getPeriod(schedule: LowStockSchedule, now = new Date(), fromDate?: string, toDate?: string) {

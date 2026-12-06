@@ -9,6 +9,7 @@ import { db, initializeDatabase, markInventoryResetDone } from "@/src/db/databas
 import { storage } from "@/src/utils/storage";
 import type { BrandingConfig } from "@/src/theme";
 import { archiveEligiblePatientImages, getLocalPatientImageArchives } from "@/src/utils/storage/patient-image-archive";
+import { getLowStockReportConfigForBackup, restoreLowStockReportConfigFromBackup } from "@/src/utils/low-stock-auto-report";
 
 const BACKUP_VERSION = 12;
 const BACKUP_APP = "Ortho Logbook";
@@ -22,7 +23,7 @@ type BackupData = {
   photoAssets?: Record<string, string>;
   patientImageArchives?: Array<{patientId:string;patientName:string;mrNo:string;fileName:string;sourceStamp:string;archivedAt:string;imageCount:number;driveFileId?:string}>;
   branding?: BrandingConfig | null;
-  appSettings?: { googleOAuthClientId: string | null; googleCloudProjectId: string | null; googleAccountEmail: string | null; labOcrEnabled?: string | null; labWarningsEnabled?: string | null; labTestDefinitions?: string | null; labTestBranches?: string | null; labResultsHiddenByPatient?: string | null; labWarningThresholdPercent?: string | null; labOldResultDays?: string | null; labOcrApiKey?: string | null; asyncStorageSettings?: Record<string, string | null> };
+  appSettings?: { googleOAuthClientId: string | null; googleCloudProjectId: string | null; googleAccountEmail: string | null; labOcrEnabled?: string | null; labWarningsEnabled?: string | null; labTestDefinitions?: string | null; labTestBranches?: string | null; labResultsHiddenByPatient?: string | null; labWarningThresholdPercent?: string | null; labOldResultDays?: string | null; labOcrApiKey?: string | null; asyncStorageSettings?: Record<string, string | null>; lowStockReportConfig?: any | null };
   filter?: BackupFilter;
   incremental?: boolean;
   changedTables?: string[];
@@ -453,7 +454,7 @@ async function getAllSyncPaged<T = any>(sql: string, args: any[] = [], pageSize 
  return rows;
 }
 
-async function createBackupData(filter: BackupFilter = { type: "all" }, onProgress?: (stage: string) => void, changedTables?: string[], previousPatientRows?: any[], previousPhotoSources?: Record<string, string>, includePatientImages = true, includeAttachedImages = true, includeDriveFallbackForUnverifiedPdfs = false):Promise<BackupData>{
+async function createBackupData(filter: BackupFilter = { type: "all" }, onProgress?: (stage: string) => void, changedTables?: string[], previousPatientRows?: any[], previousPhotoSources?: Record<string, string>, includePatientImages = true, includeAttachedImages = true, includeDriveFallbackForUnverifiedPdfs = false, includeSensitiveSettings = false):Promise<BackupData>{
  initializeDatabase();
  if (includePatientImages && filter.type === "all" && (!changedTables || changedTables.includes("patients"))) await archiveEligiblePatientImages(onProgress);
  const localPatientArchives = await getLocalPatientImageArchives(); // metadata only; image PDFs are separate
@@ -496,6 +497,9 @@ async function createBackupData(filter: BackupFilter = { type: "all" }, onProgre
    labResultsHiddenByPatient: await AsyncStorage.getItem("ortho_lab_results_hidden_by_patient_v1"),
    // Include durable settings added by future admin screens as well.
    asyncStorageSettings: await captureAsyncStorageSettings(),
+    // Includes schedule, recipients, alert toggles and templates. Delivery API
+    // credentials are only included in encrypted phone backups.
+    lowStockReportConfig: await getLowStockReportConfigForBackup(includeSensitiveSettings),
  } : undefined;
  const pf=whereForFilter(filter, "date");
  let patients: any[] = [];
@@ -902,7 +906,11 @@ async function createBackupData(filter: BackupFilter = { type: "all" }, onProgre
   // verifier (never the user's plain-text password); role, permissions, disabled
   // status and recovery_code are retained so restored admin/staff accounts work.
   // Live access/session tokens are deliberately excluded from settings backups.
-  users:include("users") ? db.getAllSync<any>("SELECT * FROM users ORDER BY created_at ASC") : [],
+  // Password hashes are retained so restored members can authenticate offline.
+  // Recovery codes are plaintext secrets and are included only in encrypted phone exports.
+  users:include("users") ? db.getAllSync<any>(includeSensitiveSettings
+    ? "SELECT * FROM users ORDER BY created_at ASC"
+    : "SELECT id,email,name,password_hash,role,can_edit_patients,full_app_access,disabled,created_at FROM users ORDER BY created_at ASC") : [],
   patientHistory:embeddedHistory,
   intelligenceRecords:include("intelligenceRecords") ? await (async()=>{
     const f=whereForFilter(filter,"event_date");
@@ -968,7 +976,7 @@ async function createBackupData(filter: BackupFilter = { type: "all" }, onProgre
 
 export async function exportBackup(password:string, filter: BackupFilter = { type: "all" }, options: { includePatientImages?: boolean } = {}):Promise<string>{
  // Phone/file backups omit patient report photos by default. Inventory bills remain included.
- const backup=await createBackupData(filter, undefined, undefined, undefined, undefined, options.includePatientImages === true);
+ const backup=await createBackupData(filter, undefined, undefined, undefined, undefined, options.includePatientImages === true, true, false, true);
  backup.filter = filter;
  const salt=await Crypto.getRandomBytesAsync(16);
  const nonce=await Crypto.getRandomBytesAsync(nacl.secretbox.nonceLength);
@@ -1889,6 +1897,7 @@ const usedExpenseIds=new Set<string>();
  }
  await restoreLabSettings(backup.appSettings);
  await restoreAsyncStorageSettings(backup.appSettings);
+  await restoreLowStockReportConfigFromBackup(backup.appSettings?.lowStockReportConfig);
   markInventoryResetDone();
  return {patients:patients.length,procedures:procedures.length,inventory:inventory.length,inventoryCategories:inventoryCategories.length,patientImplants:patientImplants.length,expenses:expenses.length,users:users.length,patientHistory:patientHistory.length,inventoryMovements:inventoryMovements.length};
 }
@@ -2120,6 +2129,7 @@ for (const h of backup.patientHistory) {
  }
  await restoreLabSettings(backup.appSettings);
  await restoreAsyncStorageSettings(backup.appSettings);
+  await restoreLowStockReportConfigFromBackup(backup.appSettings?.lowStockReportConfig);
   markInventoryResetDone();
  return stats;
 }
