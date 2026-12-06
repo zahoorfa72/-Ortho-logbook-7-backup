@@ -134,11 +134,8 @@ export default function UserManagement() {
         if (disabled) {
           await setOrthoLocalUserActive(u.email, false);
         } else {
-          const invitation = await inviteOrthoLocalUser({
-            email: u.email, role: u.role as "admin" | "doctor" | "staff",
-            canEditPatients: u.canEditPatients, fullAppAccess: Boolean(u.fullAppAccess),
-          });
-          if (!invitation.pdfShared) return { result, cloudSynced: true, cloudError: "Member enabled, but patient-PDF folder sharing is pending." };
+          await setOrthoLocalUserActive(u.email, true);
+          const invitation = { pdfShared: true };
         }
         return { result, cloudSynced: true, cloudError: "" };
       } catch (error: any) {
@@ -292,9 +289,7 @@ export default function UserManagement() {
                   </Pressable>
                   <Pressable
                     onPress={() => {
-                      const action = member.active
-                        ? setOrthoLocalUserActive(member.email, false)
-                        : inviteOrthoLocalUser({ email: member.email, role: member.role, canEditPatients: member.can_edit_patients, fullAppAccess: member.full_app_access });
+                      const action = setOrthoLocalUserActive(member.email, !member.active);
                       void action.then(() => {
                         qc.invalidateQueries({ queryKey: ["ortho-cloud-members"] });
                         qc.invalidateQueries({ queryKey: ["ortho-cloud-invitations"] });
