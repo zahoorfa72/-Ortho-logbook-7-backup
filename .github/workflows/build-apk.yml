@@ -120,14 +120,23 @@ jobs:
           changed = 0
           for p in [*root.rglob("*.gradle"), *root.rglob("*.gradle.kts")]:
               s = p.read_text()
-              if mirror in s:
-                  continue
-              if "repositories {" in s:
+              if mirror not in s and "repositories {" in s:
                   s = s.replace("repositories {", "repositories {" + chr(10) + "        " + mirror, 1)
                   p.write_text(s)
                   changed += 1
-          if changed == 0:
-              raise SystemExit("Could not add Maven Central mirror to React Native Gradle plugin repositories")
+
+          # RN's included Gradle-plugin build applies Foojay only to download
+          # a JDK toolchain. CI already installs and selects JDK 17, so this
+          # resolver is unnecessary and its plugin marker can fail to resolve
+          # when the Gradle Plugin Portal is rate-limited/unreachable.
+          settings = root / "settings.gradle.kts"
+          if settings.exists():
+              s = settings.read_text()
+              lines = s.splitlines()
+              filtered = [line for line in lines if "org.gradle.toolchains.foojay-resolver-convention" not in line]
+              if len(filtered) != len(lines):
+                  settings.write_text("\\n".join(filtered) + "\\n")
+                  print("Removed optional Foojay toolchain resolver; CI uses installed JDK 17")
           print(f"Added Maven Central mirror to {changed} Gradle file(s)")
           PY
 
