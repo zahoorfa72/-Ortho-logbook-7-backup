@@ -12,6 +12,7 @@ import {
 } from "@/src/utils/storage/google-drive";
 import { setDriveSyncState, setDriveSyncRefreshHandler } from "@/src/utils/storage/drive-sync-status";
 import { storage } from "@/src/utils/storage";
+import { db } from "@/src/db/database";
 
 const DEBOUNCE_MS = 900;
 const INVENTORY_DEBOUNCE_MS = 250;
