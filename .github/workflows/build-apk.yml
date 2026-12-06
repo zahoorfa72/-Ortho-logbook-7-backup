@@ -19,7 +19,7 @@ on:
       app_package_id:
         description: "Unique Android/iOS package ID"
         required: false
-        default: "com.zahoorfa72.orthologbook.custom"
+        default: "com.orthologbook.com"
         type: string
       app_icon_path:
         description: "Optional path inside frontend/ to the square launcher icon"
@@ -53,7 +53,7 @@ jobs:
       EXPO_PUBLIC_SUPABASE_URL: ${{ inputs.supabase_url || vars.EXPO_PUBLIC_SUPABASE_URL }}
       EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ${{ inputs.supabase_publishable_key || vars.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY }}
       APP_DISPLAY_NAME: ${{ inputs.app_display_name || vars.APP_DISPLAY_NAME || 'Ortho Logbook Custom' }}
-      APP_PACKAGE_ID: ${{ inputs.app_package_id || vars.APP_PACKAGE_ID || 'com.zahoorfa72.orthologbook.custom' }}
+      APP_PACKAGE_ID: ${{ inputs.app_package_id || vars.APP_PACKAGE_ID || 'com.orthologbook.com' }}
       APP_ICON_PATH: ${{ inputs.app_icon_path || vars.APP_ICON_PATH }}
       APP_ADAPTIVE_ICON_PATH: ${{ inputs.app_adaptive_icon_path || vars.APP_ADAPTIVE_ICON_PATH }}
       APP_SPLASH_IMAGE_PATH: ${{ inputs.app_splash_image_path || vars.APP_SPLASH_IMAGE_PATH }}
@@ -235,8 +235,8 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "${ANDROID_KEYSTORE_BASE64:-}" ] || [ -z "${ANDROID_KEYSTORE_PASSWORD:-}" ] || [ -z "${ANDROID_KEY_ALIAS:-}" ] || [ -z "${ANDROID_KEY_PASSWORD:-}" ]; then
-            echo "::warning::Android release keystore secrets are not fully configured. Using the default Android debug signing configuration for this APK. Add all four ANDROID_KEYSTORE_* / ANDROID_KEY_* secrets for a permanent release signing key."
-            exit 0
+            echo "::error::A permanent Android release keystore is required. Configure ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS and ANDROID_KEY_PASSWORD in GitHub Actions secrets. Debug signing is intentionally disabled because its SHA-1 can change between CI builds."
+            exit 1
           fi
 
           : "${ANDROID_KEYSTORE_BASE64:?Missing GitHub secret ANDROID_KEYSTORE_BASE64}"
@@ -248,7 +248,15 @@ jobs:
           test -s frontend/android/app/ortho-logbook-release.jks
 
           KEYSTORE="$GITHUB_WORKSPACE/frontend/android/app/ortho-logbook-release.jks"
-          keytool -list -v -keystore "$KEYSTORE" -storepass "$ANDROID_KEYSTORE_PASSWORD" | grep -E 'Alias name:|SHA1:|SHA256:'
+          keytool -list -v -keystore "$KEYSTORE" -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "$ANDROID_KEY_ALIAS" > "$RUNNER_TEMP/ortho-signing-details.txt"
+          grep -E 'Alias name:|SHA1:|SHA256:' "$RUNNER_TEMP/ortho-signing-details.txt" | tee "$RUNNER_TEMP/ortho-signing-fingerprints.txt"
+          mkdir -p out
+          cp "$RUNNER_TEMP/ortho-signing-fingerprints.txt" out/android-signing-fingerprints.txt
+          {
+            echo "### Android release signing certificate"
+            echo '###'
+            cat "$RUNNER_TEMP/ortho-signing-fingerprints.txt"
+          } >> "$GITHUB_STEP_SUMMARY"
 
           GRADLE_FILE=frontend/android/app/build.gradle
           python3 - <<'PY'
@@ -312,10 +320,26 @@ jobs:
           fi
           cp "${APKS[0]}" out/ortho-logbook.apk
 
-      - name: Upload APK artifact
+      - name: Verify APK signing certificate
+        run: |
+          set -euo pipefail
+          APK=frontend/android/app/build/outputs/apk/release/app-release.apk
+          test -s "$APK" || { echo "::error::Expected release APK was not produced"; exit 1; }
+          apksigner verify --verbose --print-certs "$APK" | tee "$RUNNER_TEMP/apk-signing-verification.txt"
+          EXPECTED_SHA1="$(awk '/SHA1:/{print toupper($2); exit}' "$RUNNER_TEMP/ortho-signing-details.txt" | tr -d ':')"
+          ACTUAL_SHA1="$(awk -F': ' '/Signer #1 certificate SHA-1 digest:/{print toupper($2); exit}' "$RUNNER_TEMP/apk-signing-verification.txt" | tr -d ':')"
+          if [ -z "$EXPECTED_SHA1" ] || [ "$EXPECTED_SHA1" != "$ACTUAL_SHA1" ]; then
+            echo "::error::APK signing certificate does not match the configured permanent keystore."
+            exit 1
+          fi
+          echo "Verified release APK uses the configured permanent signing certificate."
+
+      - name: Upload APK and signing fingerprint
         uses: actions/upload-artifact@v4
         with:
           name: ortho-logbook-apk
-          path: out/ortho-logbook.apk
+          path: |
+            out/ortho-logbook.apk
+            out/android-signing-fingerprints.txt
           if-no-files-found: error
           retention-days: 14
