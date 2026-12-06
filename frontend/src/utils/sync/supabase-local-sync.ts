@@ -569,6 +569,9 @@ async function applyWorkspaceRecordsSnapshot(workspaceId: string) {
       db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES('ortho_sync_suppressed','0')");
     }
   });
+  void queryClient.invalidateQueries({ queryKey: ["patients"] });
+  void queryClient.invalidateQueries({ queryKey: ["inventory"] });
+  void queryClient.invalidateQueries({ queryKey: ["inventory-categories"] });
 }
 
 let syncRerunRequested = false;
