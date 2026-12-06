@@ -135,7 +135,7 @@ jobs:
               lines = s.splitlines()
               filtered = [line for line in lines if "org.gradle.toolchains.foojay-resolver-convention" not in line]
               if len(filtered) != len(lines):
-                  settings.write_text("\\n".join(filtered) + "\\n")
+                  settings.write_text("\n".join(filtered) + "\n")
                   print("Removed optional Foojay toolchain resolver; CI uses installed JDK 17")
           print(f"Added Maven Central mirror to {changed} Gradle file(s)")
           PY
