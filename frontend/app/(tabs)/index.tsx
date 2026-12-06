@@ -48,6 +48,8 @@ import {
 } from "@/src/utils/backup-reminder";
 import { buildPatientListHtml, generateAndSharePdf } from "@/src/utils/pdf";
 import { deletePatientImagePdfFromDrive } from "@/src/utils/storage/google-drive";
+import { listOrthoWorkspaceMembers } from "@/src/utils/sync/supabase-sync";
+import { resolveOrthoWorkspaceId } from "@/src/auth/supabase-auth";
 
 type LabScanStatus = {
   status: "not-scanned" | "queued" | "scanning" | "success" | "failed" | "stopped";
@@ -74,6 +76,7 @@ type Patient = {
   implantII: string;
   date: string;
   createdAt?: string;
+  createdBy?: string;
   address: string;
   fileName: string;
   photos: string[];
@@ -333,6 +336,7 @@ export default function Logbook() {
   const { colors, branding } = useTheme();
   const insets = useSafeAreaInsets();
   const { user, logout } = useAuth();
+  const [workspaceMemberNames, setWorkspaceMemberNames] = useState<Record<string, string>>({});
   const toast = useToast();
   const queryClient = useQueryClient();
   const [query, setQuery] = useState("");
@@ -347,6 +351,31 @@ export default function Logbook() {
   const [pdfToDate, setPdfToDate] = useState("");
   const [pdfMonth, setPdfMonth] = useState("");
   const [pdfYear, setPdfYear] = useState("");
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!user?.id) {
+      setWorkspaceMemberNames({});
+      return () => { cancelled = true; };
+    }
+    void (async () => {
+      try {
+        const workspaceId = await resolveOrthoWorkspaceId();
+        if (!workspaceId) return;
+        const members = await listOrthoWorkspaceMembers(workspaceId);
+        const names: Record<string, string> = {};
+        for (const member of members) {
+          const id = String(member.user_id || "");
+          const name = String(member.display_name || member.email || "").trim();
+          if (id && name) names[id] = name;
+        }
+        if (!cancelled) setWorkspaceMemberNames(names);
+      } catch (error) {
+        console.warn("[patient-card] creator names could not be refreshed:", error);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [user?.id]);
   const [reminder, setReminder] = useState<ReminderState>({ show: false, lastBackupIso: null, reason: null });
   const [labOcrEnabled, setLabOcrEnabled] = useState(false);
   const labOcrEnabledRef = useRef(false);
@@ -1403,6 +1432,11 @@ export default function Logbook() {
                 ) : null}
                 <Text style={styles.mrNo}>{item.mrNo || "—"}</Text>
                 <Text style={styles.date}>{item.date}</Text>
+                <View style={{ marginLeft: spacing.xs, maxWidth: 132, paddingHorizontal: spacing.sm, paddingVertical: 3, borderRadius: radius.pill, backgroundColor: colors.surfaceTertiary }}>
+                  <Text numberOfLines={1} style={{ fontFamily: fontFamily.medium, fontSize: fontSize.xs, color: colors.onSurfaceSecondary }}>
+                    Added by {item.createdBy ? (workspaceMemberNames[item.createdBy] || (item.createdBy === user?.id ? String(user?.name || user?.email || "You") : "Former user")) : "Unknown"}
+                  </Text>
+                </View>
               </View>
 
               <View style={styles.nameRow}>
