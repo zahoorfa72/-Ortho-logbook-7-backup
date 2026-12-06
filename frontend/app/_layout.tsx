@@ -109,7 +109,7 @@ function DatabaseBootstrap({ children }: { children: React.ReactNode }) {
 export default function RootLayout() {
   useEffect(() => { installGlobalErrorCapture(); }, []);
 
-  const [loaded] = useFonts({
+  useFonts({
     "PlusJakartaSans-Regular": require("../assets/fonts/PlusJakartaSans-Regular.ttf"),
     "PlusJakartaSans-Medium": require("../assets/fonts/PlusJakartaSans-Medium.ttf"),
     "PlusJakartaSans-SemiBold": require("../assets/fonts/PlusJakartaSans-SemiBold.ttf"),
