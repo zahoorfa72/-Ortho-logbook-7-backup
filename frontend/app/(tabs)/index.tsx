@@ -24,6 +24,7 @@ import Ionicons from "@react-native-vector-icons/ionicons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { api } from "@/src/api/client";
+import { db } from "@/src/db/database";
 import { formatInventoryLabel } from "@/src/utils/inventory-label";
 import { useAuth } from "@/src/auth/AuthContext";
 import { EmptyState } from "@/src/components/EmptyState";
@@ -353,28 +354,21 @@ export default function Logbook() {
   const [pdfYear, setPdfYear] = useState("");
 
   useEffect(() => {
-    let cancelled = false;
-    if (!user?.id) {
-      setWorkspaceMemberNames({});
-      return () => { cancelled = true; };
-    }
-    void (async () => {
-      try {
-        const workspaceId = await resolveOrthoWorkspaceId();
-        if (!workspaceId) return;
-        const members = await listOrthoWorkspaceMembers(workspaceId);
-        const names: Record<string, string> = {};
-        for (const member of members) {
-          const id = String(member.user_id || "");
-          const name = String(member.display_name || member.email || "").trim();
-          if (id && name) names[id] = name;
-        }
-        if (!cancelled) setWorkspaceMemberNames(names);
-      } catch (error) {
-        console.warn("[patient-card] creator names could not be refreshed:", error);
+    // Patient.createdBy stores the local app user ID. Resolve names from the
+    // local users table immediately; Supabase auth IDs are a different ID
+    // namespace and were causing the card to display a raw/formula fallback.
+    try {
+      const rows = db.getAllSync<any>("SELECT id,name FROM users WHERE COALESCE(disabled,0)=0");
+      const names: Record<string, string> = {};
+      for (const row of rows) {
+        const id = String(row.id || "");
+        const name = String(row.name || "").trim();
+        if (id && name) names[id] = name;
       }
-    })();
-    return () => { cancelled = true; };
+      setWorkspaceMemberNames(names);
+    } catch (error) {
+      console.warn("[patient-card] local creator names could not be loaded:", error);
+    }
   }, [user?.id]);
   const [reminder, setReminder] = useState<ReminderState>({ show: false, lastBackupIso: null, reason: null });
   const [labOcrEnabled, setLabOcrEnabled] = useState(false);
@@ -1432,11 +1426,13 @@ export default function Logbook() {
                 ) : null}
                 <Text style={styles.mrNo}>{item.mrNo || "—"}</Text>
                 <Text style={styles.date}>{item.date}</Text>
-                <View style={{ marginLeft: spacing.xs, maxWidth: 132, paddingHorizontal: spacing.sm, paddingVertical: 3, borderRadius: radius.pill, backgroundColor: colors.surfaceTertiary }}>
-                  <Text numberOfLines={1} style={{ fontFamily: fontFamily.medium, fontSize: fontSize.xs, color: colors.onSurfaceSecondary }}>
-                    Added by {item.createdBy ? (workspaceMemberNames[item.createdBy] || (item.createdBy === user?.id ? String(user?.name || user?.email || "You") : "Former user")) : "Unknown"}
-                  </Text>
-                </View>
+                {item.createdBy && (workspaceMemberNames[item.createdBy] || (item.createdBy === user?.id ? user?.name : "")) ? (
+                  <View style={{ marginLeft: spacing.xs, maxWidth: 112, paddingHorizontal: spacing.sm, paddingVertical: 3, borderRadius: radius.pill, backgroundColor: colors.surfaceTertiary }}>
+                    <Text numberOfLines={1} style={{ fontFamily: fontFamily.medium, fontSize: fontSize.xs, color: colors.onSurfaceSecondary }}>
+                      {workspaceMemberNames[item.createdBy] || user?.name}
+                    </Text>
+                  </View>
+                ) : null}
               </View>
 
               <View style={styles.nameRow}>
