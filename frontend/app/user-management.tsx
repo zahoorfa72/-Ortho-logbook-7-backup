@@ -45,31 +45,33 @@ export default function UserManagement() {
   const [resetPwd2, setResetPwd2] = useState("");
   const [cloudWorkspaceId, setCloudWorkspaceId] = useState("");
 
+  // The workspace id is stable for a signed-in admin. Resolve it once when
+  // this screen opens; re-resolving it every 3 seconds meant a SecureStore
+  // read + getSession + workspace_members query (and a records COUNT per
+  // membership when there is more than one) on a permanent timer, for as
+  // long as the screen stayed mounted. Mutations below already invalidate
+  // the cloud queries, so no polling is needed to see new members.
   useEffect(() => {
     let active = true;
-    const loadWorkspace = () => {
-      void resolveOrthoWorkspaceId().then((value) => {
-        if (active) setCloudWorkspaceId(value || "");
-      }).catch(() => {
-        if (active) setCloudWorkspaceId("");
-      });
-    };
-    loadWorkspace();
-    const timer = setInterval(loadWorkspace, 3_000);
-    return () => { active = false; clearInterval(timer); };
+    void resolveOrthoWorkspaceId().then((value) => {
+      if (active) setCloudWorkspaceId(value || "");
+    }).catch(() => {
+      if (active) setCloudWorkspaceId("");
+    });
+    return () => { active = false; };
   }, [user?.id]);
 
   const cloudMembersQuery = useQuery({
     queryKey: ["ortho-cloud-members", cloudWorkspaceId],
     queryFn: () => listOrthoWorkspaceMembers(cloudWorkspaceId),
     enabled: user?.role === "admin" && Boolean(cloudWorkspaceId),
-    refetchInterval: 15_000,
+    staleTime: 30_000,
   });
   const cloudInvitationsQuery = useQuery({
     queryKey: ["ortho-cloud-invitations", cloudWorkspaceId],
     queryFn: () => listOrthoPendingInvitations(cloudWorkspaceId),
     enabled: user?.role === "admin" && Boolean(cloudWorkspaceId),
-    refetchInterval: 15_000,
+    staleTime: 30_000,
   });
 
   const { data = [], isLoading } = useQuery({
