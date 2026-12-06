@@ -14,19 +14,20 @@ BEGIN
   v_definition := pg_get_functiondef(
     'ortho_logbook.submit_change_request(uuid,uuid,text,text,text,jsonb,bigint,text)'::regprocedure
   );
-  IF position(v_old in v_definition) = 0 THEN
-    RAISE EXCEPTION 'Expected legacy admin bypass block was not found; no function was changed.';
+  IF position(v_old in v_definition) > 0 THEN
+    v_definition := replace(
+      v_definition,
+      v_old,
+      ' select v_member.role=''admin'' into v_is_primary_admin;'
+    );
+    v_definition := replace(
+      v_definition,
+      'Automatically approved for primary workspace administrator',
+      'Automatically approved for workspace administrator'
+    );
+    EXECUTE v_definition;
+  ELSIF position('select v_member.role=''admin'' into v_is_primary_admin;' in v_definition) = 0 THEN
+    RAISE EXCEPTION 'Expected admin bypass logic was not found; no function was changed.';
   END IF;
-  v_definition := replace(
-    v_definition,
-    v_old,
-    ' select v_member.role=''admin'' into v_is_primary_admin;'
-  );
-  v_definition := replace(
-    v_definition,
-    'Automatically approved for primary workspace administrator',
-    'Automatically approved for workspace administrator'
-  );
-  EXECUTE v_definition;
 END
 $migration$;
