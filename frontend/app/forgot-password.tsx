@@ -43,7 +43,7 @@ export default function ForgotPassword() {
   };
 
   const submit = async () => {
-    if (!/^\\d{6}$/.test(code.trim())) { toast("Enter the six-digit recovery code.", "error"); return; }
+    if (!/^\d{6}$/.test(code.trim())) { toast("Enter the six-digit recovery code.", "error"); return; }
     if (password.length < 6) { toast("Password must be at least 6 characters.", "error"); return; }
     setLoading(true);
     try {
@@ -62,7 +62,7 @@ export default function ForgotPassword() {
         <Text style={styles.subtitle}>{stage === "email" ? "We will send a six-digit recovery code to your registered email." : "Enter the code sent to " + email + " and choose a new password."}</Text>
         <Field label="Registered email" value={email} onChangeText={setEmail} keyboardType="email-address" autoCapitalize="none" placeholder="you@hospital.com" />
         {stage === "reset" ? <>
-          <Field label="Six-digit recovery code" value={code} onChangeText={v => setCode(v.replace(/\\D/g, "").slice(0, 6))} keyboardType="number-pad" placeholder="123456" />
+          <Field label="Six-digit recovery code" value={code} onChangeText={v => setCode(v.replace(/\D/g, "").slice(0, 6))} keyboardType="number-pad" placeholder="123456" />
           <Field label="New password" value={password} onChangeText={setPassword} secureTextEntry placeholder="At least 6 characters" />
           <PrimaryButton title="Verify Code & Reset Password" onPress={submit} loading={loading} />
           <Pressable disabled={loading} onPress={resend} style={styles.back}><Text style={styles.link}>Resend recovery code</Text></Pressable>
