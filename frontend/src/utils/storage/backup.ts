@@ -817,6 +817,39 @@ async function createBackupData(filter: BackupFilter = { type: "all" }, onProgre
    return portableEntry;
  }) : [];
 
+ // Deleted patient photos are stored in a SQLite sidecar so large images do
+ // not inflate Trash JSON. Include that sidecar with its Trash entry in Drive
+ // and phone backups; otherwise restoring Trash could lose the deleted images.
+ if (trashRows.length) {
+   const trashIds = trashRows.map((entry:any) => String(entry.id || "")).filter(Boolean);
+   if (trashIds.length) {
+     const placeholders = trashIds.map(() => "?").join(",");
+     const sidecarRows = db.getAllSync<any>(
+       `SELECT trash_id,patient_id,photo_uri,photos_json FROM deleted_patient_photos WHERE trash_id IN (${placeholders}) ORDER BY trash_id,patient_id`,
+       trashIds,
+     );
+     const byTrashId = new Map<string, any[]>();
+     for (const row of sidecarRows) {
+       const key = String(row.trash_id || "");
+       const list = byTrashId.get(key) || [];
+       list.push(row);
+       byTrashId.set(key, list);
+     }
+     for (const entry of trashRows as any[]) {
+       const rows = byTrashId.get(String(entry.id || "")) || [];
+       entry.deleted_patient_photos = await mapWithConcurrency(rows, 2, async (row:any) => {
+         const embedded = await embedPatientPhotos(row, compressedPhotoCache, onProgress, "deleted patient");
+         return {
+           trash_id: String(row.trash_id || ""),
+           patient_id: String(row.patient_id || ""),
+           photo_uri: "",
+           photos_json: JSON.stringify(embedded.photos_json || []),
+         };
+       });
+     }
+   }
+ }
+
  return {
   version:BACKUP_VERSION,app:BACKUP_APP,createdAt:new Date().toISOString(),
   patients:embeddedPatients,
@@ -1597,7 +1630,7 @@ db.withTransactionSync(()=>{
   db.runSync("DELETE FROM ortho_intelligence_records");
   db.runSync("DELETE FROM ortho_knowledge_articles");
   db.runSync("DELETE FROM ortho_intelligence_settings");
-  db.runSync("DELETE FROM inventory_movements"); db.runSync("DELETE FROM inventory_purchase_receipts"); db.runSync("DELETE FROM stock_receipts"); db.runSync("DELETE FROM inventory_yearly_requirements"); db.runSync("DELETE FROM patient_implants"); db.runSync("DELETE FROM patient_history"); db.runSync("DELETE FROM expenses"); db.runSync("DELETE FROM patients"); db.runSync("DELETE FROM patient_custom_fields"); db.runSync("DELETE FROM implant_records"); db.runSync("DELETE FROM procedures"); db.runSync("DELETE FROM inventory"); db.runSync("DELETE FROM inventory_categories"); if (!options.preserveLocalUsers) db.runSync("DELETE FROM users"); db.runSync("DELETE FROM deleted_records");
+  db.runSync("DELETE FROM inventory_movements"); db.runSync("DELETE FROM inventory_purchase_receipts"); db.runSync("DELETE FROM stock_receipts"); db.runSync("DELETE FROM inventory_yearly_requirements"); db.runSync("DELETE FROM patient_implants"); db.runSync("DELETE FROM patient_history"); db.runSync("DELETE FROM expenses"); db.runSync("DELETE FROM patients"); db.runSync("DELETE FROM patient_custom_fields"); db.runSync("DELETE FROM implant_records"); db.runSync("DELETE FROM procedures"); db.runSync("DELETE FROM inventory"); db.runSync("DELETE FROM inventory_categories"); if (!options.preserveLocalUsers) db.runSync("DELETE FROM users"); db.runSync("DELETE FROM deleted_records"); db.runSync("DELETE FROM deleted_patient_photos");
   const usedPatientIds=new Set<string>();
   const patientIdMap=new Map<string,string>();
   for(const p of patients){
@@ -1800,10 +1833,19 @@ const usedExpenseIds=new Set<string>();
     const deletedAt=restoreText(t.deleted_at,new Date().toISOString());
     const expiresAt=restoreText(t.expires_at,new Date(Date.parse(deletedAt)+30*24*60*60*1000).toISOString());
     if(Date.parse(expiresAt)<=Date.now()) continue;
+    const restoredTrashId=restoreRowId(t.id,"trash",usedTrashIds);
     db.runSync("INSERT OR IGNORE INTO deleted_records (id,kind,title,payload_json,deleted_at,expires_at,deleted_by) VALUES (?,?,?,?,?,?,?)",[
-      restoreRowId(t.id,"trash",usedTrashIds),restoreText(t.kind,"deleted-record"),restoreText(t.title,"Deleted item"),
+      restoredTrashId,restoreText(t.kind,"deleted-record"),restoreText(t.title,"Deleted item"),
       restoreText(t.payload_json,"{}"),deletedAt,expiresAt,restoreText(t.deleted_by)||null
     ]);
+    for (const photo of Array.isArray(t.deleted_patient_photos) ? t.deleted_patient_photos : []) {
+      const photosValue = photo.photos_json;
+      const photosJson = Array.isArray(photosValue) ? JSON.stringify(photosValue) : restoreText(photosValue, "[]");
+      db.runSync(
+        "INSERT OR REPLACE INTO deleted_patient_photos (trash_id,patient_id,photo_uri,photos_json) VALUES (?,?,?,?)",
+        [restoredTrashId,restoreText(photo.patient_id),restoreText(photo.photo_uri),photosJson],
+      );
+    }
   }
  });
  repairDatabaseData();
