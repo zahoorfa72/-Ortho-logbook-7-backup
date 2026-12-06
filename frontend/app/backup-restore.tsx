@@ -13,7 +13,7 @@ import { useAuth } from "@/src/auth/AuthContext";
 import { Segmented } from "@/src/components/Segmented";
 import { fontFamily, fontSize, makeStyles, radius, spacing, useTheme } from "@/src/theme";
 import { backupIncrementalToGoogleDrive, connectGoogleAccount, disconnectGoogleAccount, getConnectedGoogleAccount, listGoogleDriveBackups, restoreGoogleDriveBackupById } from "@/src/utils/storage/google-drive";
-import { refreshAutomaticDriveBackup, setAutomaticDriveBackupPaused } from "@/src/utils/storage/drive-auto-backup";
+import { refreshAutomaticDriveBackup } from "@/src/utils/storage/drive-auto-backup";
 
  function filterBackupForPeriod(backup: any, type: "month" | "year", value: string) {
    const prefix = value.trim();
@@ -80,11 +80,6 @@ export default function BackupRestoreScreen() {
     void storage.getItem<string>("ortho_last_drive_restore", "").then((value) => {
       if (typeof value === "string") setLastRestoredBackup(value);
     }).catch(() => undefined);
-  }, []);
-
-  useEffect(() => {
-    setAutomaticDriveBackupPaused(true);
-    return () => setAutomaticDriveBackupPaused(false);
   }, []);
 
   useEffect(() => {
