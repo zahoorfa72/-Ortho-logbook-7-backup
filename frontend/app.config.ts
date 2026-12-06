@@ -18,7 +18,7 @@ export default ({ config }: ConfigContext): ExpoConfig => {
   const splashImagePath = String(process.env.APP_SPLASH_IMAGE_PATH || iconPath).trim();
 
   if (!displayName) throw new Error("APP_DISPLAY_NAME cannot be empty.");
-  if (!/^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+$/.test(packageId)) {
+  if (!/^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$/.test(packageId)) {
     throw new Error("APP_PACKAGE_ID must be a valid reverse-domain application ID.");
   }
 
