@@ -1,8 +1,8 @@
 import { createClient } from "@supabase/supabase-js";
 import * as SecureStore from "expo-secure-store";
 
-// Each white-label build must supply its own Supabase project URL and public
-// publishable key. Never fall back to the maintainer's production project.
+// This repository is connected to the Ortho Logbook Supabase project.
+// Environment values can override the public URL/key for separate deployments.
 const SUPABASE_URL = String(process.env.EXPO_PUBLIC_SUPABASE_URL || "https://uutnmwsochqvcvkntmcb.supabase.co").trim().replace(/\/+$/, "");
 const SUPABASE_PUBLISHABLE_KEY = String(process.env.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY || "sb_publishable_btGt_EivsT3JregmRaIW4Q_3npOVRy5").trim();
 export const ORTHO_SUPABASE_CONFIGURED = Boolean(SUPABASE_URL && SUPABASE_PUBLISHABLE_KEY);
