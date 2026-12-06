@@ -26,7 +26,8 @@ BEGIN
       'Automatically approved for workspace administrator'
     );
     EXECUTE v_definition;
-  ELSIF position('select v_member.role=''admin'' into v_is_primary_admin;' in v_definition) = 0 THEN
+  ELSIF position('select v_member.role=''admin'' into v_is_primary_admin;' in v_definition) = 0
+    AND position('v_is_primary_admin := (v_member.role = ''admin'');' in v_definition) = 0 THEN
     RAISE EXCEPTION 'Expected admin bypass logic was not found; no function was changed.';
   END IF;
 END
