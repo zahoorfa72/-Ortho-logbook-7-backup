@@ -161,7 +161,7 @@ export default function RootLayout() {
                       name="backup-restore"
                       options={{ headerShown: false }}
                     />
-                    <Stack.Screen name="settings" options={{ freezeOnBlur: false, animation: "none" }} />
+                    <Stack.Screen name="settings" options={{ freezeOnBlur: true, animation: "none" }} />
                     <Stack.Screen name="report-problem" />
                     <Stack.Screen name="low-stock-reports" />
                     <Stack.Screen name="trash" options={{ headerShown: false }} />

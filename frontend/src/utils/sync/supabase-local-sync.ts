@@ -23,6 +23,9 @@ function canWriteEntity(entityType: string, role: OrthoRole, permissions: SyncPe
   if (PATIENT_ENTITY_TYPES.has(entityType)) return permissions.can_edit_patients;
   return permissions.full_app_access;
 }
+// Live sync stores structured rows in the Supabase Postgres "records" table.
+// Binary patient images, PDFs, bills and other files stay on-device / Google Drive;
+// this module must never call Supabase Storage or include file bytes in row payloads.
 const TABLES: Record<string, SyncTable> = {
   patients: { key: ["id"], omit: ["photo_uri", "photos_json"] },
   procedures: { key: ["id"] },
@@ -75,21 +78,35 @@ function isSensitiveFieldKey(key: string): boolean {
     normalized.endsWith("secret") || normalized.endsWith("apikey") || normalized.endsWith("clientid") || normalized.endsWith("clientsecret") || normalized.endsWith("privatekey") || normalized.endsWith("credentials") || normalized.endsWith("authorization") || normalized.endsWith("encryptionkey") || normalized.endsWith("signingkey") || normalized.endsWith("pass") || normalized.endsWith("passwd") || normalized.endsWith("pwd") || normalized.endsWith("filepath") || normalized.endsWith("localuri") || normalized.endsWith("imagepath") || normalized.endsWith("imageuri") || normalized.endsWith("fileuri");
 }
 
+function isInlineFileValue(value: string): boolean {
+  const trimmed = value.trim();
+  if (/^(?:data:(?:image|application\x2fpdf|application\x2foctet-stream)[^,]*;base64,|file:\x2f\x2f|content:\x2f\x2f|blob:)/i.test(trimmed)) return true;
+  // Defensive guard for raw base64 file bodies accidentally stored in an
+  // otherwise generic field. Ordinary clinical text is not affected.
+  return trimmed.length > 2048 && /^[A-Za-z0-9+/=\r\n]+$/.test(trimmed);
+}
+
+function isFilePayloadFieldKey(key: string): boolean {
+  const normalized = key.toLowerCase().replace(/[^a-z0-9]/g, "");
+  return /(?:image|photo|media|attachment|document|pdf|bill|file)(?:base64|bytes|blob|data|content|uri|url|path)$/.test(normalized);
+}
+
 function cleanPayload(value: any): any {
   if (Array.isArray(value)) return value.map(cleanPayload);
+  if (typeof value === "string") return isInlineFileValue(value) ? null : value;
   if (!value || typeof value !== "object") return value;
   const result: Record<string, any> = {};
   for (const [key, child] of Object.entries(value)) {
-    if (isSensitiveFieldKey(key)) continue;
+    if (isSensitiveFieldKey(key) || isFilePayloadFieldKey(key)) continue;
     const trimmed = typeof child === "string" ? child.trim() : "";
     if (typeof child === "string" && (trimmed.startsWith("{") || trimmed.startsWith("["))) {
       try {
         const parsed = JSON.parse(child);
         result[key] = parsed && typeof parsed === "object"
           ? JSON.stringify(cleanPayload(parsed))
-          : child;
+          : isInlineFileValue(child) ? null : child;
       } catch {
-        result[key] = child;
+        result[key] = isInlineFileValue(child) ? null : child;
       }
     } else {
       result[key] = cleanPayload(child);
