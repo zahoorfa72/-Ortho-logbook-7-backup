@@ -3,7 +3,7 @@ import * as SecureStore from "expo-secure-store";
 
 // Each white-label build must supply its own Supabase project URL and public
 // publishable key. Never fall back to the maintainer's production project.
-const SUPABASE_URL = String(process.env.EXPO_PUBLIC_SUPABASE_URL || "").trim();
+const SUPABASE_URL = String(process.env.EXPO_PUBLIC_SUPABASE_URL || "").trim().replace(/\\/+$/, "");
 const SUPABASE_PUBLISHABLE_KEY = String(process.env.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY || "").trim();
 export const ORTHO_SUPABASE_CONFIGURED = Boolean(SUPABASE_URL && SUPABASE_PUBLISHABLE_KEY);
 
