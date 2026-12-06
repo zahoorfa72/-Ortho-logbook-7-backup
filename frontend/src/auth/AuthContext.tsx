@@ -108,6 +108,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const { data, error } = await supabase.auth.signUp({ email: cleanEmail, password, options: { data: { display_name: cleanName } } });
     if (error) throw error;
     if (!data.user) throw new Error("Supabase did not create the account. Please try again.");
+    if (data.session || data.user.email_confirmed_at) {
+      await supabase.auth.signOut();
+      throw new Error("Supabase email confirmation is disabled. Enable Confirm email in Authentication settings before creating the admin account.");
+    }
     // Do not create a local admin or enter the app until the email OTP is verified.
   };
 
