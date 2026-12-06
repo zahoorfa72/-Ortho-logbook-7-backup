@@ -1097,7 +1097,15 @@ export default function Logbook() {
       });
     }
 
-    return source.map((p) => ({ ...p, ...(p.id ? counts.get(p.id) || {} : {}) }));
+    return source.map((p) => {
+      const implants = Array.isArray((p as any).implants) ? (p as any).implants : [];
+      const searchIndex = [
+        p.mrNo, p.name, p.diagnosis, p.procedure, p.procedureII,
+        p.implant, p.implantII,
+        ...implants.flatMap((item: any) => [item?.category, item?.name, item?.size]),
+      ].map(value => String(value || "")).join(" ").toLowerCase();
+      return { ...p, ...(p.id ? counts.get(p.id) || {} : {}), searchIndex };
+    });
   }, [data]);
 
   const missingFirstProcedureCount = useMemo(
@@ -1110,18 +1118,19 @@ export default function Logbook() {
     let list = patientsWithOperationCounts.filter((p) => {
       if (procedureFilter === "missing" && String(p.procedure || "").trim()) return false;
       if (!q) return true;
-      const implants = (Array.isArray(p.implants) ? p.implants : []).filter(value => !!value && typeof value === "object");
-      return [p.mrNo, p.name, p.diagnosis, p.procedure, p.procedureII, p.implant, p.implantII, ...implants.flatMap((x: any) => [x?.category, x?.name, x?.size])]
-        .map(value => String(value || "")).join(" ").toLowerCase().includes(q);
+      return String((p as any).searchIndex || "").includes(q);
     });
-    list = [...list].sort((a, b) => {
-      if (patientSort === "name-asc") return (a.name || "").localeCompare(b.name || "", undefined, { numeric: true, sensitivity: "base" });
-      if (patientSort === "name-desc") return (b.name || "").localeCompare(a.name || "", undefined, { numeric: true, sensitivity: "base" });
-      if (patientSort === "mr-asc") return (a.mrNo || "").localeCompare(b.mrNo || "", undefined, { numeric: true, sensitivity: "base" });
-      if (patientSort === "mr-desc") return (b.mrNo || "").localeCompare(a.mrNo || "", undefined, { numeric: true, sensitivity: "base" });
-      if (patientSort === "date-asc") return (a.date || "").localeCompare(b.date || "");
-      return (b.date || "").localeCompare(a.date || "");
-    });
+    // SQLite already returns the default date-desc order. Avoid copying and
+    // sorting the complete patient list on every search keystroke.
+    if (patientSort !== "date-desc") {
+      list = [...list].sort((a, b) => {
+        if (patientSort === "name-asc") return (a.name || "").localeCompare(b.name || "", undefined, { numeric: true, sensitivity: "base" });
+        if (patientSort === "name-desc") return (b.name || "").localeCompare(a.name || "", undefined, { numeric: true, sensitivity: "base" });
+        if (patientSort === "mr-asc") return (a.mrNo || "").localeCompare(b.mrNo || "", undefined, { numeric: true, sensitivity: "base" });
+        if (patientSort === "mr-desc") return (b.mrNo || "").localeCompare(a.mrNo || "", undefined, { numeric: true, sensitivity: "base" });
+        return (a.date || "").localeCompare(b.date || "");
+      });
+    }
     return list;
   }, [patientsWithOperationCounts, query, patientSort, procedureFilter]);
 
