@@ -1976,16 +1976,20 @@ export default function PatientForm() {
 
   const del = useMutation({
     mutationFn: () => api.del("/patients/" + id),
-    onSuccess: async () => {
-      qc.invalidateQueries({ queryKey: ["patients"] });
-      qc.invalidateQueries({ queryKey: ["inventory"] });
-      try {
-        await deletePatientImagePdfFromDrive(String(id));
-        toast("Record deleted and its Google Drive image PDF removed.", "success");
-      } catch (error: any) {
-        toast("Record deleted, but its Drive PDF could not be removed: " + String(error?.message || error), "error");
-      }
-      router.back();
+    onSuccess: () => {
+      // The local patient is already deleted. Leave the patient file immediately;
+      // Google Drive cleanup is independent background work and must not hold
+      // the user on a now-deleted patient screen.
+      qc.setQueryData<Patient[]>(["patients"], current => (current || []).filter(patient => String(patient.id) !== String(id)));
+      void qc.invalidateQueries({ queryKey: ["patients"] });
+      void qc.invalidateQueries({ queryKey: ["inventory"] });
+      if (router.canGoBack()) router.back();
+      else router.replace("/(tabs)/index" as any);
+      void deletePatientImagePdfFromDrive(String(id)).then(() => {
+        toast("Patient deleted. Its Google Drive image PDF was removed.", "success");
+      }).catch((error: any) => {
+        toast("Patient deleted. Drive image PDF cleanup will need retry: " + String(error?.message || error), "info");
+      });
     },
     onError: (e: any) => toast(e?.message || "Could not delete.", "error"),
   });
