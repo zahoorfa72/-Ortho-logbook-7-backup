@@ -25,6 +25,10 @@ const id = () => Crypto.randomUUID();
 async function hashPassword(password: string, salt: string) {
   return Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, `${salt}:${password}`);
 }
+function isNetworkFailure(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error || "");
+  return /network request failed|failed to fetch|network error|timed? ?out|connection (?:lost|refused|reset)|internet connection/i.test(message);
+}
 const toUser = (r: any): User => ({
   id: r.id, email: r.email, name: r.name,
   role: (r.role || "doctor") as User["role"],
@@ -185,7 +189,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       // A staff account may be logging in on a phone that has never stored its
       // local SQLite profile. Authenticate with Supabase, verify workspace
       // membership, then create a local offline-capable credential record.
-      const cloud = await signInOrthoCloudUser(cleanEmail, password);
+      let cloud;
+      try {
+        cloud = await signInOrthoCloudUser(cleanEmail, password);
+      } catch (error) {
+        if (isNetworkFailure(error)) {
+          throw new Error("This account has not been saved on this phone for offline login yet. Connect to the internet and sign in once; future logins on this phone will work offline.");
+        }
+        throw error;
+      }
       const salt = id();
       const hash = await hashPassword(password, salt);
       db.runSync(
@@ -227,7 +239,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           if (refreshed) setUser(toUser(refreshed));
         });
         return;
-      } catch {
+      } catch (error) {
+        if (isNetworkFailure(error)) {
+          throw new Error("You are offline and this password does not match the last password saved on this phone. Reconnect once to verify the updated password.");
+        }
         throw new Error("Invalid email or password.");
       }
     }
@@ -238,6 +253,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     void linkOrthoLocalAccountToCloud({ email: u.email, name: u.name, role: u.role }, password).then(() => {
       const refreshed = db.getFirstSync<any>("SELECT id,email,name,password_hash,role,can_edit_patients,full_app_access FROM users WHERE id=? AND disabled=0 LIMIT 1", [u.id]);
       if (refreshed) setUser(toUser(refreshed));
+    }).catch((error) => {
+      // Cloud authentication is best-effort after a valid local login.
+      console.warn("[auth] cloud reconnect deferred; offline session remains active:", error);
     });
   };
 
