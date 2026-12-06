@@ -45,6 +45,14 @@ function isMasterBackupName(name: string): boolean {
     name === "Ortho Logbook Backup - All Time.orbackup" ||
     isSixMonthMasterName(name);
 }
+// The rolling change journal. It is NOT a full backup: it holds only rows
+// changed since its master baseline, so it must never be restored on its own
+// — but it must be listed and selectable, composed with its master.
+const CHANGES_BACKUP_NAME = "Ortho Logbook Backup Changes.orbackup";
+function isChangesBackupName(name: string): boolean {
+  return /^Ortho Logbook Backup Changes\.orbackup$/i.test(name) ||
+    /^Ortho Logbook Backup - Month \d{4}-\d{2} Changes\.orbackup$/i.test(name);
+}
 const BACKUP_FOLDER_NAME = "Ortho Logbook Backups";
 const PATIENT_IMAGE_PDF_FOLDER = "Patient Image PDFs";
 const PENDING_PATIENT_PDF_DELETE_KEY = "ortho_pending_patient_pdf_drive_deletes_v1";
@@ -249,7 +257,7 @@ async function findLatestBackupCandidates() {
   do {
     const tokenParam = pageToken ? "&pageToken=" + encodeURIComponent(pageToken) : "";
     const response = await driveRequest(
-      `${DRIVE_API}?q=${q}&spaces=drive&pageSize=100&orderBy=modifiedTime%20desc&includeItemsFromAllDrives=true&supportsAllDrives=true&fields=files(id,name,modifiedTime,size,mimeType),nextPageToken${tokenParam}`,
+      `${DRIVE_API}?q=${q}&spaces=drive&pageSize=100&orderBy=modifiedTime%20desc&includeItemsFromAllDrives=true&supportsAllDrives=true&fields=files(id,name,modifiedTime,size,mimeType,parents),nextPageToken${tokenParam}`,
     );
     const data = await response.json();
     if (Array.isArray(data.files)) files.push(...data.files);
@@ -309,6 +317,8 @@ async function writeHalfYearArchiveUnlocked(year: number, half: "H1" | "H2", onP
   const uploaded: any = await uploadContent(JSON.stringify(backup), existing?.id ? String(existing.id) : undefined, onProgress, name);
   const uploadedId = String(uploaded?.id || existing?.id || "");
   if (!uploadedId) throw new Error("Google Drive did not return an ID for the " + value + " archive.");
+  // Uploads create files in Drive root; keep archives with the other backups.
+  await moveBackupFileIntoBackupFolder(uploadedId, name);
   onProgress?.("Verifying " + value + " archive can be restored…");
   const verified: any = await downloadDriveJsonValidated(uploadedId, onProgress);
   if (verified?.app !== "Ortho Logbook" || !Array.isArray(verified.patients) ||
@@ -335,27 +345,61 @@ export function createPreviousHalfYearArchiveToGoogleDrive(onProgress?: (stage: 
 }
 
 
-export async function listGoogleDriveBackups(): Promise<Array<{id:string;name:string;modifiedTime:string;size?:string;period?:string}>> {
-  // List every restorable snapshot: current Master, older Masters, and H1/H2
-  // archives so the user can pick All-time / half-year / period data to restore.
-  const mapFile = (file: any) => {
+export async function listGoogleDriveBackups(): Promise<Array<{id:string;name:string;modifiedTime:string;size?:string;period?:string;kind?:string;folder?:string}>> {
+  // List every restorable file: current Master, older Masters, H1/H2
+  // archives, and the rolling Changes journal, so the user can pick
+  // All-time / half-year / period data to restore. The Changes journal used
+  // to be filtered out here even though Drive search finds it — the filter
+  // below only accepted master/archive/month/year names — so a user who
+  // could see "Ortho Logbook Backup Changes.orbackup" in Drive could never
+  // select it in the app.
+  const isListableBackupName = (name: string) =>
+    isMasterBackupName(name) ||
+    isHalfYearArchiveName(name) ||
+    isChangesBackupName(name) ||
+    /^Ortho Logbook Backup - Month \d{4}-\d{2}\.orbackup$/i.test(name) ||
+    /^Ortho Logbook Backup - Year \d{4}\.orbackup$/i.test(name);
+  const mapFile = (file: any, backupFolderId: string | null = null, inSharedFolder = false) => {
     const name = String(file?.name || "Ortho Logbook Backup");
     let period = "all-time";
+    let kind = "master";
     const monthMatch = /^Ortho Logbook Backup - Month (\d{4}-\d{2})\.orbackup$/i.exec(name);
     const yearMatch = /^Ortho Logbook Backup - Year (\d{4})\.orbackup$/i.exec(name);
-    if (monthMatch) period = monthMatch[1];
-    else if (yearMatch) period = yearMatch[1];
-    else if (isHalfYearArchiveName(name) || isSixMonthMasterName(name)) {
+    if (isChangesBackupName(name)) {
+      // The journal holds only edits made since its master baseline. It is
+      // listed first (it carries the newest modified time) and restores by
+      // composing with that master — never on its own.
+      period = "changes";
+      kind = "changes";
+    } else if (monthMatch) { period = monthMatch[1]; kind = "period"; }
+    else if (yearMatch) { period = yearMatch[1]; kind = "period"; }
+    else if (isHalfYearArchiveName(name)) {
       const m = name.match(/(H[12])\s*(\d{4})|(\d{4})-(H[12])/i);
       if (m) period = (m[1] && m[2]) ? (m[2] + "-" + m[1].toUpperCase()) : (m[3] + "-" + String(m[4] || "").toUpperCase());
       else period = "half-year";
+      kind = "archive";
+    } else if (isSixMonthMasterName(name)) {
+      const m = name.match(/(H[12])\s*(\d{4})|(\d{4})-(H[12])/i);
+      if (m) period = (m[1] && m[2]) ? (m[2] + "-" + m[1].toUpperCase()) : (m[3] + "-" + String(m[4] || "").toUpperCase());
+      else period = "half-year";
+      kind = "master";
     }
+    // Show where the file actually lives. The Drive list API returns parent
+    // folder IDs; match them against the known backup folder instead of
+    // assuming every file is inside it (older builds and the journal writer
+    // left files in My Drive root).
+    const parents = Array.isArray(file?.parents) ? file.parents.map(String) : [];
+    const folder = inSharedFolder || (backupFolderId && parents.includes(backupFolderId))
+      ? BACKUP_FOLDER_NAME
+      : "My Drive";
     return {
       id: String(file.id),
       name,
       modifiedTime: String(file.modifiedTime || ""),
       size: file.size == null ? undefined : String(file.size),
       period,
+      kind,
+      folder,
     };
   };
   // Supabase is the only live multi-phone sync backend after cutover.
@@ -365,40 +409,30 @@ export async function listGoogleDriveBackups(): Promise<Array<{id:string;name:st
   if (sharedStatus && !sharedStatus.connected) {
     throw new Error(sharedStatus.error || "The shared workspace is unavailable. Reconnect Drive before listing its latest backup.");
   }
+  // Best-effort folder lookup for the "Folder" label only. Unlike
+  // getOrCreateBackupFolder() this never creates a folder as a side effect
+  // of merely listing backups.
+  const backupFolderId = await findBackupFolderId();
   if (sharedStatus?.connected) {
     const folderFiles = await listFilesInDriveFolder(String(sharedStatus.folderId), "name contains 'Ortho Logbook Backup'");
     const backups = folderFiles
-      .filter((file: any) => file?.id && (
-        isMasterBackupName(String(file.name || "")) ||
-        isHalfYearArchiveName(String(file.name || "")) ||
-        /^Ortho Logbook Backup - Month \d{4}-\d{2}\.orbackup$/i.test(String(file.name || "")) ||
-        /^Ortho Logbook Backup - Year \d{4}\.orbackup$/i.test(String(file.name || ""))
-      ))
-      .map(mapFile)
+      .filter((file: any) => file?.id && isListableBackupName(String(file.name || "")))
+      .map((file: any) => mapFile(file, String(sharedStatus.folderId), true))
       .sort((a: any, b: any) => Date.parse(b.modifiedTime || "") - Date.parse(a.modifiedTime || ""));
     if (backups.length) return backups;
     // Older builds placed the existing master in My Drive root rather than
     // inside the shared folder. Expose it for manual recovery without creating
     // or overwriting another backup file.
     const legacyFiles = await findLatestBackupCandidates();
-    return legacyFiles.filter((file: any) => file?.id && (
-      isMasterBackupName(String(file.name || "")) ||
-      isHalfYearArchiveName(String(file.name || "")) ||
-      /^Ortho Logbook Backup - Month \d{4}-\d{2}\.orbackup$/i.test(String(file.name || "")) ||
-      /^Ortho Logbook Backup - Year \d{4}\.orbackup$/i.test(String(file.name || ""))
-    )).map(mapFile).sort((a: any, b: any) =>
+    return legacyFiles.filter((file: any) => file?.id && isListableBackupName(String(file.name || "")))
+      .map((file: any) => mapFile(file, backupFolderId)).sort((a: any, b: any) =>
       Date.parse(b.modifiedTime || "") - Date.parse(a.modifiedTime || "")
     );
   }
   const files = await findLatestBackupCandidates();
   const backups = files.filter((file: any) =>
-    file?.id && (
-      isMasterBackupName(String(file.name || "")) ||
-      isHalfYearArchiveName(String(file.name || "")) ||
-      /^Ortho Logbook Backup - Month \d{4}-\d{2}\.orbackup$/i.test(String(file.name || "")) ||
-      /^Ortho Logbook Backup - Year \d{4}\.orbackup$/i.test(String(file.name || ""))
-    )
-  ).map(mapFile).sort((a: any, b: any) =>
+    file?.id && isListableBackupName(String(file.name || ""))
+  ).map((file: any) => mapFile(file, backupFolderId)).sort((a: any, b: any) =>
     Date.parse(b.modifiedTime || "") - Date.parse(a.modifiedTime || "")
   );
   return backups;
@@ -517,6 +551,52 @@ export async function restoreGoogleDriveBackupById(fileId: string, onProgress?: 
     });
     return { name: String(metadata.name), modifiedTime: effectiveModifiedTime,
       backupText: JSON.stringify(parsed), appliedIncrementals: applied, recoveryWarnings: warnings };
+  }
+
+  // A selected Changes journal is NOT a full backup: it holds only rows
+  // changed since its master baseline. Restoring it on its own (the old
+  // fall-through did exactly that — the generic branch below treated the
+  // journal as the whole backup) would restore an incomplete snapshot.
+  // Compose it with the master named in its _baselineKey instead, and refuse
+  // when that master cannot be found or does not match.
+  if (isChangesBackupName(String(metadata.name || ""))) {
+    const journal: any = parsed;
+    if (!journal || journal.incremental !== true || !Array.isArray(journal.changedTables)) {
+      throw new Error("The selected file is not a valid Ortho Logbook changes file. Your phone data was not changed.");
+    }
+    const baselineKey = String(journal._baselineKey || "");
+    const baselineId = baselineKey.split(":")[0] || "";
+    if (!baselineId) {
+      throw new Error("This changes file does not say which full backup it belongs to, so it cannot be restored safely. Restore the full master backup instead. Your phone data was not changed.");
+    }
+    onProgress?.("Finding the full backup this changes file belongs to…");
+    const masterMetaResponse = await driveRequest(`${DRIVE_API}/${encodeURIComponent(baselineId)}?supportsAllDrives=true&fields=id,name,modifiedTime,size,mimeType,trashed`);
+    const masterMeta = await masterMetaResponse.json();
+    if (!masterMeta?.id || masterMeta.trashed || masterMeta.mimeType === "application/vnd.google-apps.folder" ||
+        !isMasterBackupName(String(masterMeta.name || ""))) {
+      throw new Error("The full backup this changes file belongs to (" + String(masterMeta?.name || "unknown") + ") could not be found in Google Drive. Restore the full master backup instead, or run a fresh Drive backup first. Your phone data was not changed.");
+    }
+    onProgress?.("Downloading the full backup and applying the saved changes…");
+    const master = await downloadDriveJsonValidated(String(masterMeta.id), onProgress);
+    if (!master || master.app !== "Ortho Logbook" || !Array.isArray(master.patients) || !Array.isArray(master.inventory)) {
+      throw new Error("The full backup this changes file belongs to is unreadable. Your phone data was not changed.");
+    }
+    applyIncrementalToMaster(master, journal, journal._rowDelta !== true);
+    master.filter = { type: "all" };
+    master.incremental = false;
+    delete master.changedTables; delete master._rowDelta; delete master.deletedIds;
+    delete master.fullTables; delete master._baselineKey; delete master._updateCount;
+    void downloadPatientImageArchivesFromDrive(master, onProgress).catch((error: any) => {
+      onProgress?.("The changes are ready, but recent patient-PDF recovery had a problem. You can download a patient's PDF from their record. " + String(error?.message || error));
+    });
+    return {
+      name: String(metadata.name),
+      modifiedTime: String(metadata.modifiedTime || ""),
+      backupText: JSON.stringify(master),
+      appliedIncrementals: 1,
+      baselineName: String(masterMeta.name || ""),
+      recoveryWarnings: [],
+    };
   }
 
   // The master is intentionally stable between compactions. Automatic edits,
@@ -1117,6 +1197,32 @@ async function getOrCreateBackupFolder(): Promise<any> {
   const created = await createdResponse.json();
   if (!created?.id || created.mimeType !== DRIVE_FOLDER_MIME) throw new Error("Google Drive did not confirm the Ortho Logbook Backups folder.");
   return created;
+}
+// Non-creating lookup used only to label where a listed file lives. Returns
+// null when the folder does not exist or cannot be read; callers must cope.
+async function findBackupFolderId(): Promise<string | null> {
+  try {
+    const q = encodeURIComponent("name = '" + escapeDriveQuery(BACKUP_FOLDER_NAME) + "' and mimeType = '" + DRIVE_FOLDER_MIME + "' and 'root' in parents and trashed = false");
+    const response = await driveRequest(DRIVE_API + "?q=" + q + "&spaces=drive&pageSize=5&fields=files(id,name,mimeType,parents)");
+    const data = await response.json();
+    const found = Array.isArray(data.files) ? data.files.find((x: any) => x?.id && x.mimeType === DRIVE_FOLDER_MIME) : null;
+    return found?.id ? String(found.id) : null;
+  } catch {
+    return null;
+  }
+}
+// New files are created by the resumable upload with no parents, i.e. in My
+// Drive root. The full master was already moved into the backup folder after
+// upload, but the Changes journal (and half-year archives) never were, so
+// users found them outside the folder they expected. Best-effort: a failed
+// move must never fail an otherwise confirmed backup.
+async function moveBackupFileIntoBackupFolder(fileId: string, fileNameForLog: string): Promise<void> {
+  try {
+    const backupFolder = await getOrCreateBackupFolder();
+    await ensureDriveFileInFolder(String(fileId), String(backupFolder.id));
+  } catch (error) {
+    console.warn("[drive-backup] " + fileNameForLog + " could not be moved into the backup folder; it remains where Drive created it", error);
+  }
 }
 async function ensureDriveFileInFolder(fileId: string, folderId: string): Promise<any> {
   const response = await driveRequest(DRIVE_API + "/" + encodeURIComponent(fileId) + "?supportsAllDrives=true&fields=id,name,mimeType,parents,trashed");
@@ -2958,9 +3064,21 @@ async function ensureGoogleDriveBaselineUnlocked(onProgress?: (stage: string) =>
   const legacyMaster = existing?.id ? null : await findBackupByName(BACKUP_NAME);
   const adopted = existing?.id ? existing : legacyMaster;
   const localSnapshotVersion = String((await storage.secureGet(MASTER_LOCAL_SNAPSHOT_VERSION_KEY, "")) || "");
-  // CRITICAL: If any Master already exists on Drive, NEVER rebuild/re-upload full H1/H2 master
-  // on every open. That loop processed 1300+ history rows and re-uploaded forever on LTE.
-  if (adopted?.id && Number(adopted.size || 0) > 512) {
+  // CRITICAL: If the current half-year Master already exists on Drive, NEVER
+  // rebuild/re-upload it on every open. That loop processed 1300+ history
+  // rows and re-uploaded forever on LTE.
+  //
+  // Adopt ONLY a master that already has the current half-year name. An
+  // adopted legacy-named master ("Ortho Logbook Backup.orbackup") used to
+  // return {skipped:true} here, and runBackup() treats "skipped" as a
+  // confirmed upload: the queue was cleared, the status read "up to date",
+  // and no current master — and therefore no journal — was ever created, so
+  // every later edit was silently dropped the same way, forever. A
+  // legacy-only install must fall through to the full upload below, which
+  // creates the current-half master once (merging the legacy file's rows via
+  // mergeLegacyIntoFirstMaster when the one-time migration has not run yet;
+  // the legacy file itself is always kept as a recovery copy).
+  if (adopted?.id && String(adopted.name || "") === currentMonthName && Number(adopted.size || 0) > 512) {
     if (localSnapshotVersion !== "1") {
       try {
         await commitIncrementalSnapshotCache(String(adopted.id) + ":" + String(adopted.modifiedTime || ""));
@@ -2972,7 +3090,11 @@ async function ensureGoogleDriveBaselineUnlocked(onProgress?: (stage: string) =>
     return { skipped: true, name: String(adopted.name || currentMonthName), baselineCreated: false };
   }
   if (typeof masterBaselineInFlight !== "undefined" && masterBaselineInFlight) {
-    return { skipped: true, name: currentMonthName, baselineCreated: false, message: "Master upload already in progress" };
+    // Never report "skipped" while another master upload is in flight: the
+    // caller treats it as a confirmed upload and clears the pending queue,
+    // losing the queued change. Fail loudly so the change stays queued and
+    // retries after the in-flight upload finishes.
+    throw new Error("A full Drive backup is already in progress. Your changes are still queued on this phone and will upload when it finishes.");
   }
   masterBaselineInFlight = true;
   try {
@@ -3341,6 +3463,11 @@ async function backupIncrementalToGoogleDriveUnlocked(changedTables: string[], o
       const shared = await getSharedWorkspaceStatus();
       if (shared?.connected && shared.folderId && journalResult?.id) {
         await ensureDriveFileInFolder(String(journalResult.id), String(shared.folderId));
+      } else if (journalResult?.id) {
+        // Uploads create files in Drive root. Place the journal in the
+        // "Ortho Logbook Backups" folder so the user finds it where the
+        // master lives. Best-effort: a failed move never fails the backup.
+        await moveBackupFileIntoBackupFolder(String(journalResult.id), CHANGES_BACKUP_NAME);
       }
     } catch {}
     onProgress?.("All earlier and new changes uploaded and verified");
@@ -3514,6 +3641,16 @@ async function backupIncrementalToGoogleDriveUnlocked(changedTables: string[], o
   if (!journalHashSaved) {
     console.warn("[drive-sync] journal cursor could not be saved; the next sync will safely re-check Drive");
   }
+  // Place the journal in the backup folder (see the fast path above). The
+  // slow path previously never moved it, so it stayed in Drive root.
+  try {
+    const shared = await getSharedWorkspaceStatus();
+    if (shared?.connected && shared.folderId && journalResult?.id) {
+      await ensureDriveFileInFolder(String(journalResult.id), String(shared.folderId));
+    } else if (journalResult?.id) {
+      await moveBackupFileIntoBackupFolder(String(journalResult.id), CHANGES_BACKUP_NAME);
+    }
+  } catch {}
   return {
     ...journalResult, skipped: false, completedAt, name: JOURNAL_NAME,
     accountEmail: getConnectedGoogleAccount(), journalOnly: true, baselineName: String(base.name || currentMonthName),

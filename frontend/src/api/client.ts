@@ -550,7 +550,7 @@ async function savePatient(p: Patient, editing: boolean) {
   const primaryPhoto = (Array.isArray(p.photos) && p.photos[0]) || p.photoUri || "";
 
   if (editing) {
-    return db.withTransactionSync(() => {
+    const result = db.withTransactionSync(() => {
       const old = db.getFirstSync<any>("SELECT * FROM patients WHERE id=?", [patientId]);
       if (!old) throw new Error("Patient not found.");
       // Ownership check for non-admins (sync inside transaction: we already ran assertRecordAccess above? No -- do it here using a sync fetch of current user role).
@@ -568,9 +568,18 @@ async function savePatient(p: Patient, editing: boolean) {
       replacePatientImplants(patientId, p);
       return { ...p, id: patientId };
     });
+    // Explicitly enqueue after the transaction commits. The SQLite listener
+    // remains a fallback, but this guarantees a patient edit cannot depend
+    // solely on native change-event delivery on Android (the deletion path
+    // already does this; add/edit previously relied on the listener alone).
+    // "inventory" also expands to the receive-stock/movement group, covering
+    // the stock deduction made inside this same transaction.
+    try { triggerAutomaticDriveBackup("patients"); } catch {}
+    try { triggerAutomaticDriveBackup("inventory"); } catch {}
+    return result;
   }
 
-  return db.withTransactionSync(() => {
+  const created = db.withTransactionSync(() => {
     validateImplants(p);
     db.runSync(
       "INSERT INTO patients (id,mr_no,name,gender,age,diagnosis,procedure,procedure_ii,implant,implant_ii,implant_id,implant_ii_id,address,file_name,photo_uri,photos_json,custom_data_json,date,created_at,created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -584,6 +593,10 @@ async function savePatient(p: Patient, editing: boolean) {
     replacePatientImplants(patientId, p);
     return { ...p, id: patientId };
   });
+  // Explicitly enqueue after the transaction commits — see the edit path above.
+  try { triggerAutomaticDriveBackup("patients"); } catch {}
+  try { triggerAutomaticDriveBackup("inventory"); } catch {}
+  return created;
 }
 
 async function listPatients(options?: { includePhotos?: boolean; date?: string }): Promise<Patient[]> {

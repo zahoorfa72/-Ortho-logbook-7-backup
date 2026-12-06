@@ -55,6 +55,10 @@ async function restoreLabSettings(settings: BackupData["appSettings"] | undefine
   for (const [field, key] of mappings) {
     if (!(field in settings)) continue;
     const value = settings[field];
+    // A null API key means "not included in this backup" (Drive snapshots
+    // never carry it), not "delete the key". Clearing it here would wipe a
+    // working OCR key from the phone on every Drive restore.
+    if (field === "labOcrApiKey" && value == null) continue;
     if (typeof value === "string") {
       await AsyncStorage.setItem(key, value);
       if (key.startsWith("ortho_")) void import("@/src/utils/sync/supabase-local-sync").then((m) => m.queueRawOrthoSettingChange(key, value)).catch(() => undefined);
@@ -488,10 +492,13 @@ async function createBackupData(filter: BackupFilter = { type: "all" }, onProgre
    labWarningsEnabled: await AsyncStorage.getItem("ortho_lab_warnings_enabled"),
    labWarningThresholdPercent: await AsyncStorage.getItem("ortho_lab_warning_threshold_percent_v1"),
    labOldResultDays: await AsyncStorage.getItem("ortho_lab_old_result_days_v1"),
-   // Included because the user requested OCR settings to survive restore. Note:
-   // Google Drive snapshots are currently unencrypted, so this key is visible to
-   // anyone who can read the backup file. Keep Drive access restricted.
-   labOcrApiKey: await AsyncStorage.getItem("ortho_lab_online_ocr_api_key_v1"),
+   // Included only in encrypted phone backups (includeSensitiveSettings).
+   // Google Drive snapshots are unencrypted, so the key must never be
+   // written there — same convention as the low-stock delivery credentials,
+   // which are blanked for Drive in getLowStockReportConfigForBackup().
+   // A Drive restore therefore leaves any key already on the phone intact;
+   // see restoreLabSettings(), which skips a null key instead of clearing it.
+   labOcrApiKey: includeSensitiveSettings ? await AsyncStorage.getItem("ortho_lab_online_ocr_api_key_v1") : null,
    labTestDefinitions: await AsyncStorage.getItem("ortho_lab_test_definitions_v1"),
    labTestBranches: await AsyncStorage.getItem("ortho_lab_test_branches_v1"),
    labResultsHiddenByPatient: await AsyncStorage.getItem("ortho_lab_results_hidden_by_patient_v1"),
