@@ -8,7 +8,7 @@ import { supabase } from "@/src/lib/supabase";
 import { listOrthoWorkspaceMembers, reviewAllOrthoChanges, reviewOrthoChange } from "@/src/utils/sync/supabase-sync";
 import { forceResolveOrthoConflict } from "@/src/utils/sync/supabase-conflicts";
 import { resolveOrthoWorkspaceId } from "@/src/auth/supabase-auth";
-import { refreshOrthoCloudSync, applyOrthoWorkspaceRecordsSnapshot } from "@/src/utils/sync/supabase-local-sync";
+import { syncOrthoCloudNow } from "@/src/utils/sync/supabase-local-sync";
 
 type ApprovalRequest = {
   id: string;
@@ -142,7 +142,7 @@ export function SupabaseChangeApprovalAlert() {
     }).catch((error) => {
       console.warn("[supabase-approval] realtime subscription deferred; polling remains active:", error);
     });
-    const timer = setInterval(() => { void checkRequests(); }, 5_000);
+    const timer = setInterval(() => { void checkRequests(); }, 15_000);
     const subscription = AppState.addEventListener("change", state => {
       if (state === "active") void checkRequests();
     });
@@ -181,10 +181,12 @@ export function SupabaseChangeApprovalAlert() {
         const { db } = await import("@/src/db/database");
         db.runSync("UPDATE ortho_sync_outbox SET status='approved' WHERE status='submitted'");
       } catch {}
-      refreshOrthoCloudSync();
-      try { await applyOrthoWorkspaceRecordsSnapshot(); } catch {}
-      setTimeout(() => { refreshOrthoCloudSync(); void applyOrthoWorkspaceRecordsSnapshot(); }, 800);
-      setTimeout(() => { void checkRequests(); }, 3000);
+      // The server decision is committed. Pull only approved change events in
+      // the background; never block the approval screen on a full workspace snapshot.
+      void syncOrthoCloudNow().catch(error => {
+        console.warn("[supabase-approval] incremental refresh deferred:", error);
+      });
+      setTimeout(() => { void checkRequests(); }, 1500);
     } catch (error) {
       setActionError(error instanceof Error ? error.message : "Could not save the batch decision. Pending changes were not removed.");
       console.warn("[supabase-approval] batch review failed:", error);
@@ -237,7 +239,7 @@ export function SupabaseChangeApprovalAlert() {
           <View style={{ flexDirection: "row", alignItems: "center", gap: spacing.sm }}>
             <Ionicons name="cloud-upload-outline" size={18} color={colors.brandPrimary} />
             <Text style={{ flex: 1, fontFamily: fontFamily.bold, fontSize: fontSize.base, color: colors.onSurface }}>
-              {pending.length} changes waiting for one approval
+              1 approval request · {pending.length} record changes
             </Text>
           </View>
           <Text style={{ fontFamily: fontFamily.regular, fontSize: fontSize.sm, color: colors.onSurface }}>
