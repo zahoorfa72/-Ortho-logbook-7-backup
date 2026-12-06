@@ -1897,6 +1897,7 @@ const usedExpenseIds=new Set<string>();
  }
  await restoreLabSettings(backup.appSettings);
  await restoreAsyncStorageSettings(backup.appSettings);
+  await restoreLowStockReportConfigFromBackup(backup.appSettings?.lowStockReportConfig);
   markInventoryResetDone();
  return {patients:patients.length,procedures:procedures.length,inventory:inventory.length,inventoryCategories:inventoryCategories.length,patientImplants:patientImplants.length,expenses:expenses.length,users:users.length,patientHistory:patientHistory.length,inventoryMovements:inventoryMovements.length};
 }
@@ -2128,6 +2129,7 @@ for (const h of backup.patientHistory) {
  }
  await restoreLabSettings(backup.appSettings);
  await restoreAsyncStorageSettings(backup.appSettings);
+  await restoreLowStockReportConfigFromBackup(backup.appSettings?.lowStockReportConfig);
   markInventoryResetDone();
  return stats;
 }
