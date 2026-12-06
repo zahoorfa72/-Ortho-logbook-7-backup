@@ -11,7 +11,7 @@ import appJson from "./app.json";
 export default ({ config }: ConfigContext): ExpoConfig => {
   const base = { ...appJson.expo, ...config } as ExpoConfig;
   const displayName = String(process.env.APP_DISPLAY_NAME || base.name || "Ortho Logbook").trim();
-  const packageId = String(process.env.APP_PACKAGE_ID || "com.zahoorfa72.orthologbook.custom").trim();
+  const packageId = String(process.env.APP_PACKAGE_ID || "com.orthologbook.com").trim();
   const slug = String(process.env.APP_SLUG || "ortho-logbook-custom").trim();
   const iconPath = String(process.env.APP_ICON_PATH || base.icon || "./assets/images/ortho-logo-app-padded.png").trim();
   const adaptiveIconPath = String(process.env.APP_ADAPTIVE_ICON_PATH || (process.env.APP_ICON_PATH ? iconPath : "./assets/images/ortho-logo-app-adaptive.png")).trim();
