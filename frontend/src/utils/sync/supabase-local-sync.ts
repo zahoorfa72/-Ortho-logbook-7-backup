@@ -781,7 +781,25 @@ export function startOrthoCloudSync(workspaceId: string, deviceId: string, role:
     if (AppState.currentState === "active") void runSync(workspaceId, deviceId, userId);
   }, 20_000);
   appStateListener = AppState.addEventListener("change", (state) => {
-    if (state === "active") void runSync(workspaceId, deviceId, userId);
+    if (state === "active") {
+      // A phone can suspend networking while this app is in the background.
+      // Resume token refresh first, repair a nearly-expired session if needed,
+      // then immediately run the incremental sync. Never clear the cached
+      // workspace just because the first foreground request races token refresh.
+      void (async () => {
+        try {
+          const { data } = await supabase.auth.getSession();
+          const expiresAt = Number(data.session?.expires_at || 0);
+          if (data.session && expiresAt > 0 && expiresAt <= Math.floor(Date.now() / 1000) + 60) {
+            const refreshed = await supabase.auth.refreshSession();
+            if (refreshed.error) console.warn("[ortho-supabase-sync] foreground token refresh deferred:", refreshed.error.message);
+          }
+        } catch (error) {
+          console.warn("[ortho-supabase-sync] foreground session check deferred:", error);
+        }
+        if (runningWorkspace === workspaceId) await runSync(workspaceId, deviceId, userId);
+      })();
+    }
   });
 }
 
