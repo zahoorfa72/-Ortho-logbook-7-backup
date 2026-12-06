@@ -604,7 +604,6 @@ async function listPatients(options?: { includePhotos?: boolean; date?: string }
   const patients = rows.map((r) => fromPatient(r));
   if (patients.length) {
     const ids = patients.map((p) => p.id);
-    const placeholders = ids.map(() => "?").join(",");
     // Keep each IN clause below SQLite's bind-variable limit. Large clinics
     // can have more than 999 patient IDs, which otherwise makes the whole
     // Logbook query fail even though the patient rows themselves are valid.
