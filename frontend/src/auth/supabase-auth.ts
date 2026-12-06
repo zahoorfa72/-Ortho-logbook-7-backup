@@ -235,15 +235,18 @@ export async function resumeOrthoCloudSession(identity: LocalCloudIdentity): Pro
 function applyCloudMembershipToLocalUser(email: string, membership: any) {
   if (!membership) return;
   try {
-    db.runSync(
-      "UPDATE users SET role=?,can_edit_patients=?,full_app_access=? WHERE lower(email)=?",
-      [
-        membership.role,
-        membership.can_edit_patients ? 1 : 0,
-        membership.full_app_access ? 1 : 0,
-        email.trim().toLowerCase(),
-      ],
-    );
+    const previousSuppression = db.getFirstSync<any>("SELECT value FROM app_meta WHERE key='ortho_sync_suppressed'")?.value;
+    db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES('ortho_sync_suppressed','1')");
+    try {
+      const canEdit = membership.can_edit_patients ? 1 : 0;
+      const fullAccess = membership.full_app_access ? 1 : 0;
+      db.runSync(
+        "UPDATE users SET role=?,can_edit_patients=?,full_app_access=? WHERE lower(email)=? AND (COALESCE(role,'')<>? OR COALESCE(can_edit_patients,-1)<>? OR COALESCE(full_app_access,-1)<>?)",
+        [membership.role, canEdit, fullAccess, email.trim().toLowerCase(), membership.role, canEdit, fullAccess],
+      );
+    } finally {
+      db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES('ortho_sync_suppressed',?)", [previousSuppression === "1" ? "1" : "0"]);
+    }
   } catch (error) {
     console.warn("[supabase-auth] local role cache refresh deferred:", error);
   }
