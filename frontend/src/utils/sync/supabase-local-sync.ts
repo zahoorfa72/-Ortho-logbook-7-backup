@@ -796,7 +796,7 @@ export function startOrthoCloudSync(workspaceId: string, deviceId: string, role:
   });
   pollTimer = setInterval(() => {
     if (AppState.currentState === "active") void runSync(workspaceId, deviceId, userId);
-  }, 20_000);
+  }, 30_000);
   appStateListener = AppState.addEventListener("change", (state) => {
     if (state === "active") {
       // A phone can suspend networking while this app is in the background.
