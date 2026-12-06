@@ -8,7 +8,6 @@ import { storage } from "@/src/utils/storage";
 import { db } from "@/src/db/database";
 import { checkSupabaseReachability } from "@/src/lib/supabase";
 import { refreshOrthoCloudSync } from "@/src/utils/sync/supabase-local-sync";
-import { getPendingPatientImagePdfUploadCount } from "@/src/utils/storage/google-drive";
 
 type CloudStatus = "connected" | "upload_pending" | "waiting_for_approval" | "email_confirmation_required" | "waiting_for_admin_invitation" | "offline_or_unavailable" | "";
 
@@ -26,7 +25,6 @@ export function SupabaseSyncStatus() {
   const [blockedPayloadCount, setBlockedPayloadCount] = useState(0);
   const [queuedCount, setQueuedCount] = useState(0);
   const [submittedCount, setSubmittedCount] = useState(0);
-  const [pendingPdfCount, setPendingPdfCount] = useState(0);
   const connectionCheckInFlight = useRef(false);
 
   const refresh = useCallback(async () => {
@@ -51,10 +49,6 @@ export function SupabaseSyncStatus() {
     setBlockedCount(Number(blockedRow?.count || 0));
     setBlockedPayloadCount(Number(blockedPayloadRow?.count || 0));
     setQueuedCount(Number(queuedRow?.count || 0));
-    // Do not trust the legacy secure-storage boolean: older builds could leave
-    // it set forever. Derive the warning from actual unconfirmed PDF archives.
-    const actualPendingPdfs = await getPendingPatientImagePdfUploadCount().catch(() => 0);
-    setPendingPdfCount(actualPendingPdfs);
   }, [user?.id]);
 
   const checkConnection = useCallback(async () => {
@@ -176,10 +170,6 @@ export function SupabaseSyncStatus() {
       : title;
     icon = status === "connected" && hasWorkspace ? "cloud-done-outline" : icon;
     color = status === "connected" && hasWorkspace ? colors.success : color;
-  } else if (pendingPdfCount > 0 && status === "connected" && hasWorkspace) {
-    title = "PDF pending " + pendingPdfCount;
-    icon = "cloud-upload-outline";
-    color = colors.warning;
   }
 
   return (
