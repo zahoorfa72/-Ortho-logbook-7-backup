@@ -37,6 +37,22 @@ const pendingTables = new Set<string>();
 let lastBackupSuccessAt = 0;
 let pendingWriteQueue: Promise<void> = Promise.resolve();
 let retryAttempt = 0;
+// The SQLite change listener fires for every row write, including bulk
+// restore/sync transactions. Reading app_meta synchronously on every event
+// puts a DB round-trip on the JS thread per write. Cache the suppression
+// flag briefly: restore/sync transactions hold it at "1" for their whole
+// duration, so a 500 ms cache still sees them, and a normal edit flips it
+// back well before the 1.2-1.8 s backup debounce fires.
+let cachedSuppression: { value: boolean; at: number } | null = null;
+const SUPPRESSION_CACHE_MS = 500;
+function isSyncSuppressed(): boolean {
+  const now = Date.now();
+  if (cachedSuppression && now - cachedSuppression.at < SUPPRESSION_CACHE_MS) return cachedSuppression.value;
+  let value = false;
+  try { value = db.getFirstSync<any>("SELECT value FROM app_meta WHERE key='ortho_sync_suppressed'")?.value === "1"; } catch {}
+  cachedSuppression = { value, at: now };
+  return value;
+}
 const BACKGROUND_SYNC_TASK = "ortho-logbook-drive-backup";
 const inFlightTables = new Set<string>();
 let backgroundTaskRegistered = false;
@@ -115,13 +131,24 @@ async function loadPendingTables() {
 
 function scheduleBackup(tableName?: string) {
   if (disposed) return;
+  // A bulk write fires the change listener once per row. Persisting the
+  // pending-table snapshot and resetting the debounce timer on every one of
+  // those events queues an AsyncStorage write per row and keeps pushing the
+  // backup further out. If nothing new was added and a timer is already
+  // pending, the queued backup already covers this table.
+  let addedNew = false;
   if (tableName) {
+    if (!pendingTables.has(tableName)) addedNew = true;
     pendingTables.add(tableName);
     if (INVENTORY_RELATED_TABLES.has(tableName)) {
-      for (const related of INVENTORY_RELATED_TABLES) pendingTables.add(related);
+      for (const related of INVENTORY_RELATED_TABLES) {
+        if (!pendingTables.has(related)) addedNew = true;
+        pendingTables.add(related);
+      }
     }
     retryAttempt = 0;
   }
+  if (!addedNew && timer) return;
   void persistPendingTables();
   if (!pendingTables.size || uploading) return;
   if (!tableName && lastBackupSuccessAt && Date.now() - lastBackupSuccessAt < 90_000) {
@@ -287,8 +314,7 @@ export function startAutomaticDriveBackup() {
     // SQLite edits directly while ignoring bulk restore/import transactions.
     if (entityType === "users") {
       try {
-        const suppressed = db.getFirstSync<any>("SELECT value FROM app_meta WHERE key='ortho_sync_suppressed'")?.value;
-        if (suppressed !== "1") scheduleBackup("users");
+        if (!isSyncSuppressed()) scheduleBackup("users");
       } catch { scheduleBackup("users"); }
       return;
     }
@@ -297,8 +323,7 @@ export function startAutomaticDriveBackup() {
     // records does not enqueue hundreds of backup writes or compete with the
     // restore transaction on the UI thread.
     try {
-      const suppressed = db.getFirstSync<any>("SELECT value FROM app_meta WHERE key='ortho_sync_suppressed'")?.value;
-      if (suppressed === "1") return;
+      if (isSyncSuppressed()) return;
     } catch {}
     // Actual SQLite table changes, not Supabase outbox IDs, are the source of
     // truth for Drive backup scheduling. Some local edits intentionally bypass
