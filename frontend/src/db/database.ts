@@ -193,6 +193,10 @@ export function initializeDatabase(options?: { skipInventoryReset?: boolean }) {
     CREATE INDEX IF NOT EXISTS idx_inventory_size ON inventory(size);
     CREATE INDEX IF NOT EXISTS idx_inventory_movements_item ON inventory_movements(inventory_id, created_at);
   `);
+  // Startup schema upgrades and one-time repairs are not user edits. Existing
+  // SQLite sync triggers must stay muted for the entire migration pass so
+  // simply opening the app never creates approval requests or Drive backups.
+  db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES('ortho_sync_suppressed','1')");
   // Non-destructive migration for databases created by older builds.
   addColumn("patients", "photo_uri", "TEXT");
   addColumn("patients", "implant_id", "TEXT");
@@ -295,6 +299,8 @@ export function initializeDatabase(options?: { skipInventoryReset?: boolean }) {
   initializeOrthoSyncOutbox();
   try { mergeDuplicateInventoryVariants(); } catch {}
   try { recoverMissingStockReceiptsFromMovements(); } catch {}
+  // From this point onward only explicit application mutations are tracked.
+  db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES('ortho_sync_suppressed','0')");
 }
 
 type OrthoSyncTable = { name: string; key: string[]; omit?: string[] };
@@ -401,8 +407,8 @@ function mergeDuplicateInventoryVariants() {
 }
 
 function initializeOrthoSyncOutbox() {
-  // Never leave change triggers permanently muted after a partial seed/crash.
-  try { db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES('ortho_sync_suppressed','0')"); } catch {}
+  // Preserve the startup migration suppression flag. The caller re-enables
+  // change tracking only after all schema upgrades and one-time repairs finish.
   db.execSync(`
     CREATE TABLE IF NOT EXISTS ortho_sync_outbox (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
