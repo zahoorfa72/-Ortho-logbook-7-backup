@@ -204,19 +204,13 @@ async function runBackup(options: { verifyPatientPdfs?: boolean } = {}): Promise
     return false;
   } finally {
     uploading = false;
-    if (pendingTables.size && !disposed && !backupPaused) {
+    // Keep retrying queued backup data automatically. Back off to five minutes
+    // after repeated failures, but never abandon the queue or require a screen reopen.
+    if (pendingTables.size && !disposed) {
       if (timer) clearTimeout(timer);
-      if (!refreshRequested && retryAttempt >= 6) {
-        setDriveSyncState({
-          phase: "error",
-          updates: pendingTables.size,
-          message: "Drive backup paused after several failures · reopen the app or tap refresh to retry · local data is safe",
-        });
-      } else {
-        const delay = refreshRequested ? 0 : retryAttempt > 0 ? Math.min(300000, 30000 * (2 ** (retryAttempt - 1))) : DEBOUNCE_MS;
-        refreshRequested = false;
-        timer = setTimeout(() => { timer = null; void runBackup(); }, delay);
-      }
+      const delay = refreshRequested ? 0 : retryAttempt > 0 ? Math.min(300000, 30000 * (2 ** (retryAttempt - 1))) : DEBOUNCE_MS;
+      refreshRequested = false;
+      timer = setTimeout(() => { timer = null; void runBackup(); }, delay);
     }
   }
 }
