@@ -24,30 +24,22 @@ const WORKSPACE_KEY = "ortho_supabase_workspace_id_v1";
 
 /** Resolve workspace id from secure storage or the live Supabase membership. */
 export async function resolveOrthoWorkspaceId(): Promise<string> {
-  try {
-    const cached = String(await storage.secureGet(WORKSPACE_KEY, "") || "").trim();
-    if (cached) return cached;
-  } catch {}
+  let cached = "";
+  try { cached = String(await storage.secureGet(WORKSPACE_KEY, "") || "").trim(); } catch {}
   try {
     const { data: sessionData } = await supabase.auth.getSession();
     const userId = sessionData.session?.user?.id;
-    if (!userId) return "";
-    const { data: membership } = await supabase
-      .from("workspace_members")
-      .select("workspace_id")
-      .eq("user_id", userId)
-      .eq("active", true)
-      .limit(1)
-      .maybeSingle();
+    if (!userId) return cached;
+    const membership = await getPreferredWorkspaceMembership(userId, cached);
     const workspaceId = membership?.workspace_id ? String(membership.workspace_id).trim() : "";
     if (workspaceId) {
-      try { await storage.secureSet(WORKSPACE_KEY, workspaceId); } catch {}
+      if (workspaceId !== cached) await storage.secureSet(WORKSPACE_KEY, workspaceId);
       return workspaceId;
     }
   } catch (error) {
     console.warn("[supabase-auth] resolveOrthoWorkspaceId failed:", error);
   }
-  return "";
+  return cached;
 }
 
 const DEVICE_KEY_PREFIX = "ortho_supabase_device_id_v1:";
