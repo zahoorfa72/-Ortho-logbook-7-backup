@@ -291,6 +291,16 @@ export function startAutomaticDriveBackup() {
     const entityType = String(event?.tableName || "");
     const changedTable = tableMap[entityType];
     if (!changedTable) return;
+    // User profiles are deliberately excluded from the shared-record approval
+    // outbox, but they still belong in the local/Drive backup. Detect their real
+    // SQLite edits directly while ignoring bulk restore/import transactions.
+    if (entityType === "users") {
+      try {
+        const suppressed = db.getFirstSync<any>("SELECT value FROM app_meta WHERE key='ortho_sync_suppressed'")?.value;
+        if (suppressed !== "1") scheduleBackup("users");
+      } catch { scheduleBackup("users"); }
+      return;
+    }
     const latestId = latestOutboxId(entityType);
     const previousId = lastObservedOutboxIds.get(entityType) ?? latestId;
     lastObservedOutboxIds.set(entityType, latestId);
