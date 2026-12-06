@@ -49,15 +49,15 @@ export async function listOrthoWorkspaceMembers(workspaceId: string): Promise<Or
 }
 
 export async function listOrthoPendingInvitations(workspaceId: string): Promise<Array<{
-  id: string; email: string; role: OrthoRole; can_edit_patients: boolean; full_app_access: boolean; active: boolean; created_at: string;
+  id: string; email: string; role: OrthoRole; can_edit_patients: boolean; full_app_access: boolean; active: boolean; approved: boolean; created_at: string;
 }>> {
   const { data, error } = await supabase
     .from("workspace_invitations")
-    .select("id,email,role,can_edit_patients,full_app_access,active,created_at")
+    .select("id,email,role,can_edit_patients,full_app_access,active,approved,created_at")
     .eq("workspace_id", workspaceId)
     .is("accepted_at", null)
     .order("created_at", { ascending: true });
-  return unwrap((data ?? []) as Array<{ id: string; email: string; role: OrthoRole; can_edit_patients: boolean; full_app_access: boolean; active: boolean; created_at: string }>, error);
+  return unwrap((data ?? []) as Array<{ id: string; email: string; role: OrthoRole; can_edit_patients: boolean; full_app_access: boolean; active: boolean; approved: boolean; created_at: string }>, error);
 }
 
 export async function addOrthoWorkspaceMember(input: {
@@ -125,7 +125,17 @@ export async function setOrthoWorkspaceMemberActiveByEmail(
   if (error) throw new Error(error.message);
 }
 
+export async function approveOrthoWorkspaceInvitation(invitationId: string): Promise<string> {
+  const { data, error } = await supabase.rpc("approve_workspace_invitation", {
+    p_invitation_id: invitationId,
+  });
+  if (error) throw new Error(error.message);
+  return String(data);
+}
+
 export async function acceptOrthoWorkspaceInvitation(): Promise<string | null> {
+  // Kept for backwards compatibility with older call sites. The server now
+  // rejects self-acceptance; only an administrator can approve membership.
   const { data, error } = await supabase.rpc("accept_workspace_invitation");
   if (error) throw new Error(error.message);
   return data ? String(data) : null;
