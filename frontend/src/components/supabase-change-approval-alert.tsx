@@ -143,7 +143,9 @@ export function SupabaseChangeApprovalAlert() {
     }).catch((error) => {
       console.warn("[supabase-approval] realtime subscription deferred; polling remains active:", error);
     });
-    const timer = setInterval(() => { void checkRequests(); }, 15_000);
+    // Realtime delivers prompt updates; this slower poll is only a recovery
+    // path for a dropped realtime connection, not the primary notification path.
+    const timer = setInterval(() => { void checkRequests(); }, 60_000);
     const subscription = AppState.addEventListener("change", state => {
       if (state === "active") void checkRequests();
     });
