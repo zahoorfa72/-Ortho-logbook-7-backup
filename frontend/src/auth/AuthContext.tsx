@@ -5,13 +5,17 @@ import { queryClient } from "@/src/query-client";
 import { storage } from "@/src/utils/storage";
 import { db, initializeDatabase } from "@/src/db/database";
 import { linkOrthoLocalAccountToCloud, resumeOrthoCloudSession, signInOrthoCloudUser, logoutOrthoCloudSession } from "@/src/auth/supabase-auth";
+import { supabase, ORTHO_SUPABASE_CONFIGURED } from "@/src/lib/supabase";
 
 export type User = { id: string; email: string; name: string; role: "admin" | "doctor" | "staff"; canEditPatients: boolean; fullAppAccess: boolean };
 type AuthState = {
   user: User | null; initializing: boolean;
   login: (email: string, password: string) => Promise<void>;
-  signup: (name: string, email: string, password: string) => Promise<string>;
-  resetPassword: (email: string, recoveryCode: string, newPassword: string) => Promise<void>;
+  signup: (name: string, email: string, password: string) => Promise<void>;
+  resendSignupOtp: (email: string) => Promise<void>;
+  verifySignupOtp: (name: string, email: string, password: string, token: string) => Promise<void>;
+  sendPasswordResetOtp: (email: string) => Promise<void>;
+  resetPasswordWithOtp: (email: string, token: string, newPassword: string) => Promise<void>;
   logout: () => Promise<void>;
 };
 const AuthContext = createContext<AuthState | undefined>(undefined);
@@ -94,22 +98,77 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [user?.id, user?.role, user?.canEditPatients, user?.fullAppAccess]);
 
   const signup = async (name: string, email: string, password: string) => {
-    initializeDatabase();
-    ensureFullAppAccessColumn();
     const cleanName = name.trim();
     const cleanEmail = email.trim().toLowerCase();
     if (!cleanName || !cleanEmail || password.length < 6) throw new Error("Name, email, and a password of at least 6 characters are required.");
-    if (db.getFirstSync<any>("SELECT id FROM users LIMIT 1")) throw new Error("An administrator already exists. Ask your administrator to create an account for you.");
-    if (db.getFirstSync<any>("SELECT id FROM users WHERE email=? LIMIT 1",[cleanEmail])) throw new Error("An account with this email already exists.");
-    const userId=id(), salt=id(), recoveryCode=String(Math.floor(10000000+Math.random()*90000000));
-    const passwordHash=await hashPassword(password,salt);
-    db.runSync(`INSERT INTO users (id,email,name,password_hash,recovery_code,role,can_edit_patients,full_app_access,created_at) VALUES (?,?,?,?,?,?,?,?,?)`,
-      [userId,cleanEmail,cleanName,`${salt}:${passwordHash}`,recoveryCode,"admin",1,1,new Date().toISOString()]);
-    await storage.secureSet(CURRENT_USER_KEY,userId);
-    setUser({id:userId,email:cleanEmail,name:cleanName,role:"admin",canEditPatients:true,fullAppAccess:true});
-    // Cloud linking is best-effort: a new install can still be set up offline.
-    void linkOrthoLocalAccountToCloud({ email: cleanEmail, name: cleanName, role: "admin" }, password);
-    return recoveryCode;
+    if (!ORTHO_SUPABASE_CONFIGURED) throw new Error("Email verification requires the connected Supabase project. This build is not configured for cloud authentication.");
+    initializeDatabase();
+    ensureFullAppAccessColumn();
+    if (db.getFirstSync<any>("SELECT id FROM users WHERE role='admin' AND disabled=0 LIMIT 1")) throw new Error("An administrator already exists. Ask your administrator for an account.");
+    const { data, error } = await supabase.auth.signUp({ email: cleanEmail, password, options: { data: { display_name: cleanName } } });
+    if (error) throw error;
+    if (!data.user) throw new Error("Supabase did not create the account. Please try again.");
+    // Do not create a local admin or enter the app until the email OTP is verified.
+  };
+
+  const resendSignupOtp = async (email: string) => {
+    if (!ORTHO_SUPABASE_CONFIGURED) throw new Error("Supabase email verification is not configured in this build.");
+    const { error } = await supabase.auth.resend({ type: "signup", email: email.trim().toLowerCase() });
+    if (error) throw error;
+  };
+
+  const verifySignupOtp = async (name: string, email: string, password: string, token: string) => {
+    const cleanEmail = email.trim().toLowerCase();
+    const cleanName = name.trim();
+    const code = token.replace(/\\s/g, "");
+    if (!/^\\d{6}$/.test(code)) throw new Error("Enter the six-digit code sent to your email.");
+    const { data, error } = await supabase.auth.verifyOtp({ email: cleanEmail, token: code, type: "signup" });
+    if (error) throw error;
+    if (!data.user || !data.session) throw new Error("Email verification did not return a signed-in account. Request a new code and try again.");
+    initializeDatabase();
+    ensureFullAppAccessColumn();
+    if (db.getFirstSync<any>("SELECT id FROM users WHERE role='admin' AND disabled=0 LIMIT 1")) {
+      await supabase.auth.signOut();
+      throw new Error("An administrator already exists on this device. Sign in instead.");
+    }
+    const userId = data.user.id;
+    const salt = id();
+    const passwordHash = await hashPassword(password, salt);
+    db.runSync(
+      "INSERT OR REPLACE INTO users (id,email,name,password_hash,recovery_code,role,can_edit_patients,full_app_access,disabled,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+      [userId, cleanEmail, cleanName, salt + ":" + passwordHash, null, "admin", 1, 1, 0, new Date().toISOString()],
+    );
+    await storage.secureSet(CURRENT_USER_KEY, userId);
+    const u: User = { id: userId, email: cleanEmail, name: cleanName, role: "admin", canEditPatients: true, fullAppAccess: true };
+    setUser(u);
+    await linkOrthoLocalAccountToCloud({ email: cleanEmail, name: cleanName, role: "admin" }, password);
+  };
+
+  const sendPasswordResetOtp = async (email: string) => {
+    if (!ORTHO_SUPABASE_CONFIGURED) throw new Error("Password recovery requires the connected Supabase project.");
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail) throw new Error("Enter your registered email address.");
+    const { error } = await supabase.auth.resetPasswordForEmail(cleanEmail);
+    if (error) throw error;
+  };
+
+  const resetPasswordWithOtp = async (email: string, token: string, newPassword: string) => {
+    const cleanEmail = email.trim().toLowerCase();
+    const code = token.replace(/\\s/g, "");
+    if (!/^\\d{6}$/.test(code)) throw new Error("Enter the six-digit recovery code.");
+    if (newPassword.length < 6) throw new Error("Password must be at least 6 characters.");
+    const { data, error } = await supabase.auth.verifyOtp({ email: cleanEmail, token: code, type: "recovery" });
+    if (error) throw error;
+    if (!data.user) throw new Error("Recovery verification failed. Request a new code.");
+    const { error: updateError } = await supabase.auth.updateUser({ password: newPassword });
+    if (updateError) throw updateError;
+    const local = db.getFirstSync<any>("SELECT id FROM users WHERE lower(email)=? AND disabled=0 LIMIT 1", [cleanEmail]);
+    if (local?.id) {
+      const salt = id();
+      const passwordHash = await hashPassword(newPassword, salt);
+      db.runSync("UPDATE users SET password_hash=? WHERE id=?", [salt + ":" + passwordHash, local.id]);
+    }
+    await supabase.auth.signOut();
   };
 
   const login = async (email:string,password:string) => {
@@ -188,6 +247,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   const logout = async () => { await logoutOrthoCloudSession(); await storage.secureRemove(CURRENT_USER_KEY); setUser(null); queryClient.clear(); };
-  return <AuthContext.Provider value={{user,initializing,login,signup,resetPassword,logout}}>{children}</AuthContext.Provider>;
+  return <AuthContext.Provider value={{user,initializing,login,signup,resendSignupOtp,verifySignupOtp,sendPasswordResetOtp,resetPasswordWithOtp,logout}}>{children}</AuthContext.Provider>;
 }
 export function useAuth(){ const ctx=useContext(AuthContext); if(!ctx) throw new Error("useAuth must be used within AuthProvider"); return ctx; }
