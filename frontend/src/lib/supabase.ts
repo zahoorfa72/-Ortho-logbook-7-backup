@@ -1,4 +1,5 @@
 import { createClient } from "@supabase/supabase-js";
+import { AppState } from "react-native";
 import * as SecureStore from "expo-secure-store";
 
 // This repository is connected to the Ortho Logbook Supabase project.
@@ -33,6 +34,23 @@ export const supabase = createClient(CLIENT_URL, CLIENT_KEY, {
   realtime: {
     params: { eventsPerSecond: 10 },
   },
+});
+
+// React Native can suspend timers while the app is backgrounded. Explicitly
+// pause Supabase token refresh in background and restart it as soon as the app
+// returns, so the saved session does not become stale and force workspace
+// reconnection after every app switch.
+if (AppState.currentState === "active") {
+  void supabase.auth.startAutoRefresh();
+} else {
+  void supabase.auth.stopAutoRefresh();
+}
+AppState.addEventListener("change", (state) => {
+  if (state === "active") {
+    void supabase.auth.startAutoRefresh();
+  } else {
+    void supabase.auth.stopAutoRefresh();
+  }
 });
 
 /** Checks that this phone can actually reach the configured Supabase service. */

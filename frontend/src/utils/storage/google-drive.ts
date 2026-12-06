@@ -3225,25 +3225,45 @@ async function backupIncrementalToGoogleDriveUnlocked(changedTables: string[], o
   // H1 = Jan-Jun, H2 = Jul-Dec. Master name comes from sixMonthMasterName().
   const LAST_JOURNAL_FINGERPRINT_KEY = "ortho_drive_last_journal_fp_v1";
   const fingerprintDelta = (payload: any): string => {
-    try {
-      // Include row content, not only ids. A second edit to the same patient or
-      // inventory row must not look identical and skip upload as "no changes".
-      const tables = Array.isArray(payload?.changedTables) ? payload.changedTables.slice().sort() : [];
-      const parts: string[] = [String(payload?._baselineKey || ""), tables.join(",")];
-      for (const table of tables) {
-        const rows = Array.isArray(payload?.[table]) ? payload[table] : [];
-        parts.push(table + ":" + rows.length);
-        const deleted = Array.isArray(payload?.deletedIds?.[table]) ? payload.deletedIds[table] : [];
-        parts.push("del:" + deleted.join(","));
-        const slice = rows.slice(0, 50).map((row: any) => {
-          try { return JSON.stringify(row); } catch { return String(row?.id ?? ""); }
-        });
-        parts.push(slice.join("||"));
+    // Fingerprint every changed row and settings payload. The old code only
+    // inspected the first 50 rows and omitted branding/appSettings values;
+    // after 50 rows (or any settings edit) real changes could be reported as
+    // "no changes" and never reach Google Drive.
+    const tables = Array.isArray(payload?.changedTables) ? payload.changedTables.slice().sort() : [];
+    const parts: string[] = [
+      String(payload?._baselineKey || ""),
+      tables.join(","),
+      JSON.stringify(Array.isArray(payload?.fullTables) ? payload.fullTables.slice().sort() : []),
+    ];
+    for (const table of tables) {
+      if (table === "branding" || table === "appSettings") {
+        parts.push(table + ":" + stableFingerprintJson(payload?.[table] ?? null));
+        continue;
       }
-      return parts.join("|");
-    } catch {
-      return String(Date.now());
+      const rows = Array.isArray(payload?.[table]) ? payload[table] : [];
+      parts.push(table + ":" + rows.length);
+      for (const row of rows) parts.push(stableFingerprintJson(row));
+      const deleted = Array.isArray(payload?.deletedIds?.[table]) ? payload.deletedIds[table].map(String).sort() : [];
+      parts.push("deleted:" + deleted.join(","));
     }
+    // Hash the complete deterministic content rather than storing a huge
+    // fingerprint in AsyncStorage. FNV-1a is used only for duplicate detection;
+    // the Drive upload is still verified independently after transfer.
+    const source = parts.join("|");
+    let hash = 2166136261;
+    for (let i = 0; i < source.length; i++) {
+      hash ^= source.charCodeAt(i);
+      hash = Math.imul(hash, 16777619);
+    }
+    return "fnv1a-" + (hash >>> 0).toString(16) + "-" + source.length;
+  };
+  const stableFingerprintJson = (value: any): string => {
+    if (Array.isArray(value)) return "[" + value.map(stableFingerprintJson).join(",") + "]";
+    if (value && typeof value === "object") {
+      return "{" + Object.keys(value).sort().filter(key => value[key] !== undefined)
+        .map(key => JSON.stringify(key) + ":" + stableFingerprintJson(value[key])).join(",") + "}";
+    }
+    return JSON.stringify(value);
   };
 
   if (delta && delta._rowDelta === true) {
