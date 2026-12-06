@@ -17,10 +17,11 @@ BEGIN
     w.created_at ASC
   LIMIT 1;
 
+  -- A brand-new Supabase project has no workspace yet. That is a valid
+  -- first-install state; only consolidate when at least one workspace exists.
   IF v_primary IS NULL THEN
-    RAISE EXCEPTION 'No Ortho Logbook workspace exists; refusing to create or delete one during consolidation.';
-  END IF;
-
+    RAISE NOTICE 'No Ortho Logbook workspace exists yet; skipping consolidation on fresh install.';
+  ELSE
   FOR v_source IN
     SELECT id FROM ortho_logbook.workspaces WHERE id <> v_primary ORDER BY created_at
   LOOP
@@ -114,6 +115,7 @@ BEGIN
 
   IF (SELECT count(*) FROM ortho_logbook.workspaces) <> 1 THEN
     RAISE EXCEPTION 'Workspace consolidation did not result in exactly one workspace.';
+  END IF;
   END IF;
 END
 $merge$;
