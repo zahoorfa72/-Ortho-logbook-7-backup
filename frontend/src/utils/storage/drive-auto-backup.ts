@@ -34,24 +34,19 @@ let disposed = false;
 let initialized = false;
 let pendingTablesLoadPromise: Promise<void> | null = null;
 const pendingTables = new Set<string>();
-let lastBackupSuccessAt = 0;
 let pendingWriteQueue: Promise<void> = Promise.resolve();
 let retryAttempt = 0;
-// The SQLite change listener fires for every row write, including bulk
-// restore/sync transactions. Reading app_meta synchronously on every event
-// puts a DB round-trip on the JS thread per write. Cache the suppression
-// flag briefly: restore/sync transactions hold it at "1" for their whole
-// duration, so a 500 ms cache still sees them, and a normal edit flips it
-// back well before the 1.2-1.8 s backup debounce fires.
-let cachedSuppression: { value: boolean; at: number } | null = null;
-const SUPPRESSION_CACHE_MS = 500;
-function isSyncSuppressed(): boolean {
-  const now = Date.now();
-  if (cachedSuppression && now - cachedSuppression.at < SUPPRESSION_CACHE_MS) return cachedSuppression.value;
-  let value = false;
-  try { value = db.getFirstSync<any>("SELECT value FROM app_meta WHERE key='ortho_sync_suppressed'")?.value === "1"; } catch {}
-  cachedSuppression = { value, at: now };
-  return value;
+// The SQLite change listener used to drop an edit outright whenever this
+// flag read "1" at event time, and PR #13 cached that read for 500 ms. A
+// write that lands during a restore/sync window — or while the flag is stale
+// — was therefore lost forever: nothing was queued and nothing retried it.
+// The listener now never reads the flag at all. Every change is queued, and
+// the suppression check happens once per upload attempt in runBackup(),
+// where a suppressed run keeps the queue and retries later. That also makes
+// the per-row app_meta read (the reason for the PR #13 cache) unnecessary,
+// so the cache is gone: no DB round-trip happens on the listener hot path.
+function readSyncSuppressed(): boolean {
+  try { return db.getFirstSync<any>("SELECT value FROM app_meta WHERE key='ortho_sync_suppressed'")?.value === "1"; } catch { return false; }
 }
 const BACKGROUND_SYNC_TASK = "ortho-logbook-drive-backup";
 const inFlightTables = new Set<string>();
@@ -151,9 +146,13 @@ function scheduleBackup(tableName?: string) {
   if (!addedNew && timer) return;
   void persistPendingTables();
   if (!pendingTables.size || uploading) return;
-  if (!tableName && lastBackupSuccessAt && Date.now() - lastBackupSuccessAt < 90_000) {
-    return;
-  }
+  // No time-based guard here: scheduleBackup() with no table is only called
+  // when pendingTables is non-empty (foreground return, start-up, retry), so
+  // there is real unsent work. Skipping it because a backup succeeded in the
+  // last 90 s stranded that work with no timer and no reschedule — the next
+  // edit to an already-queued table adds nothing new, so nothing ever woke
+  // the queue again. A redundant run is cheap: the incremental export diffs
+  // against the local cache and reports "skipped" without uploading.
   if (timer) clearTimeout(timer);
   setDriveSyncState({ phase: "waiting", updates: pendingTables.size, message: "Checking whether saved data changed…" });
   const inventoryTouched = Array.from(pendingTables).some((name) => INVENTORY_RELATED_TABLES.has(name));
@@ -167,10 +166,18 @@ function runBackupAfterInteractions(options: { verifyPatientPdfs?: boolean } = {
   if (disposed) return;
   // Never start a foreground JS/SQLite snapshot while Android is backgrounding
   // the app. Doing so can leave the JS thread busy when the user returns and
-  // make the whole navigation stack appear frozen. The durable queue remains
-  // persisted; resume will schedule it again and OS BackgroundTask can run it
-  // when the platform grants background execution time.
-  if (AppState.currentState !== "active") return;
+  // make the whole navigation stack appear frozen.
+  //
+  // The old code returned silently here — but the debounce timer was already
+  // cleared before this call, so the queued tables sat with no timer and no
+  // reschedule. Re-arm a short retry instead; the AppState "active" listener
+  // is the normal resume path and this is the safety net for states that
+  // never produce another event. The retry is a no-op when the queue drains.
+  if (AppState.currentState !== "active") {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => { timer = null; runBackupAfterInteractions(options); }, 5000);
+    return;
+  }
   InteractionManager.runAfterInteractions(() => {
     if (!disposed && AppState.currentState === "active") void runBackup(options);
   });
@@ -183,6 +190,23 @@ async function runBackup(options: { verifyPatientPdfs?: boolean } = {}): Promise
   if (!getConnectedGoogleAccount()) await restoreGoogleAccountSilently();
   if (!getConnectedGoogleAccount()) {
     setDriveSyncState({ phase: "waiting", updates: pendingTables.size, message: "Backup waiting for Google Drive sign-in · changes are safe on this phone" });
+    return false;
+  }
+  // Suppression is checked here, once per upload attempt — never in the
+  // change listener. While a restore/sync transaction holds the flag, the
+  // queue is kept (nothing is uploaded, nothing is lost) and a short retry
+  // is armed. A bulk restore therefore still produces no backup traffic,
+  // but an edit that lands in the same window is uploaded once the flag
+  // clears instead of being dropped.
+  if (readSyncSuppressed()) {
+    setDriveSyncState({ phase: "waiting", updates: pendingTables.size, message: "Backup paused while restore/sync is running · changes are safe on this phone" });
+    // Back off (5 s → 60 s cap) so a flag stuck at "1" cannot spin a tight
+    // retry loop while the app stays open. A successful upload resets the
+    // counter; a new edit resets it in scheduleBackup().
+    retryAttempt = Math.min(retryAttempt + 1, 6);
+    const delay = Math.min(60000, 5000 * (2 ** (retryAttempt - 1)));
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => { timer = null; runBackupAfterInteractions(); }, delay);
     return false;
   }
   uploading = true;
@@ -216,8 +240,13 @@ async function runBackup(options: { verifyPatientPdfs?: boolean } = {}): Promise
     retryAttempt = 0;
     batch.forEach((name) => inFlightTables.delete(name));
     if (result?.skipped || result?.journalOnly || result?.completedAt) {
-      lastBackupSuccessAt = Date.now();
       for (const name of batch) pendingTables.delete(name);
+    } else {
+      // A result with no skipped/journalOnly/completedAt marker is not a
+      // confirmed upload. Re-queue the batch instead of silently dropping
+      // it: without this, the "success" branch below would clear the queue
+      // and report success for data that never reached Drive.
+      batch.forEach((name) => pendingTables.add(name));
     }
     await persistPendingTables();
     const completedAt = result.completedAt ? new Date(result.completedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
@@ -311,23 +340,17 @@ export function startAutomaticDriveBackup() {
     if (!changedTable) return;
     // User profiles are deliberately excluded from the shared-record approval
     // outbox, but they still belong in the local/Drive backup. Detect their real
-    // SQLite edits directly while ignoring bulk restore/import transactions.
+    // SQLite edits directly.
     if (entityType === "users") {
-      try {
-        if (!isSyncSuppressed()) scheduleBackup("users");
-      } catch { scheduleBackup("users"); }
+      scheduleBackup("users");
       return;
     }
-    // Restore, startup repair and cloud-apply transactions explicitly suppress
-    // sync tracking. Respect that same guard here so importing hundreds of
-    // records does not enqueue hundreds of backup writes or compete with the
-    // restore transaction on the UI thread.
-    try {
-      if (isSyncSuppressed()) return;
-    } catch {}
-    // Actual SQLite table changes, not Supabase outbox IDs, are the source of
-    // truth for Drive backup scheduling. Some local edits intentionally bypass
-    // the approval outbox but still must be archived to Drive.
+    // Queue every change unconditionally. Restore, startup repair and
+    // cloud-apply transactions set the suppression flag, but a change that
+    // lands while the flag is set must be deferred, not dropped — runBackup()
+    // re-checks the flag before uploading and keeps the queue until it
+    // clears. Checking (and dropping) here was the auto-backup failure: a
+    // single edit during any suppressed window never reached Drive.
     scheduleBackup(changedTable);
   });
   let appStateSubscription: { remove: () => void } | null = null;
@@ -336,11 +359,12 @@ export function startAutomaticDriveBackup() {
       if (state === "active") {
         void retryPendingPatientImagePdfUploads().catch((error) => console.warn("[drive-auto-backup] patient PDF foreground retry deferred:", error));
         if (pendingTables.size) scheduleBackup();
-      } else if (state === "background" || state === "inactive") {
-        if ((pendingTables.size || inFlightTables.size) && !uploading) {
-          scheduleBackup();
-        }
       }
+      // No scheduling while background/inactive: the debounce timer would
+      // fire while backgrounded and runBackupAfterInteractions would only
+      // re-arm it. Foreground return (above), the retry timer in
+      // runBackupAfterInteractions, and the OS BackgroundTask resume the
+      // queue instead.
     });
   } catch {}
   return () => {

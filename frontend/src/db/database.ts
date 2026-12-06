@@ -209,110 +209,118 @@ export function initializeDatabase(options?: { skipInventoryReset?: boolean }) {
   // SQLite sync triggers must stay muted for the entire migration pass so
   // simply opening the app never creates approval requests or Drive backups.
   db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES('ortho_sync_suppressed','1')");
-  // Non-destructive migration for databases created by older builds.
-  addColumn("patients", "photo_uri", "TEXT");
-  addColumn("patients", "implant_id", "TEXT");
-  addColumn("patients", "implant_ii_id", "TEXT");
-  addColumn("inventory", "category", "TEXT");
-  addColumn("inventory", "size", "TEXT");
-  addColumn("inventory", "added_date", "TEXT");
-  addColumn("inventory", "bill_image", "TEXT");
-  addColumn("inventory", "low_stock_since", "TEXT");
-  addColumn("patients", "procedure_ii", "TEXT");
-  addColumn("patients", "photos_json", "TEXT");
-  addColumn("patients", "custom_data_json", "TEXT");
-  addColumn("patients", "created_by", "TEXT");
-  addColumn("patients", "updated_at", "TEXT");
-  addColumn("patients", "updated_by", "TEXT");
-  addColumn("users", "recovery_code", "TEXT");
-  addColumn("users", "role", "TEXT NOT NULL DEFAULT 'doctor'");
-  addColumn("users", "can_edit_patients", "INTEGER NOT NULL DEFAULT 1");
-  addColumn("users", "disabled", "INTEGER NOT NULL DEFAULT 0");
-  // One-time permission migration: existing staff accounts receive patient
-  // add/edit permission, while later administrator permission changes remain intact.
-  const staffPatientPermissionMigration = db.getFirstSync<any>(
-    "SELECT value FROM app_meta WHERE key='staff_patient_edit_permission_v1' LIMIT 1",
-  );
-  if (!staffPatientPermissionMigration) {
-    db.runSync("UPDATE users SET can_edit_patients=1 WHERE LOWER(role)='staff'");
-    db.runSync(
-      "INSERT OR REPLACE INTO app_meta (key,value) VALUES ('staff_patient_edit_permission_v1','1')",
+  try {
+    // Non-destructive migration for databases created by older builds.
+    addColumn("patients", "photo_uri", "TEXT");
+    addColumn("patients", "implant_id", "TEXT");
+    addColumn("patients", "implant_ii_id", "TEXT");
+    addColumn("inventory", "category", "TEXT");
+    addColumn("inventory", "size", "TEXT");
+    addColumn("inventory", "added_date", "TEXT");
+    addColumn("inventory", "bill_image", "TEXT");
+    addColumn("inventory", "low_stock_since", "TEXT");
+    addColumn("patients", "procedure_ii", "TEXT");
+    addColumn("patients", "photos_json", "TEXT");
+    addColumn("patients", "custom_data_json", "TEXT");
+    addColumn("patients", "created_by", "TEXT");
+    addColumn("patients", "updated_at", "TEXT");
+    addColumn("patients", "updated_by", "TEXT");
+    addColumn("users", "recovery_code", "TEXT");
+    addColumn("users", "role", "TEXT NOT NULL DEFAULT 'doctor'");
+    addColumn("users", "can_edit_patients", "INTEGER NOT NULL DEFAULT 1");
+    addColumn("users", "disabled", "INTEGER NOT NULL DEFAULT 0");
+    // One-time permission migration: existing staff accounts receive patient
+    // add/edit permission, while later administrator permission changes remain intact.
+    const staffPatientPermissionMigration = db.getFirstSync<any>(
+      "SELECT value FROM app_meta WHERE key='staff_patient_edit_permission_v1' LIMIT 1",
     );
-  }
-  addColumn("inventory", "category_id", "TEXT");
-  addColumn("inventory", "low_stock_triggered_at", "TEXT");
-  addColumn("inventory_purchase_receipts", "batch_id", "TEXT");
-  addColumn("inventory_purchase_receipts", "description", "TEXT");
-  addColumn("stock_receipts", "attachments_json", "TEXT");
-  // IMPORTANT: older local databases do not have batch_id. Add the column
-  // before creating any index that references it.
-  db.execSync(`CREATE INDEX IF NOT EXISTS idx_inventory_purchase_receipts_batch ON inventory_purchase_receipts(batch_id, created_at)`);
-  addColumn("inventory", "category", "TEXT");
-  addColumn("inventory", "size", "TEXT");
-  migrateInventorySchema();
-  // Preserve each item's configured minimum stock across restarts and upgrades.
-  // New Receive Stock entries already default to 1; explicit 0 values must remain 0.
-  // Startup must be strictly non-destructive. User-created inventory and
-  // categories are persistent local data and must never be seeded, cleaned,
-  // or deleted during an app update.
-  ensureInventoryCategoryLinks();
-  // Definitive fresh Stock portal cutover. Stock reads only stock_receipts.
-  // Never import, copy, or display records from the old Implant Portal or legacy receipt table.
-  const stockPortalFreshStart=db.getFirstSync<any>("SELECT value FROM app_meta WHERE key=? LIMIT 1",[STOCK_PORTAL_FRESH_START_MARKER]);
-  if(!stockPortalFreshStart){
-    db.withTransactionSync(()=>{
-      db.runSync("DELETE FROM stock_receipts");
+    if (!staffPatientPermissionMigration) {
+      db.runSync("UPDATE users SET can_edit_patients=1 WHERE LOWER(role)='staff'");
+      db.runSync(
+        "INSERT OR REPLACE INTO app_meta (key,value) VALUES ('staff_patient_edit_permission_v1','1')",
+      );
+    }
+    addColumn("inventory", "category_id", "TEXT");
+    addColumn("inventory", "low_stock_triggered_at", "TEXT");
+    addColumn("inventory_purchase_receipts", "batch_id", "TEXT");
+    addColumn("inventory_purchase_receipts", "description", "TEXT");
+    addColumn("stock_receipts", "attachments_json", "TEXT");
+    // IMPORTANT: older local databases do not have batch_id. Add the column
+    // before creating any index that references it.
+    db.execSync(`CREATE INDEX IF NOT EXISTS idx_inventory_purchase_receipts_batch ON inventory_purchase_receipts(batch_id, created_at)`);
+    addColumn("inventory", "category", "TEXT");
+    addColumn("inventory", "size", "TEXT");
+    migrateInventorySchema();
+    // Preserve each item's configured minimum stock across restarts and upgrades.
+    // New Receive Stock entries already default to 1; explicit 0 values must remain 0.
+    // Startup must be strictly non-destructive. User-created inventory and
+    // categories are persistent local data and must never be seeded, cleaned,
+    // or deleted during an app update.
+    ensureInventoryCategoryLinks();
+    // Definitive fresh Stock portal cutover. Stock reads only stock_receipts.
+    // Never import, copy, or display records from the old Implant Portal or legacy receipt table.
+    const stockPortalFreshStart=db.getFirstSync<any>("SELECT value FROM app_meta WHERE key=? LIMIT 1",[STOCK_PORTAL_FRESH_START_MARKER]);
+    if(!stockPortalFreshStart){
+      db.withTransactionSync(()=>{
+        db.runSync("DELETE FROM stock_receipts");
+        db.runSync("DELETE FROM inventory_purchase_receipts");
+        db.runSync("DELETE FROM implant_records");
+        db.runSync("INSERT OR REPLACE INTO app_meta (key,value) VALUES (?,?)",[STOCK_PORTAL_FRESH_START_MARKER,"done"]);
+      });
+    }
+    // Definitive one-time cutover: Receive Stock owns receipt history.
+    // Remove every legacy receipt-history row and old Implant Portal detail row.
+    // IMPORTANT: aggregate inventory quantities are preserved.
+    const freshStart=db.getFirstSync<any>("SELECT value FROM app_meta WHERE key=? LIMIT 1",[RECEIVE_STOCK_FRESH_START_MARKER]);
+    if(!freshStart){
+      db.withTransactionSync(()=>{
+        db.runSync("DELETE FROM inventory_purchase_receipts");
+        db.runSync("DELETE FROM implant_records");
+        db.runSync("INSERT OR REPLACE INTO app_meta (key,value) VALUES (?,?)",[RECEIVE_STOCK_FRESH_START_MARKER,"done"]);
+      });
+    }
+    // One-time migration for the Receive Stock history UI. Old aggregate/legacy
+    // receiving data is removed from the receipt-history table only; inventory
+    // quantities themselves are never changed.
+    const receiptHistoryReset=db.getFirstSync<any>("SELECT value FROM app_meta WHERE key=? LIMIT 1",[RECEIPT_HISTORY_RESET_MARKER]);
+    if(!receiptHistoryReset){
       db.runSync("DELETE FROM inventory_purchase_receipts");
+      db.runSync("INSERT OR REPLACE INTO app_meta (key,value) VALUES (?,?)",[RECEIPT_HISTORY_RESET_MARKER,"done"]);
+    }
+    const legacyReceiptCleanup=db.getFirstSync<any>("SELECT value FROM app_meta WHERE key=? LIMIT 1",[LEGACY_RECEIPT_CLEANUP_MARKER]);
+    if(!legacyReceiptCleanup){
+      db.runSync("DELETE FROM inventory_purchase_receipts WHERE batch_id IS NULL OR TRIM(batch_id)=''");
+      db.runSync("INSERT OR REPLACE INTO app_meta (key,value) VALUES (?,?)",[LEGACY_RECEIPT_CLEANUP_MARKER,"done"]);
+    }
+    // Receive Stock is now the authoritative stock-entry workflow. Remove old
+    // detailed Implant Portal records once so they cannot remain as duplicate
+    // stock data after upgrading to the transaction-based inventory model.
+    const implantCleanup=db.getFirstSync<any>("SELECT value FROM app_meta WHERE key=? LIMIT 1",[IMPLANT_PORTAL_CLEANUP_MARKER]);
+    if(!implantCleanup){
       db.runSync("DELETE FROM implant_records");
-      db.runSync("INSERT OR REPLACE INTO app_meta (key,value) VALUES (?,?)",[STOCK_PORTAL_FRESH_START_MARKER,"done"]);
-    });
+      db.runSync("INSERT OR REPLACE INTO app_meta (key,value) VALUES (?,?)",[IMPLANT_PORTAL_CLEANUP_MARKER,"done"]);
+    }
+    // Expired Trash entries are permanently purged after their original 30-day deadline.
+    // The expiry timestamp is backed up, so restoring a backup never resets the clock.
+    db.runSync("DELETE FROM deleted_records WHERE expires_at <= ?", [new Date().toISOString()]);
+    // Clean sidecar image rows only after their corresponding Trash entry expires.
+    db.runSync("DELETE FROM deleted_patient_photos WHERE trash_id NOT IN (SELECT id FROM deleted_records)");
+    if (!options?.skipInventoryReset) applyHoldInventoryResetOnce();
+    // Run after schema/category setup and any one-time seed handling so the same
+    // repair also covers newly restored inventory snapshots.
+    mergeDuplicateInventoryRowsOnce();
+    initializeOrthoSyncOutbox();
+    try { mergeDuplicateInventoryVariants(); } catch {}
+    try { recoverMissingStockReceiptsFromMovements(); } catch {}
+  } finally {
+    // A throw anywhere in the migration pass used to strand the flag at "1":
+    // the change listener then dropped every later patient/inventory edit,
+    // so auto-backup silently stopped forever. Always clear it, even on
+    // failure — databaseInitialized stays false, so the next call retries
+    // the migration, but user edits in the meantime must still be tracked.
+    try { db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES('ortho_sync_suppressed','0')"); } catch {}
   }
-  // Definitive one-time cutover: Receive Stock owns receipt history.
-  // Remove every legacy receipt-history row and old Implant Portal detail row.
-  // IMPORTANT: aggregate inventory quantities are preserved.
-  const freshStart=db.getFirstSync<any>("SELECT value FROM app_meta WHERE key=? LIMIT 1",[RECEIVE_STOCK_FRESH_START_MARKER]);
-  if(!freshStart){
-    db.withTransactionSync(()=>{
-      db.runSync("DELETE FROM inventory_purchase_receipts");
-      db.runSync("DELETE FROM implant_records");
-      db.runSync("INSERT OR REPLACE INTO app_meta (key,value) VALUES (?,?)",[RECEIVE_STOCK_FRESH_START_MARKER,"done"]);
-    });
-  }
-  // One-time migration for the Receive Stock history UI. Old aggregate/legacy
-  // receiving data is removed from the receipt-history table only; inventory
-  // quantities themselves are never changed.
-  const receiptHistoryReset=db.getFirstSync<any>("SELECT value FROM app_meta WHERE key=? LIMIT 1",[RECEIPT_HISTORY_RESET_MARKER]);
-  if(!receiptHistoryReset){
-    db.runSync("DELETE FROM inventory_purchase_receipts");
-    db.runSync("INSERT OR REPLACE INTO app_meta (key,value) VALUES (?,?)",[RECEIPT_HISTORY_RESET_MARKER,"done"]);
-  }
-  const legacyReceiptCleanup=db.getFirstSync<any>("SELECT value FROM app_meta WHERE key=? LIMIT 1",[LEGACY_RECEIPT_CLEANUP_MARKER]);
-  if(!legacyReceiptCleanup){
-    db.runSync("DELETE FROM inventory_purchase_receipts WHERE batch_id IS NULL OR TRIM(batch_id)=''");
-    db.runSync("INSERT OR REPLACE INTO app_meta (key,value) VALUES (?,?)",[LEGACY_RECEIPT_CLEANUP_MARKER,"done"]);
-  }
-  // Receive Stock is now the authoritative stock-entry workflow. Remove old
-  // detailed Implant Portal records once so they cannot remain as duplicate
-  // stock data after upgrading to the transaction-based inventory model.
-  const implantCleanup=db.getFirstSync<any>("SELECT value FROM app_meta WHERE key=? LIMIT 1",[IMPLANT_PORTAL_CLEANUP_MARKER]);
-  if(!implantCleanup){
-    db.runSync("DELETE FROM implant_records");
-    db.runSync("INSERT OR REPLACE INTO app_meta (key,value) VALUES (?,?)",[IMPLANT_PORTAL_CLEANUP_MARKER,"done"]);
-  }
-  // Expired Trash entries are permanently purged after their original 30-day deadline.
-  // The expiry timestamp is backed up, so restoring a backup never resets the clock.
-  db.runSync("DELETE FROM deleted_records WHERE expires_at <= ?", [new Date().toISOString()]);
-  // Clean sidecar image rows only after their corresponding Trash entry expires.
-  db.runSync("DELETE FROM deleted_patient_photos WHERE trash_id NOT IN (SELECT id FROM deleted_records)");
-  if (!options?.skipInventoryReset) applyHoldInventoryResetOnce();
-  // Run after schema/category setup and any one-time seed handling so the same
-  // repair also covers newly restored inventory snapshots.
-  mergeDuplicateInventoryRowsOnce();
-  initializeOrthoSyncOutbox();
-  try { mergeDuplicateInventoryVariants(); } catch {}
-  try { recoverMissingStockReceiptsFromMovements(); } catch {}
   // From this point onward only explicit application mutations are tracked.
-  db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES('ortho_sync_suppressed','0')");
   databaseInitialized = true;
 }
 

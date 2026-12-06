@@ -66,7 +66,7 @@ export default function BackupRestoreScreen() {
   const [driveLoading, setDriveLoading] = useState(false);
   const [driveStatus, setDriveStatus] = useState("");
   const [lastRestoredBackup, setLastRestoredBackup] = useState("");
-  const [driveBackups, setDriveBackups] = useState<Array<{id:string;name:string;modifiedTime:string;size?:string}>>([]);
+  const [driveBackups, setDriveBackups] = useState<Array<{id:string;name:string;modifiedTime:string;size?:string;period?:string;kind?:string;folder?:string}>>([]);
     const [selectedBackup, setSelectedBackup] = useState<{
     name: string;
     backupText: string;
@@ -183,7 +183,7 @@ export default function BackupRestoreScreen() {
       setDriveLoading(true);
       setDriveStatus("Finding backups on Google Drive...");
       const list = await listGoogleDriveBackups();
-      if (!list.length) throw new Error("No master or archive backup found on Google Drive.");
+      if (!list.length) throw new Error("No backup files found on Google Drive (checked for full backups, archives, and the Changes file).");
       setDriveBackups(list);
       setDriveStatus(list.length + " backup file(s) ready. Tap one to download for restore.");
     } catch (e) {
@@ -206,7 +206,9 @@ export default function BackupRestoreScreen() {
         source: "drive",
         recoveryWarnings: remote.recoveryWarnings,
       });
-      setDriveStatus("Downloaded. Choose All-time / Month / Year below, then Run Restore.");
+      setDriveStatus((remote as any).baselineName
+        ? "Downloaded " + remote.name + " — the newest edits, applied on top of " + String((remote as any).baselineName) + ". Choose All-time / Month / Year below, then Run Restore."
+        : "Downloaded. Choose All-time / Month / Year below, then Run Restore.");
     } catch (e) {
       Alert.alert("Drive restore failed", e instanceof Error ? e.message : String(e));
       setDriveStatus("");
@@ -275,18 +277,25 @@ export default function BackupRestoreScreen() {
         {driveBackups.length ? (
           <View style={styles.card}>
             <Text style={styles.section}>Google Drive backups</Text>
-            <Text style={styles.meta}>Tap a file to download, then choose All-time / Month / Year and Run Restore.</Text>
-            {driveBackups.map((file) => (
-              <Pressable
-                key={file.id}
-                style={[styles.secondaryButton, { marginTop: spacing.sm }]}
-                onPress={() => void handleSelectDriveBackup(file.id, file.name)}
-                disabled={driveLoading}
-              >
-                <Text style={styles.secondaryText}>{file.name}</Text>
-                <Text style={styles.meta}>{file.modifiedTime ? new Date(file.modifiedTime).toLocaleString() : ""}{(file as any).period ? " · " + (file as any).period : ""}</Text>
-              </Pressable>
-            ))}
+            <Text style={styles.meta}>Tap a file to download, then choose All-time / Month / Year and Run Restore. The “Changes” file holds the newest edits; tapping it restores the full backup plus those edits.</Text>
+            {driveBackups.map((file) => {
+              const kind = (file as any).kind;
+              const kindLabel = kind === "changes"
+                ? "Latest changes — edits since the full backup"
+                : kind === "archive" ? "Half-year archive" : kind === "period" ? "Period backup" : "Full backup (master)";
+              return (
+                <Pressable
+                  key={file.id}
+                  style={[styles.secondaryButton, { marginTop: spacing.sm }]}
+                  onPress={() => void handleSelectDriveBackup(file.id, file.name)}
+                  disabled={driveLoading}
+                >
+                  <Text style={styles.secondaryText}>{file.name}</Text>
+                  <Text style={styles.meta}>{kindLabel}</Text>
+                  <Text style={styles.meta}>{file.modifiedTime ? new Date(file.modifiedTime).toLocaleString() : ""}{(file as any).period && (file as any).period !== "changes" && (file as any).period !== "all-time" ? " · " + (file as any).period : ""}{(file as any).folder ? " · Folder: " + (file as any).folder : ""}</Text>
+                </Pressable>
+              );
+            })}
           </View>
         ) : null}
         {driveStatus ? <Text style={styles.meta}>{driveStatus}</Text> : null}
