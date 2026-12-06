@@ -25,6 +25,7 @@ export function SupabaseChangeApprovalAlert() {
   const { colors } = useTheme();
   const [requests, setRequests] = useState<ApprovalRequest[]>([]);
   const [requesterNames, setRequesterNames] = useState<string[]>([]);
+  const [requesterNamesById, setRequesterNamesById] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [refreshError, setRefreshError] = useState(false);
   const [actionError, setActionError] = useState("");
@@ -69,19 +70,28 @@ export function SupabaseChangeApprovalAlert() {
         setRefreshError(false);
         if (!current.length) {
           setRequesterNames([]);
+          setRequesterNamesById({});
           setActionError("");
         }
       }
       if (current.length) {
         try {
           const members = await listOrthoWorkspaceMembers(workspaceId);
-          const names = Array.from(new Set(current.map((item) => {
+          const byId: Record<string, string> = {};
+          for (const item of current) {
             const member = members.find((candidate) => candidate.user_id === item.requested_by);
-            return String(member?.display_name || member?.email || "Team member").trim();
-          })));
-          if (mounted.current) setRequesterNames(names);
+            byId[item.requested_by] = String(member?.display_name || member?.email || "Unknown sender").trim();
+          }
+          const names = Array.from(new Set(Object.values(byId)));
+          if (mounted.current) {
+            setRequesterNames(names);
+            setRequesterNamesById(byId);
+          }
         } catch {
-          if (mounted.current) setRequesterNames(["Team member"]);
+          if (mounted.current) {
+            setRequesterNames(["Unknown sender"]);
+            setRequesterNamesById(Object.fromEntries(current.map(item => [item.requested_by, "Unknown sender"])));
+          }
         }
         const oldestPending = current.find((item) => item.status === "pending");
         if (oldestPending) {
@@ -164,6 +174,7 @@ export function SupabaseChangeApprovalAlert() {
       if (mounted.current) {
         setRequests([]);
         setRequesterNames([]);
+        setRequesterNamesById({});
         if (!result.conflicts) setActionError(result.approved > 0 ? `Applied ${result.approved} approved change(s).` : "");
       }
       try {
@@ -232,6 +243,17 @@ export function SupabaseChangeApprovalAlert() {
           <Text style={{ fontFamily: fontFamily.regular, fontSize: fontSize.sm, color: colors.onSurface }}>
             Submitted by: {requesterNames.join(", ") || "Team members"}
           </Text>
+          {pending.slice(0, 5).map((item) => (
+            <View key={item.id} style={{ paddingVertical: spacing.xs, borderTopWidth: 1, borderTopColor: colors.border }}>
+              <Text style={{ fontFamily: fontFamily.medium, fontSize: fontSize.xs, color: colors.onSurface }}>
+                {item.entity_type} · {item.entity_id}
+              </Text>
+              <Text style={{ fontFamily: fontFamily.regular, fontSize: fontSize.xs, color: colors.muted }}>
+                Requested by: {requesterNamesById[item.requested_by] || "Unknown sender"}
+              </Text>
+            </View>
+          ))}
+          {pending.length > 5 ? <Text style={{ fontFamily: fontFamily.regular, fontSize: fontSize.xs, color: colors.muted }}>Showing first 5 request details; one approval still covers the whole batch.</Text> : null}
           <View style={{ flexDirection: "row", gap: spacing.sm }}>
             <Pressable disabled={busy} onPress={() => void decideAll("approve")} style={{ flex: 1, minHeight: 42, borderRadius: radius.md, backgroundColor: colors.brandPrimary, alignItems: "center", justifyContent: "center", opacity: busy ? 0.55 : 1 }}>
               <Text style={{ color: colors.onBrandPrimary, fontFamily: fontFamily.bold }}>{busy ? "Saving…" : "Approve all"}</Text>
@@ -257,6 +279,9 @@ export function SupabaseChangeApprovalAlert() {
             <View key={item.id} style={{ gap: spacing.xs, borderTopWidth: 1, borderTopColor: colors.border, paddingTop: spacing.sm }}>
               <Text style={{ fontFamily: fontFamily.regular, fontSize: fontSize.xs, color: colors.onSurface }}>
                 {item.entity_type} · {item.entity_id}
+              </Text>
+              <Text style={{ fontFamily: fontFamily.regular, fontSize: fontSize.xs, color: colors.muted }}>
+                Submitted by: {requesterNamesById[item.requested_by] || "Unknown sender"}
               </Text>
               {item.review_note ? <Text style={{ fontFamily: fontFamily.regular, fontSize: fontSize.xs, color: colors.muted }}>{item.review_note}</Text> : null}
               <View style={{ flexDirection: "row", gap: spacing.sm }}>
