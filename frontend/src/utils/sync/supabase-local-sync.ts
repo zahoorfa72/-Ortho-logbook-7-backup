@@ -462,6 +462,38 @@ async function pushPendingChanges(workspaceId: string, deviceId: string, role: O
   }
 }
 
+/**
+ * True when the phone holds a local inventory change the cloud has not
+ * accepted yet: a pending/submitted outbox row for the inventory row itself,
+ * or for any receive-stock receipt counted in it. In both cases the cloud
+ * quantity is stale for this row, so a remote value must never overwrite
+ * the local quantity (see applyApprovedEvent / applyWorkspaceRecordsSnapshot).
+ */
+function hasUnsubmittedLocalInventoryChange(inventoryId: string): boolean {
+  if (!inventoryId) return false;
+  const row = db.getFirstSync<any>(
+    "SELECT id FROM ortho_sync_outbox WHERE status IN ('pending','submitted') AND (" +
+      "(entity_type='inventory' AND entity_id=?) OR " +
+      "(entity_type='stock_receipts' AND entity_id IN (SELECT id FROM stock_receipts WHERE inventory_id=?)) OR " +
+      "(entity_type='inventory_purchase_receipts' AND entity_id IN (SELECT id FROM inventory_purchase_receipts WHERE inventory_id=?))" +
+      ") LIMIT 1",
+    [inventoryId, inventoryId, inventoryId],
+  );
+  return Boolean(row);
+}
+
+/** Sum of the quantities of every receive-stock receipt linked to a row. */
+function localReceiptQuantityTotal(inventoryId: string): number {
+  if (!inventoryId) return 0;
+  const row = db.getFirstSync<any>(
+    "SELECT COALESCE(SUM(quantity),0) AS total FROM (" +
+      "SELECT quantity FROM stock_receipts WHERE inventory_id=? " +
+      "UNION ALL SELECT quantity FROM inventory_purchase_receipts WHERE inventory_id=? )",
+    [inventoryId, inventoryId],
+  );
+  return Number(row?.total || 0);
+}
+
 function applyApprovedEvent(event: CloudChange, workspaceId: string) {
   const config = TABLES[event.entity_type];
   if (!config) return;
@@ -506,7 +538,9 @@ function applyApprovedEvent(event: CloudChange, workspaceId: string) {
     // receive and the stock "disappeared" from the count. Keep the local
     // quantity until the local change is approved; every other column
     // still applies.
-    const localHasPendingChange = event.entity_type === "inventory" && Boolean(localPending);
+    const localHasPendingChange =
+      event.entity_type === "inventory" &&
+      (Boolean(localPending) || hasUnsubmittedLocalInventoryChange(String(event.entity_id)));
     const names = Object.keys(payload).filter((key) => allowed.has(key) && !(config.omit || []).includes(key) && !(localHasPendingChange && key === "quantity"));
     if (!names.length || !primary.every((key) => names.includes(key))) return;
     const values = names.map((key) => payload[key]);
@@ -805,9 +839,31 @@ async function applyWorkspaceRecordsSnapshot(workspaceId: string, initialRecords
           continue;
         }
         const payload = cleanPayload(remote.payload || {});
+        // A snapshot must never silently REPLACE a local inventory quantity
+        // with an older cloud value, and must never kill the pending request
+        // for that local change. The seed runs not only on first connect but
+        // also after a Drive restore (sync state is not backed up) and after
+        // any seed that threw part-way, so a local receive that is still
+        // waiting to be submitted/approved would otherwise be overwritten
+        // by the stale cloud quantity and its approval request superseded —
+        // the receive "disappears" from the count. Preserve the local
+        // quantity when the phone holds an unsubmitted change for the row
+        // (or for a receipt counted in it), or when the local receipts
+        // alone total more than the cloud quantity, i.e. the cloud has not
+        // seen those receives yet. A cloud value that is HIGHER still
+        // applies, so stock received on another device is not lost; a
+        // remote correction still lands later through the incremental
+        // approved-event path.
+        let preserveQuantity = false;
+        if (table === "inventory") {
+          const remoteQty = Number(payload.quantity);
+          preserveQuantity =
+            hasUnsubmittedLocalInventoryChange(entityIdValue) ||
+            (Number.isFinite(remoteQty) && localReceiptQuantityTotal(entityIdValue) > remoteQty);
+        }
         const columns = db.getAllSync<any>(`PRAGMA table_info(${quoteIdentifier(table)})`);
         const allowed = new Set(columns.map((column: any) => String(column.name)));
-        const names = Object.keys(payload).filter((key) => allowed.has(key) && !(config.omit || []).includes(key));
+        const names = Object.keys(payload).filter((key) => allowed.has(key) && !(config.omit || []).includes(key) && !(preserveQuantity && key === "quantity"));
         const primary = config.key;
         if (!names.length || !primary.every((key) => names.includes(key))) continue;
         const values = names.map((key) => payload[key]);
@@ -819,7 +875,9 @@ async function applyWorkspaceRecordsSnapshot(workspaceId: string, initialRecords
         const sql = `INSERT INTO ${quoteIdentifier(table)}(${names.map(quoteIdentifier).join(",")}) VALUES(${names.map(() => "?").join(",")}) ON CONFLICT(${conflictTarget}) DO UPDATE SET ${updateClause}`;
         try { db.runSync(sql, values); } catch (error) { console.warn("[ortho-supabase-sync] snapshot row skipped:", table, entityIdValue, error); }
         db.runSync("INSERT OR REPLACE INTO ortho_sync_versions(entity_type,entity_id,version) VALUES(?,?,?)", [table, entityIdValue, Number(remote.version || 0)]);
-        db.runSync("UPDATE ortho_sync_outbox SET status='superseded' WHERE entity_type=? AND entity_id=? AND status IN ('pending','submitted')", [table, entityIdValue]);
+        if (!preserveQuantity) {
+          db.runSync("UPDATE ortho_sync_outbox SET status='superseded' WHERE entity_type=? AND entity_id=? AND status IN ('pending','submitted')", [table, entityIdValue]);
+        }
       }
     } finally {
       db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES('ortho_sync_suppressed','0')");
