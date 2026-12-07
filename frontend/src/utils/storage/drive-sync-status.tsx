@@ -53,9 +53,14 @@ export function DriveSyncIndicator() {
   useEffect(() => subscribeDriveSync(setState), []);
 
   // Keep the confirmed upload visible long enough to notice; a new sync state replaces it.
+  // An error banner must also clear by itself: it is absolutely positioned
+  // over the screen, and leaving it up forever covered action buttons (for
+  // example "Scan Existing Images" on Edit Patient) until the user happened
+  // to drag it away. The queue itself is unaffected — a pending retry still
+  // re-shows the indicator when it runs.
   useEffect(() => {
-    if (state.phase !== "success") return;
-    const timer = setTimeout(() => setDriveSyncState({ phase: "idle", updates: 0, message: "" }), 7000);
+    if (state.phase !== "success" && state.phase !== "error") return;
+    const timer = setTimeout(() => setDriveSyncState({ phase: "idle", updates: 0, message: "" }), state.phase === "error" ? 15000 : 7000);
     return () => clearTimeout(timer);
   }, [state.phase, state.message]);
 
