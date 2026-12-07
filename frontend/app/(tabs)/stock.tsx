@@ -42,10 +42,10 @@ const newRow=(groupId?:string):StockRow=>({
 
 const normalizeOcr=(v:string)=>String(v||"").toLowerCase().replace(/[^a-z0-9.]+/g," ").trim().replace(/\s+/g," ");
 // "440mm" and "440 mm" are the same size; "LCP  Distal" and "LCP Distal" are
-// the same category. Picker matching strips all whitespace so a saved
-// size/category is found however it was typed, instead of being offered
-// as "new" and creating a duplicate row.
-const looseKey=(v:string)=>String(v||"").trim().toLowerCase().replace(/\s+/g,"");
+// the same category. Picker matching strips all separators (spaces, hyphens,
+// slashes) so a saved size/category is found however it was typed, instead
+// of being offered as "new" and creating a duplicate row.
+const looseKey=(v:string)=>String(v||"").trim().toLowerCase().replace(/[^a-z0-9]/g,"").replace(/holes/g,"hole");
 function editDistance(a:string,b:string){const x=normalizeOcr(a),y=normalizeOcr(b);const dp=Array.from({length:x.length+1},(_,i)=>Array.from({length:y.length+1},(_,j)=>i===0?j:j===0?i:0));for(let i=1;i<=x.length;i++)for(let j=1;j<=y.length;j++)dp[i][j]=Math.min(dp[i-1][j]+1,dp[i][j-1]+1,dp[i-1][j-1]+(x[i-1]===y[j-1]?0:1));return dp[x.length][y.length];}
 function bestOcrMatch(text:string, options:string[]){const hay=normalizeOcr(text);let best={value:"",score:0};for(const value of options){const n=normalizeOcr(value);if(!n)continue;let score=hay.includes(n)?1:n.includes(hay)&&hay.length>2?.85:Math.max(0,1-editDistance(hay,n)/Math.max(hay.length,n.length,1));const tokens=n.split(" ").filter(t=>t.length>2);if(tokens.length&&tokens.every(t=>hay.includes(t)))score=Math.max(score,.82);if(score>best.score)best={value,score};}return best;}
 function parseInvoiceOcr(text:string,categories:any[],inventory:any[]){
@@ -64,8 +64,8 @@ function parseInvoiceOcr(text:string,categories:any[],inventory:any[]){
    const slashSize=line.match(/\b\d{1,2}\s*\/\s*\d{1,2}\b/);
    if(!sizes.length&&slashSize)sizes=[slashSize[0].replace(/\s/g,"")];
    const holeMatch=line.match(/\b(\d{1,2}(?:\s*[,/;]\s*\d{1,2})+)\s*(?:holes?|h)\b/i);
-   if(holeMatch){sizes=holeMatch[1].split(/\s*[,/;]\s*/).map(n=>n.trim()).map(n=>knownSizes.find(s=>normalizeOcr(s)===normalizeOcr(n)||normalizeOcr(s).includes(n+" hole"))||n);}
-   if(!sizes.length){const hm=line.match(/\b(\d{1,2})\s*(?:holes?|h)\b/i);if(hm)sizes=[knownSizes.find(s=>normalizeOcr(s)===normalizeOcr(hm[1])||normalizeOcr(s).includes(hm[1]+" hole"))||hm[1]];}
+   if(holeMatch){sizes=holeMatch[1].split(/\s*[,/;]\s*/).map(n=>n.trim()).map(n=>knownSizes.find(s=>normalizeOcr(s)===normalizeOcr(n)||normalizeOcr(s).includes(n+" hole"))||(n+" Hole"));}
+   if(!sizes.length){const hm=line.match(/\b(\d{1,2})\s*(?:holes?|h)\b/i);if(hm)sizes=[knownSizes.find(s=>normalizeOcr(s)===normalizeOcr(hm[1])||normalizeOcr(s).includes(hm[1]+" hole"))||(hm[1]+" Hole")];}
    if(!sizes.length){const sizeMatch=bestOcrMatch(line,knownSizes);if(sizeMatch.score>=.55)sizes=[sizeMatch.value];}
    const multiSizes=sizes.length>1;
    let quantity="";

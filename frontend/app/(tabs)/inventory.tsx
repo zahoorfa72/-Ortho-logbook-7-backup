@@ -1,9 +1,10 @@
 import { formatInventoryLabel } from "@/src/utils/inventory-label";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
+  BackHandler,
   FlatList,
   Modal,
   Pressable,
@@ -15,7 +16,7 @@ import {
 import Ionicons from "@react-native-vector-icons/ionicons";
 import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { router, useLocalSearchParams } from "expo-router";
+import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 
 import { api } from "@/src/api/client";
 import { useAuth } from "@/src/auth/AuthContext";
@@ -55,6 +56,16 @@ export default function Inventory() {
   const isAdmin = user?.role === "admin";
   const params = useLocalSearchParams<{ categoryId?: string; categoryName?: string }>();
   const selectedCategoryId = typeof params.categoryId === "string" ? params.categoryId : "";
+  const listRef = useRef<FlatList<InventoryItem>>(null);
+
+  // Opening a category is a param filter on this same tab route (via
+  // dismissTo from Categories), so there is no screen to pop back to — and
+  // this view used to have no back control at all. Clearing the params is
+  // the way back: same mounted component, no remount, no data loss.
+  const clearCategoryFilter = useCallback(() => {
+    listRef.current?.scrollToOffset({ offset: 0, animated: false });
+    router.setParams({ categoryId: undefined, categoryName: undefined } as any);
+  }, []);
 
   const [tab, setTab] = useState("All");
   const [editItem, setEditItem] = useState<InventoryItem | null>(null);
@@ -68,6 +79,19 @@ export default function Inventory() {
   const [exportingNewLow, setExportingNewLow] = useState(false);
   const [selectMode, setSelectMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+
+  // Android hardware back while a category filter is active: clear the
+  // filter instead of leaving the app. When an edit/history/category modal
+  // is open, return false so the modal's own onRequestClose closes it.
+  useFocusEffect(useCallback(() => {
+    if (!selectedCategoryId) return undefined;
+    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
+      if (editItem || historyItem || categoryPickerOpen) return false;
+      clearCategoryFilter();
+      return true;
+    });
+    return () => subscription.remove();
+  }, [selectedCategoryId, editItem, historyItem, categoryPickerOpen, clearCategoryFilter]));
 
   const { data, isLoading, isError, refetch, isRefetching } = useQuery<InventoryItem[]>({
     // Fetch all items once and filter locally: older stock rows may have a valid
@@ -330,6 +354,16 @@ export default function Inventory() {
     <View style={styles.container}>
       <View style={[styles.header, { paddingTop: insets.top + spacing.sm }]}>
         <View style={styles.headerTop}>
+          {selectedCategoryId ? (
+            <Pressable
+              testID="inventory-category-back"
+              accessibilityLabel="Back to all inventory"
+              onPress={clearCategoryFilter}
+              style={styles.iconBtn}
+            >
+              <Ionicons name="arrow-back" size={21} color={colors.onSurface} />
+            </Pressable>
+          ) : null}
           <View style={{ flex: 1 }}>
             <Text style={styles.title} numberOfLines={1}>
               {typeof params.categoryName === "string" && params.categoryName.trim()
@@ -424,6 +458,7 @@ export default function Inventory() {
         </View>
       ) : (
         <FlatList
+          ref={listRef}
           data={list}
           keyExtractor={(i) => i.id}
           contentContainerStyle={{ padding: spacing.lg, paddingBottom: bottomChrome + spacing.xl, flexGrow: 1 }}

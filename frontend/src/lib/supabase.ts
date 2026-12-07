@@ -57,7 +57,10 @@ AppState.addEventListener("change", (state) => {
 export async function checkSupabaseReachability(): Promise<boolean> {
   if (!ORTHO_SUPABASE_CONFIGURED) return false;
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 6_000);
+  // A 6s probe timed out on slow mobile data and showed "Offline" while the
+  // untimed sync calls still succeeded. 10s still fails fast enough for a
+  // genuinely dead connection.
+  const timeout = setTimeout(() => controller.abort(), 10_000);
   try {
     const response = await fetch(SUPABASE_URL + "/auth/v1/health", {
       method: "GET",

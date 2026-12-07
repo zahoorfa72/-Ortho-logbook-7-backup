@@ -320,7 +320,10 @@ async function seedExistingLocalData(workspaceId: string, userId: string, role: 
 
 async function pushPendingChanges(workspaceId: string, deviceId: string, role: OrthoRole, permissions: SyncPermissions, isEmptyCloudBaseline: boolean) {
   const pending = db.getAllSync<any>(
-    "SELECT * FROM ortho_sync_outbox WHERE status='pending' ORDER BY id ASC LIMIT 100",
+    // 200 rows per pass instead of 100: a multi-thousand backlog (e.g. after
+    // a restore) took 30+ passes at 100, so the queue never drained and the
+    // pill never settled. Still bounded, still one sequential RPC per row.
+    "SELECT * FROM ortho_sync_outbox WHERE status='pending' ORDER BY id ASC LIMIT 200",
   );
   const submittedRequestIds: string[] = [];
   // One batched read for the whole pass. The old code fetched the cloud row
@@ -497,7 +500,14 @@ function applyApprovedEvent(event: CloudChange, workspaceId: string) {
       db.runSync(`DELETE FROM ${quoteIdentifier(event.entity_type)} WHERE ${where}`, args);
     }
   } else {
-    const names = Object.keys(payload).filter((key) => allowed.has(key) && !(config.omit || []).includes(key));
+    // A remote inventory row must never overwrite a local quantity that
+    // this phone has not yet had approved: a receive made locally, then a
+    // reconnect applying the older cloud row, silently reverted the local
+    // receive and the stock "disappeared" from the count. Keep the local
+    // quantity until the local change is approved; every other column
+    // still applies.
+    const localHasPendingChange = event.entity_type === "inventory" && Boolean(localPending);
+    const names = Object.keys(payload).filter((key) => allowed.has(key) && !(config.omit || []).includes(key) && !(localHasPendingChange && key === "quantity"));
     if (!names.length || !primary.every((key) => names.includes(key))) return;
     const values = names.map((key) => payload[key]);
     const conflictTarget = primary.map(quoteIdentifier).join(",");
@@ -596,6 +606,32 @@ async function revertDeclinedChange(
         );
       } else {
         // No cloud row: the declined change was a new local add. Delete it.
+        // Cascade, or the decline leaves orphaned stock behind:
+        // - a declined receipt must also subtract its quantity from the
+        //   inventory row it was counted in, or the count stays inflated;
+        // - a declined inventory row must also delete its receipts, or the
+        //   receipts stay visible in Receive Stock with no inventory row.
+        if (entityType === "stock_receipts" || entityType === "inventory_purchase_receipts") {
+          const declinedReceipt = db.getFirstSync<any>(
+            `SELECT inventory_id, quantity FROM ${quoteIdentifier(entityType)} WHERE id=? LIMIT 1`,
+            [entityId],
+          );
+          const receiptQty = Number(declinedReceipt?.quantity || 0);
+          const receiptInvId = String(declinedReceipt?.inventory_id || "");
+          if (receiptInvId && receiptQty > 0) {
+            const invQty = Number(db.getFirstSync<any>("SELECT quantity FROM inventory WHERE id=? LIMIT 1", [receiptInvId])?.quantity || 0);
+            const nextQty = Math.max(0, invQty - receiptQty);
+            db.runSync("UPDATE inventory SET quantity=? WHERE id=?", [nextQty, receiptInvId]);
+            db.runSync(
+              "INSERT INTO inventory_movements (id,inventory_id,user_id,type,amount,quantity_after,note,created_at) VALUES (?,?,?,?,?,?,?,?)",
+              [Math.random().toString(36).slice(2) + Date.now().toString(36), receiptInvId, null, "purchase_adjustment", -receiptQty, nextQty, "Received stock removed after admin decline", new Date().toISOString()],
+            );
+          }
+        }
+        if (entityType === "inventory") {
+          db.runSync("DELETE FROM stock_receipts WHERE inventory_id=?", [entityId]);
+          db.runSync("DELETE FROM inventory_purchase_receipts WHERE inventory_id=?", [entityId]);
+        }
         const primary = config.key;
         if (primary.length === 1) {
           db.runSync(`DELETE FROM ${quoteIdentifier(entityType)} WHERE ${quoteIdentifier(primary[0])}=?`, [entityId]);
@@ -818,6 +854,20 @@ async function runSync(workspaceId: string, deviceId: string, userId: string): P
       try {
         db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES('ortho_sync_suppressed','0')");
       } catch {}
+      // Refresh an expiring token at the top of EVERY pass, not only on
+      // foreground resume: poll- and realtime-triggered passes used to fail
+      // their very first (membership) query on an expired token and count
+      // toward the offline threshold.
+      try {
+        const { data: sessionData } = await supabase.auth.getSession();
+        const expiresAt = Number(sessionData.session?.expires_at || 0);
+        if (sessionData.session && expiresAt > 0 && expiresAt <= Math.floor(Date.now() / 1000) + 60) {
+          const refreshed = await supabase.auth.refreshSession();
+          if (refreshed.error) console.warn("[ortho-supabase-sync] pass token refresh deferred:", refreshed.error.message);
+        }
+      } catch (error) {
+        console.warn("[ortho-supabase-sync] pass session check deferred:", error);
+      }
       const { data: membership, error: membershipError } = await supabase
         .from("workspace_members")
         .select("role,can_edit_patients,full_app_access,active")
@@ -847,6 +897,11 @@ async function runSync(workspaceId: string, deviceId: string, userId: string): P
         return;
       }
       consecutiveMissingMembership = 0;
+      // The membership query succeeding proves the cloud is reachable: a
+      // later pull failure in this same pass must not leave the phone
+      // labelled offline, and the failure counter must not survive a
+      // restart and flip the status on the next single failure.
+      consecutiveSyncFailures = 0;
       const liveRole = membership.role as OrthoRole;
       const livePermissions: SyncPermissions = {
         can_edit_patients: Boolean(membership.can_edit_patients),
@@ -941,8 +996,29 @@ async function runSync(workspaceId: string, deviceId: string, userId: string): P
         }
       } catch {}
 
+      // How many rows were pending before this pass: a pass that actually
+      // drained rows should immediately run another pass instead of waiting
+      // for the next 30s poll, so a multi-thousand backlog drains in
+      // minutes, not hours. A pass that made no progress does not rerun.
+      const pendingBeforePass = Number(db.getFirstSync<any>(
+        "SELECT COUNT(*) AS count FROM ortho_sync_outbox WHERE status='pending'"
+      )?.count || 0);
       await pushPendingChanges(workspaceId, deviceId, liveRole, livePermissions, isEmptyCloudBaseline);
       await refreshSubmittedRequestStatuses(workspaceId, userId);
+      if (runningWorkspace === workspaceId) {
+        // Write the status right after push+refresh, before the pull: a
+        // pull failure used to abort the pass before the status was ever
+        // written, so the pill kept showing the stale value indefinitely.
+        const pendingCount = Number(db.getFirstSync<any>(
+          "SELECT COUNT(*) AS count FROM ortho_sync_outbox WHERE status='pending'"
+        )?.count || 0);
+        const submittedCount = Number(db.getFirstSync<any>(
+          "SELECT COUNT(*) AS count FROM ortho_sync_outbox WHERE status='submitted'"
+        )?.count || 0);
+        const interimStatus = pendingCount > 0 ? "upload_pending" : submittedCount > 0 ? "waiting_for_approval" : "connected";
+        await storage.secureSet("ortho_supabase_status_v1", interimStatus);
+        consecutiveSyncFailures = 0;
+      }
       await pullApprovedChanges(workspaceId, deviceId);
       // Approved change_events are the incremental source of truth. Do not
       // download and rewrite every workspace record on every 20-second pass:
@@ -959,6 +1035,7 @@ async function runSync(workspaceId: string, deviceId: string, userId: string): P
         const nextStatus = pendingCount > 0 ? "upload_pending" : submittedCount > 0 ? "waiting_for_approval" : "connected";
         await storage.secureSet("ortho_supabase_status_v1", nextStatus);
         consecutiveSyncFailures = 0;
+        if (pendingCount < pendingBeforePass) syncRerunRequested = true;
       }
     } catch (error) {
       // One failed pass is normal on flaky mobile data and must not flip the
@@ -1035,6 +1112,10 @@ export function stopOrthoCloudSync() {
   currentUserId = "";
   permissionSignature = "";
   registeredDeviceKey = "";
+  // A restart must not inherit a stale failure count: one failure before
+  // the restart plus one after it used to flip the phone offline.
+  consecutiveSyncFailures = 0;
+  consecutiveMissingMembership = 0;
 }
 
 export function refreshOrthoCloudSync() {

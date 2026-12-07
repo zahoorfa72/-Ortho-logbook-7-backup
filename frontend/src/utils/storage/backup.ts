@@ -1721,10 +1721,16 @@ withSyncTrackingSuppressed(() => db.withTransactionSync(()=>{
   // a new phone. Recreate the variant row from the receipt instead, keyed
   // on the normalised category/size/unit so a second restore links to the
   // same row instead of duplicating it.
+  // Same canonical key as findExistingInventoryRow: separators and
+  // "holes"/"hole" and "pc"/"pcs" must not create a duplicate row on restore.
+  const restoreUnit = (unit: string) => {
+    const u = String(unit || "pcs").trim().toLowerCase();
+    return u === "pc" || u === "piece" || u === "pieces" || u === "unit" || u === "units" ? "pcs" : u;
+  };
   const restoreVariantKey = (category: string, size: string, unit: string) =>
-    [String(category || "").trim().replace(/\s+/g, " ").toLowerCase().replace(/ /g, ""),
-     String(size || "").trim().replace(/\s+/g, " ").toLowerCase().replace(/ /g, ""),
-     String(unit || "pcs").trim().toLowerCase()].join("|");
+    [String(category || "").trim().replace(/\s+/g, " ").toLowerCase().replace(/[^a-z0-9]/g, "").replace(/holes/g, "hole"),
+     String(size || "").trim().replace(/\s+/g, " ").toLowerCase().replace(/[^a-z0-9]/g, "").replace(/holes/g, "hole"),
+     restoreUnit(unit)].join("|");
   // Inventory rows created by ensureRestoredInventory during this restore.
   // Only these rows may have receipt quantities added to them: a pre-existing
   // row already counts its stock.
@@ -1968,10 +1974,14 @@ export async function mergeBackup(backup: BackupData) {
   // these rows may have receipt quantities added to them (see the helper):
   // a pre-existing row already counts its stock.
   const createdInventoryIds = new Set<string>();
+  const mergeUnit = (unit: string) => {
+    const u = String(unit || "pcs").trim().toLowerCase();
+    return u === "pc" || u === "piece" || u === "pieces" || u === "unit" || u === "units" ? "pcs" : u;
+  };
   const variantKeyFor = (category: string, size: string, unit: string) =>
-    [String(category || "").trim().replace(/\s+/g, " ").toLowerCase().replace(/ /g, ""),
-     String(size || "").trim().replace(/\s+/g, " ").toLowerCase().replace(/ /g, ""),
-     String(unit || "pcs").trim().toLowerCase()].join("|");
+    [String(category || "").trim().replace(/\s+/g, " ").toLowerCase().replace(/[^a-z0-9]/g, "").replace(/holes/g, "hole"),
+     String(size || "").trim().replace(/\s+/g, " ").toLowerCase().replace(/[^a-z0-9]/g, "").replace(/holes/g, "hole"),
+     mergeUnit(unit)].join("|");
   const ensureMergedInventory = (category: string, size: string, unit: string, quantity: number): string => {
     const key = variantKeyFor(category, size, unit);
     const rows = db.getAllSync<any>("SELECT id,category,size,unit FROM inventory");

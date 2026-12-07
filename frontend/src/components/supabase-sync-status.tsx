@@ -136,17 +136,29 @@ export function SupabaseSyncStatus() {
     title = "Connect cloud";
     icon = "cloud-outline";
     color = colors.brandPrimary;
-  } else if (internetReachable === true && status !== "connected") {
-    title = "Reconnecting";
-    icon = "sync-outline";
-    color = colors.warning;
   } else if (internetReachable === true && status === "waiting_for_approval" && hasWorkspace) {
     title = "Awaiting approval " + submittedCount;
     icon = "time-outline";
     color = colors.warning;
   } else if (internetReachable === true && status === "upload_pending" && hasWorkspace) {
-    title = "Upload pending";
+    title = "Upload pending " + queuedCount;
     icon = "cloud-upload-outline";
+    color = colors.warning;
+  } else if (internetReachable === true && status === "offline_or_unavailable") {
+    // The cloud answered the health probe, so this is a sync failure, not
+    // the device being offline — and it is not "reconnecting" either.
+    title = "Sync unavailable";
+    icon = "sync-outline";
+    color = colors.warning;
+  } else if (internetReachable === true && status === "") {
+    // No sync pass has written a status yet (fresh install / first launch):
+    // say so instead of "Reconnecting".
+    title = "Checking cloud";
+    icon = "cloud-outline";
+    color = colors.muted;
+  } else if (internetReachable === true && status !== "connected") {
+    title = "Reconnecting";
+    icon = "sync-outline";
     color = colors.warning;
   } else if (internetReachable === true && status === "connected" && hasWorkspace) {
     title = queuedCount > 0 ? "Syncing " + queuedCount : "Live sync";
