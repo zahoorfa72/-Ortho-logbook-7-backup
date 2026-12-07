@@ -485,7 +485,24 @@ function backfillReceiveStockIntoInventory() {
           "SELECT COALESCE(SUM(amount),0) AS n FROM inventory_movements WHERE inventory_id=? AND type IN ('purchase','purchase_adjustment','purchase_delete','purchase_restore')",
           [inventoryId],
         )?.n || 0);
-        const shortfall = Math.round((receiptsTotal - counted) * 1000) / 1000;
+        // Two independent ceilings, take the smaller: (a) receipts minus
+        // purchase-family evidence, and (b) what the row SHOULD hold
+        // (receipts plus usage/manual adjustments) minus what it DOES hold.
+        // (b) stops the repair doubling a row whose quantity is already
+        // correct but whose purchase movement never synced; (a) stops it
+        // re-adding stock that was used up when usage movements are missing.
+        const nonReceipt = Number(db.getFirstSync<any>(
+          "SELECT COALESCE(SUM(amount),0) AS n FROM inventory_movements WHERE inventory_id=? AND type NOT IN ('purchase','purchase_adjustment','purchase_delete','purchase_restore')",
+          [inventoryId],
+        )?.n || 0);
+        const actualQty = Number(db.getFirstSync<any>(
+          "SELECT quantity FROM inventory WHERE id=? LIMIT 1",
+          [inventoryId],
+        )?.quantity || 0);
+        const shortfall = Math.max(0, Math.min(
+          Math.round((receiptsTotal - counted) * 1000) / 1000,
+          Math.round((receiptsTotal + nonReceipt - actualQty) * 1000) / 1000,
+        ));
         if (shortfall <= 0) continue;
         db.runSync("UPDATE inventory SET quantity=quantity+? WHERE id=?", [shortfall, inventoryId]);
         const afterQty = Number(db.getFirstSync<any>("SELECT quantity FROM inventory WHERE id=? LIMIT 1", [inventoryId])?.quantity || 0);
@@ -551,11 +568,21 @@ function recoverMissingStockReceiptsFromMovements() {
       // so one movement can never steal the receipt another movement needs:
       // e.g. movements 5 and 3 on one row with only the 3-receipt present
       // must pair 3 with 3 and create a receipt for 5, not the reverse.
+      // A purchase_adjustment or purchase_delete on the row means its
+      // receipt was edited, moved or deleted after the purchase, so the
+      // receipt's quantity/linkage no longer equals the purchase amount.
+      // Guessing wrong here fabricates a phantom receipt: a deleted
+      // receipt would come back to life and the backfill would re-add its
+      // quantity. Skip those rows — recovery is history repair only and
+      // must never invent receipts.
+      const changedRows = new Set<string>(db.getAllSync<any>(
+        "SELECT DISTINCT inventory_id FROM inventory_movements WHERE type IN ('purchase_adjustment','purchase_delete')",
+      ).map((r: any) => String(r.inventory_id || "")).filter(Boolean));
       const pending: any[] = [];
       for (const row of purchases) {
         const inventoryId = String(row.inventory_id || "");
         const amount = Number(row.amount || 0);
-        if (!inventoryId || !(amount > 0)) continue;
+        if (!inventoryId || !(amount > 0) || changedRows.has(inventoryId)) continue;
         pending.push(row);
       }
       const pairExact = (row: any) => {
