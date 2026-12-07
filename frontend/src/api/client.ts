@@ -1143,14 +1143,26 @@ export const api = {
       let inventory=db.getFirstSync<any>("SELECT * FROM inventory WHERE id=? LIMIT 1",[receipt.inventory_id]);
       const qty=Number(receipt.quantity||0);
       const uid=await currentUser();
-      if(inventory){
-        const current=Number(inventory.quantity||0);
-        if(current<qty) throw new Error("This receipt cannot be deleted because available stock is already lower than its received quantity.");
-      }
+      // Deleting must work even when some of the received stock was already
+      // used: the used units stay consumed (they are in patient history), so
+      // only the stock still available is removed from the count. The old
+      // guard threw whenever available stock was lower than the received
+      // quantity, which is the normal state after any use — so a partly
+      // used receipt could never be deleted. Floor at zero and record the
+      // actual amount removed instead; never go negative, never leave the
+      // quantity counted after the receipt is gone.
       db.withTransactionSync(()=>{
+        // Re-read inside the transaction so the removed amount is computed
+        // from the quantity at delete time, not a stale pre-transaction read.
+        const liveInventory=inventory
+          ? db.getFirstSync<any>("SELECT * FROM inventory WHERE id=? LIMIT 1",[inventory.id])
+          : null;
+        const currentQty=Number(liveInventory?.quantity ?? inventory?.quantity ?? 0);
+        const removed=Math.min(qty,Math.max(0,currentQty));
+        const next=currentQty-removed;
         const trashReceipt = db.getFirstSync<any>("SELECT * FROM stock_receipts WHERE id=? LIMIT 1",[rid]);
         if (trashReceipt) addTrashEntry("stock-receipt", "Received stock: " + (trashReceipt.category || trashReceipt.name || trashReceipt.size || rid),
-          { stock_receipts: [trashReceipt], _stockAdjustment: inventory ? { inventoryId: String(trashReceipt.inventory_id), quantity: qty } : undefined }, uid);
+          { stock_receipts: [trashReceipt], _stockAdjustment: inventory ? { inventoryId: String(trashReceipt.inventory_id), quantity: removed } : undefined }, uid);
         // The shared invoice is stored once on the first row of a batch. If that
         // item line is removed while other lines remain, move the files to the
         // next line before deleting it so the entry-level invoice is preserved.
@@ -1175,7 +1187,6 @@ export const api = {
         }
         db.runSync("DELETE FROM stock_receipts WHERE id=?",[rid]);
         if(inventory){
-          const next=Number(inventory.quantity||0)-qty;
           db.runSync("UPDATE inventory SET quantity=? WHERE id=?",[next,inventory.id]);
           const aggregateMin=Number(db.getFirstSync<any>(
             "SELECT COALESCE(MAX(minimum_stock),0) AS n FROM stock_receipts WHERE inventory_id=?",
@@ -1183,7 +1194,7 @@ export const api = {
           )?.n||0);
           db.runSync("UPDATE inventory SET minimum_stock=? WHERE id=?",[aggregateMin,inventory.id]);
           syncLowStockState(inventory.id, next, aggregateMin);
-          movement(inventory.id,"purchase_delete",-qty,next,"Received stock deleted",uid);
+          movement(inventory.id,"purchase_delete",-removed,next,"Received stock deleted",uid);
         queueInventoryDriveBackup();
         }
       });
@@ -1559,8 +1570,19 @@ export const api = {
           normalizeInventoryUnit(oldInventory.unit||"pcs")===normalizeInventoryUnit(receiptUnit);
 
         if(sameInventory){
-          const nextQty=Number(oldInventory.quantity||0)-oldQty+quantity;
-          if(nextQty<0) throw new Error("This receipt cannot be edited because available stock is already lower than its original quantity.");
+          // Per-edit validation, not a blanket block: the resulting quantity
+          // is current - old + new. It is only invalid when the NEW quantity
+          // is lower than the amount already used (old - current). The old
+          // guard used the same formula but its message claimed the edit was
+          // impossible whenever available stock was below the original
+          // quantity — which is the normal state after any use — so users saw
+          // "cannot be edited" even for edits that keep the quantity valid.
+          // A date/bill change, a quantity increase, or any new quantity at
+          // or above the already-used amount is allowed.
+          const currentQty=Number(oldInventory.quantity||0);
+          const nextQty=currentQty-oldQty+quantity;
+          const alreadyUsed=Math.max(0,oldQty-currentQty);
+          if(nextQty<0) throw new Error(`Cannot set ${categoryName}${size ? " · " + size : ""} to ${quantity} pcs: ${alreadyUsed} pcs have already been used, so the received quantity cannot go below ${alreadyUsed} pcs.`);
           db.runSync(
             "UPDATE inventory SET category_id=?,category=?,quantity=?,minimum_stock=? WHERE id=?",
             [categoryId,categoryName,nextQty,minimumStock,oldInventory.id],
@@ -1576,14 +1598,25 @@ export const api = {
           db.runSync("UPDATE inventory SET minimum_stock=? WHERE id=?",[aggregateMin,oldInventory.id]);
           syncLowStockState(oldInventory.id, nextQty, aggregateMin);
           movement(oldInventory.id,"purchase_adjustment",quantity-oldQty,nextQty,"Received stock edited",uid);
+          queueInventoryDriveBackup();
           return;
         }
 
         // A receipt is its own transaction. Editing its category/size must
         // move only this receipt to the target inventory item; never rename or
         // overwrite the shared inventory row used by other receipts.
-        const oldNext=Number(oldInventory.quantity||0)-oldQty;
-        if(oldNext<0) throw new Error("This receipt cannot be edited because available stock is already lower than its original quantity.");
+        // A move must work even when some of this receipt's stock was already
+        // used: the used units stay consumed (they are in patient history
+        // under the old variant), so only the stock still available can leave
+        // the old row. The old guard subtracted the full original quantity
+        // and threw whenever that went below zero — so moving a partly-used
+        // receipt to another size/category was impossible. Floor the old row
+        // at zero, record the actual amount removed, and count the receipt's
+        // full received quantity under the new variant, so the item is
+        // counted where the user moved it and nowhere else.
+        const oldCurrent=Number(oldInventory.quantity||0);
+        const removedFromOld=Math.min(oldQty,Math.max(0,oldCurrent));
+        const oldNext=oldCurrent-removedFromOld;
         db.runSync("UPDATE inventory SET quantity=? WHERE id=?",[oldNext,oldInventory.id]);
         const oldMin=Number(db.getFirstSync<any>(
           "SELECT COALESCE(MAX(minimum_stock),0) AS n FROM stock_receipts WHERE inventory_id=? AND id<>?",
@@ -1626,7 +1659,7 @@ syncLowStockState(targetId, quantity, minimumStock);
         )?.n||0);
         db.runSync("UPDATE inventory SET minimum_stock=? WHERE id=?",[targetMin,target.id]);
         const targetQuantityAfter=Number(db.getFirstSync<any>("SELECT quantity FROM inventory WHERE id=? LIMIT 1",[target.id])?.quantity||0);
-        movement(oldInventory.id,"purchase_adjustment",-oldQty,oldNext,"Received stock moved during edit",uid);
+        movement(oldInventory.id,"purchase_adjustment",-removedFromOld,oldNext,"Received stock moved during edit",uid);
         movement(target.id,"purchase_adjustment",quantity,targetQuantityAfter,"Received stock moved during edit",uid);
         queueInventoryDriveBackup();
       });
