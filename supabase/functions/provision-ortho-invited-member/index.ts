@@ -23,7 +23,7 @@ Deno.serve(async (req: Request) => {
     if (!url || !serviceKey) return json({ error: "Server authentication is not configured" }, 500);
 
     const authHeader = req.headers.get("Authorization") || "";
-    const token = authHeader.replace(/^Bearer\\s+/i, "").trim();
+    const token = authHeader.replace(/^Bearer\s+/i, "").trim();
     if (!token) return json({ error: "Administrator sign-in is required" }, 401);
 
     const admin = createClient(url, serviceKey, {
@@ -39,7 +39,7 @@ Deno.serve(async (req: Request) => {
     const displayName = String(body.display_name || "").trim();
 
     if (!/^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(workspaceId)) return json({ error: "Invalid workspace" }, 400);
-    if (!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)) return json({ error: "A valid email is required" }, 400);
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return json({ error: "A valid email is required" }, 400);
     if (password.length < 6) return json({ error: "Password must contain at least 6 characters" }, 400);
     if (email === String(authData.user.email || "").toLowerCase()) return json({ error: "An administrator cannot invite their own email" }, 400);
 
