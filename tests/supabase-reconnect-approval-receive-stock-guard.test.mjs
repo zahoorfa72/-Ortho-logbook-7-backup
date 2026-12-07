@@ -127,15 +127,18 @@ test("server auto-approves audit-history rows", () => {
 });
 
 // 10. Receive-stock receipts must be linked to an inventory row in their
-// category/size. The backfill runs once, is keyed on the normalised variant,
-// and never re-adds quantities to an existing row.
+// category/size. The backfill runs once per marker version, is keyed on the
+// normalised variant, and repairs linked-but-never-counted receipts only
+// where no "purchase" movement evidences the count (v2: the v1 backfill
+// assumed linked receipts were already counted, which sync/restore receipts
+// were not — so the marker was bumped to revisit them).
 test("one-time receive-stock backfill links receipts to inventory variants", () => {
-  assert.ok(database.includes("receive-stock-backfill-v1"),
+  assert.ok(database.includes("receive-stock-backfill-v2"),
     "the backfill should be guarded by a once-only marker");
   assert.ok(database.includes("backfillReceiveStockIntoInventory()"),
     "initializeDatabase should run the backfill");
-  assert.ok(database.includes("Never change the receipt quantity or an existing inventory"),
-    "the backfill must not change quantities of already-linked rows");
+  assert.ok(database.includes("Stock received (count repaired)"),
+    "the backfill should repair linked receipts that were never counted, once each");
 });
 
 // 11. "440mm" and "440 mm" are the same size. Receive Stock, receipt edits

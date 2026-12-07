@@ -252,14 +252,30 @@ export function subscribeToOrthoApprovedChanges(
   // approved change then fired the sync pass twice. Give each subscription
   // its own topic; the previous unsubscribe still removes the old channel.
   const topic = "ortho-approved-" + workspaceId + ":" + String(++approvedChannelSequence);
-  const channel = supabase
-    .channel(topic)
-    .on("postgres_changes", {
-      event: "INSERT",
-      schema: "ortho_logbook",
-      table: "change_events",
-      filter: "workspace_id=eq." + workspaceId,
-    }, (payload) => onChange(payload.new as CloudChange))
-    .subscribe();
-  return () => { void supabase.removeChannel(channel); };
+  // A dead channel used to fail silently and degrade to the 30s poll with
+  // no signal at all. Re-subscribing on TIMED_OUT/CLOSED/CHANNEL_ERROR
+  // keeps realtime alive; the status pill is never driven from here.
+  // `current` always points at the live channel, so the returned cleanup
+  // removes whichever subscription is active, including a retry.
+  let current: ReturnType<typeof supabase.channel> | null = null;
+  const subscribeOnce = (): ReturnType<typeof supabase.channel> => {
+    const ch = supabase
+      .channel(topic)
+      .on("postgres_changes", {
+        event: "INSERT",
+        schema: "ortho_logbook",
+        table: "change_events",
+        filter: "workspace_id=eq." + workspaceId,
+      }, (payload) => onChange(payload.new as CloudChange))
+      .subscribe((status) => {
+        if (status === "TIMED_OUT" || status === "CLOSED" || status === "CHANNEL_ERROR") {
+          console.warn("[ortho-supabase-sync] realtime channel " + status + "; resubscribing");
+          void supabase.removeChannel(ch);
+          if (current === ch) current = subscribeOnce();
+        }
+      });
+    return ch;
+  };
+  current = subscribeOnce();
+  return () => { if (current) void supabase.removeChannel(current); current = null; };
 }

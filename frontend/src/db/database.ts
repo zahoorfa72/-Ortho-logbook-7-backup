@@ -370,9 +370,13 @@ function backfillReceiveStockIntoInventory() {
     db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES('ortho_sync_suppressed','1')");
     try {
       const norm = (v: any) => String(v ?? "").trim().replace(/\s+/g, " ").toLowerCase();
-      // Size spellings such as "440mm" and "440 mm" are the same size.
+      // Size spellings such as "440mm" and "440 mm" are the same size, and
+      // "9-Hole"/"9 Holes" are the same size as "9 Hole": strip every
+      // separator and singularise "holes", matching findExistingInventoryRow.
       const variantKey = (category: string, size: string, unit: string) =>
-        [norm(category).replace(/ /g, ""), norm(size).replace(/ /g, ""), norm(unit).replace(/ /g, "")].join("|");
+        [norm(category).replace(/[^a-z0-9]/g, "").replace(/holes/g, "hole"),
+         norm(size).replace(/[^a-z0-9]/g, "").replace(/holes/g, "hole"),
+         normUnit(unit).replace(/[^a-z0-9]/g, "")].join("|");
       const normUnit = (v: any) => {
         const u = norm(v) || "pcs";
         return u === "pc" || u === "piece" || u === "pieces" || u === "unit" || u === "units" ? "pcs" : u;
@@ -406,6 +410,11 @@ function backfillReceiveStockIntoInventory() {
           missingTotals.set(key, (missingTotals.get(key) || 0) + Math.max(0, Number(r.quantity || 0)));
         }
       }
+      // Receipts whose inventory link changed in this run are tracked so the
+      // count repair below can leave them alone: their quantity lives on
+      // the row they came from, and the duplicate-merge passes consolidate
+      // those rows.
+      const relinkedReceiptIds = new Set<string>();
       for (const { table, row: r } of receiptRows) {
         const categoryName = String(r.category || "").trim().replace(/\s+/g, " ");
         const size = String(r.size || "").trim().replace(/\s+/g, " ");
@@ -421,11 +430,56 @@ function backfillReceiveStockIntoInventory() {
           inv = { id: invId, category_id: categoryId, category: categoryName, size, unit, quantity: qty };
           variants.set(key, inv);
         }
+        if (String(r.inventory_id || "") !== String(inv.id)) relinkedReceiptIds.add(String(r.id));
         // Re-link the receipt to the variant row and repair stale category
         // data. Never change the receipt quantity or an existing inventory
         // row's quantity here: linked receipts are already counted in it.
         db.runSync(`UPDATE ${table} SET inventory_id=?,category_id=?,category=?,size=?,unit=? WHERE id=?`,
           [inv.id, inv.category_id || null, categoryName, size, unit, r.id]);
+      }
+      // Repair receipts that are linked to the right row but were never
+      // counted in it. A receipt added through Receive Stock always writes
+      // a "purchase" movement for its quantity; a receipt that arrived
+      // through sync, restore, merge or trash-restore has none, so it is
+      // visible in Receive Stock while Inventory counts nothing for it.
+      // Count evidence per (inventory row, quantity): add only the shortfall
+      // between linked receipts and purchase movements, and write a purchase
+      // movement for each added receipt so a re-run (or the v2 marker being
+      // reset by a restore) can never add it twice.
+      const linkedGroups = new Map<string, { inventoryId: string; quantity: number; count: number }>();
+      for (const table of ["stock_receipts", "inventory_purchase_receipts"]) {
+        for (const r of db.getAllSync<any>(`SELECT id,inventory_id,category,size,quantity,unit FROM ${table}`)) {
+          if (relinkedReceiptIds.has(String(r.id))) continue;
+          const invId = String(r.inventory_id || "");
+          const qty = Math.max(0, Number(r.quantity || 0));
+          if (!invId || qty <= 0) continue;
+          const inv = db.getFirstSync<any>("SELECT id,category,size,unit FROM inventory WHERE id=? LIMIT 1", [invId]);
+          if (!inv) continue;
+          const receiptKey = variantKey(String(r.category || ""), String(r.size || ""), normUnit(r.unit));
+          const rowKey = variantKey(String(inv.category || ""), String(inv.size || ""), normUnit(inv.unit));
+          if (receiptKey !== rowKey) continue;
+          const gkey = invId + "|" + qty;
+          const g = linkedGroups.get(gkey) || { inventoryId: invId, quantity: qty, count: 0 };
+          g.count += 1;
+          linkedGroups.set(gkey, g);
+        }
+      }
+      for (const g of linkedGroups.values()) {
+        const counted = Number(db.getFirstSync<any>(
+          "SELECT COUNT(*) AS n FROM inventory_movements WHERE inventory_id=? AND type='purchase' AND amount=?",
+          [g.inventoryId, g.quantity],
+        )?.n || 0);
+        const shortfall = g.count - counted;
+        if (shortfall <= 0) continue;
+        const addQty = shortfall * g.quantity;
+        db.runSync("UPDATE inventory SET quantity=quantity+? WHERE id=?", [addQty, g.inventoryId]);
+        const afterQty = Number(db.getFirstSync<any>("SELECT quantity FROM inventory WHERE id=? LIMIT 1", [g.inventoryId])?.quantity || 0);
+        for (let i = 0; i < shortfall; i++) {
+          db.runSync(
+            "INSERT INTO inventory_movements (id,inventory_id,user_id,type,amount,quantity_after,note,created_at) VALUES (?,?,?,?,?,?,?,?)",
+            [Math.random().toString(36).slice(2) + Date.now().toString(36) + i, g.inventoryId, null, "purchase", g.quantity, afterQty, "Stock received (count repaired)", new Date().toISOString()],
+          );
+        }
       }
       db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES(?,?)", [RECEIVE_STOCK_BACKFILL_MARKER, "done"]);
     } finally {
@@ -475,17 +529,23 @@ function recoverMissingStockReceiptsFromMovements() {
 
 function mergeDuplicateInventoryVariants() {
   try {
-    const mergeDone = db.getFirstSync<any>("SELECT value FROM app_meta WHERE key=? LIMIT 1", ["inventory-duplicate-merge-v2-done"]);
+    const mergeDone = db.getFirstSync<any>("SELECT value FROM app_meta WHERE key=? LIMIT 1", ["inventory-duplicate-merge-v3-done"]);
     if (mergeDone?.value === "done") return;
     // Must not emit ortho_sync_outbox rows on every app launch.
     db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES('ortho_sync_suppressed','1')");
     const rows = db.getAllSync<any>("SELECT id,name,category,category_id,size,unit,quantity,minimum_stock FROM inventory ORDER BY id");
     const norm = (v: any) => String(v ?? "").trim().replace(/\s+/g, " ").toLowerCase();
-    // "440mm" and "440 mm" are the same size: strip spaces for grouping so
-    // spelling variants merge into one inventory row instead of duplicating.
+    // Same canonical key as findExistingInventoryRow: "440mm"/"440 mm",
+    // "9-Hole"/"9 Holes"/"9 Hole" and "pc"/"pcs" are one variant. The old
+    // key only stripped spaces, so hyphen/plural/unit variants never merged.
+    const normUnit = (v: any) => {
+      const u = norm(v) || "pcs";
+      return u === "pc" || u === "piece" || u === "pieces" || u === "unit" || u === "units" ? "pcs" : u;
+    };
+    const canon = (v: any) => norm(v).replace(/[^a-z0-9]/g, "").replace(/holes/g, "hole");
     const groups = new Map<string, any[]>();
     for (const row of rows) {
-      const key = [norm(row.category_id || row.category || row.name), norm(row.size), norm(row.unit || "pcs")].map((part) => part.replace(/ /g, "")).join("|");
+      const key = [canon(row.category_id || row.category || row.name), canon(row.size), canon(normUnit(row.unit || "pcs"))].join("|");
       const list = groups.get(key) || [];
       list.push(row);
       groups.set(key, list);
@@ -505,7 +565,7 @@ function mergeDuplicateInventoryVariants() {
       }
       db.runSync("UPDATE inventory SET quantity=?, minimum_stock=? WHERE id=?", [qty, minStock, keep.id]);
     }
-    db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES(?,?)", ["inventory-duplicate-merge-v2-done", "done"]);
+    db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES(?,?)", ["inventory-duplicate-merge-v3-done", "done"]);
   } catch (error) {
     console.warn("[inventory] duplicate merge skipped:", error);
   } finally {
@@ -603,8 +663,8 @@ const IMPLANT_PORTAL_CLEANUP_MARKER = "implant-portal-cleanup-v4";
 const LEGACY_RECEIPT_CLEANUP_MARKER = "legacy-receipt-cleanup-v2";
 const RECEIVE_STOCK_FRESH_START_MARKER = "receive-stock-fresh-start-v1";
 const STOCK_PORTAL_FRESH_START_MARKER = "stock-portal-fresh-start-v1";
-const INVENTORY_DUPLICATE_MERGE_MARKER = "inventory-duplicate-variants-merged-v1";
-const RECEIVE_STOCK_BACKFILL_MARKER = "receive-stock-backfill-v1";
+const INVENTORY_DUPLICATE_MERGE_MARKER = "inventory-duplicate-variants-merged-v2";
+const RECEIVE_STOCK_BACKFILL_MARKER = "receive-stock-backfill-v2";
 
 export function markInventoryResetDone() {
   db.runSync("INSERT OR REPLACE INTO app_meta (key,value) VALUES (?,?)", [INVENTORY_RESET_MARKER, "done"]);
@@ -731,13 +791,21 @@ function mergeDuplicateInventoryRowsOnce() {
     `);
     const normalize = (value: unknown) =>
       String(value ?? "").trim().replace(/\s+/g, " ").toLocaleLowerCase();
+    // Canonical variant key: "440mm"/"440 mm", "9-Hole"/"9 Holes"/"9 Hole"
+    // and "pc"/"pcs" are one variant. The old key kept spaces, so spelling
+    // variants never merged here.
+    const canon = (value: unknown) => normalize(value).replace(/[^a-z0-9]/g, "").replace(/holes/g, "hole");
+    const canonUnit = (value: unknown) => {
+      const u = normalize(value) || "pcs";
+      return u === "pc" || u === "piece" || u === "pieces" || u === "unit" || u === "units" ? "pcs" : u;
+    };
     const groups = new Map<string, any[]>();
 
     for (const row of rows) {
-      const itemName = normalize(row.name);
-      const categoryName = normalize(row.category || row.linked_category_name);
-      const size = normalize(row.size);
-      const unit = normalize(row.unit || "pcs");
+      const itemName = canon(row.name);
+      const categoryName = canon(row.category || row.linked_category_name);
+      const size = canon(row.size);
+      const unit = canon(canonUnit(row.unit || "pcs"));
       // Do not guess a product's category when both the text and category link
       // are absent; those rows are left untouched for manual review.
       if (!itemName || !categoryName) continue;

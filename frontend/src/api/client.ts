@@ -119,7 +119,12 @@ function normalizeInventoryUnit(value: unknown): string {
   return u;
 }
 function normalizeInventoryKey(value: unknown): string {
-  return normalizeInventoryText(value).replace(/ /g, "");
+  // "9-Hole", "9 Holes" and "9 Hole" are the same size, as are "440mm" and
+  // "440 mm" and "4/5" and "4 / 5": strip every separator and singularise
+  // "holes". Only spaces/case were stripped before, so a hyphen, a plural
+  // or a slash silently created a second size row for stock that already
+  // had one.
+  return normalizeInventoryText(value).replace(/[^a-z0-9]/g, "").replace(/holes/g, "hole");
 }
 function findExistingInventoryRow(categoryId: string, categoryName: string, size: string, unit: string): any | null {
   const nCat = normalizeInventoryKey(categoryName);
@@ -127,8 +132,12 @@ function findExistingInventoryRow(categoryId: string, categoryName: string, size
   const nUnit = normalizeInventoryUnit(unit);
   if (!nCat) return null;
   const rows = db.getAllSync<any>(
+    // Deterministic preference: when duplicate variant rows already exist,
+    // add to the one already holding the most stock instead of an arbitrary
+    // first row, so the quantity does not look split across two rows.
     `SELECT i.*, c.name AS category_name FROM inventory i
-     LEFT JOIN inventory_categories c ON c.id=i.category_id`,
+     LEFT JOIN inventory_categories c ON c.id=i.category_id
+     ORDER BY i.quantity DESC, i.id ASC`,
   );
   let fallback: any | null = null;
   for (const row of rows) {
@@ -1525,14 +1534,22 @@ export const api = {
       if(attachmentsJson.length>18*1024*1024) throw new Error("Attachments for one stock item exceed 18 MB. Compress the files or attach fewer documents.");
       const description=String(body?.description??existing.description??"").trim();
       const uid=await currentUser();
-      const receiptUnit=String(existing.unit||oldInventory.unit||"pcs").trim()||"pcs";
+      // The receipt's own unit can be stale (e.g. "box" left by a restore or
+      // sync) while the inventory row it counts in is "pcs": the gate must
+      // compare against the inventory row's unit, or an unchanged edit takes
+      // the "moved" branch and creates a duplicate inventory row.
+      const receiptUnit=String(oldInventory.unit||existing.unit||"pcs").trim()||"pcs";
       const normalizeVariant=(value:unknown)=>String(value??"").trim().replace(/\s+/g," ").toLowerCase();
 
       db.withTransactionSync(()=>{
         const sameCategory =
           String(oldInventory.category_id||"")===categoryId ||
           normalizeVariant(oldInventory.category)===normalizeVariant(categoryName);
+        // The row's display name may be a distinct product name (renamed in
+        // Inventory): if the category id already matches, it is the same
+        // variant — do not force a "move" just because the name differs.
         const sameName =
+          String(oldInventory.category_id||"")===categoryId ||
           normalizeVariant(oldInventory.name)===normalizeVariant(categoryName) ||
           normalizeVariant(oldInventory.category)===normalizeVariant(categoryName);
         // Size is space-insensitive: "440mm" and "440 mm" are the same item.

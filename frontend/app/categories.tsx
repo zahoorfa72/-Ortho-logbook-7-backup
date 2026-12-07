@@ -30,18 +30,29 @@ export default function InventoryCategories() {
   const [editCategory, setEditCategory] = useState<Category | null>(null);
 
   const returnToInventory = () => {
-    // Dismiss back to the tab route instead of depending on a stale route stack.
-    router.dismissTo("/(tabs)/inventory" as any);
+    // Dismiss back to the tab route instead of depending on a stale route stack,
+    // and clear any category filter so Inventory lands on the full list.
+    router.dismissTo({ pathname: "/(tabs)/inventory", params: { categoryId: undefined, categoryName: undefined } } as any);
   };
 
   // Register Android Back only while Categories is the focused screen.
+  // Close the Edit modal / collapse the Add form first — exiting the whole
+  // screen while the user is editing a category was the old behaviour.
   useFocusEffect(useCallback(() => {
     const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
+      if (editCategory) {
+        setEditCategory(null);
+        return true;
+      }
+      if (showAdd) {
+        setShowAdd(false);
+        return true;
+      }
       returnToInventory();
       return true;
     });
     return () => subscription.remove();
-  }, []));
+  }, [editCategory, showAdd]));
 
   const q = useQuery<Category[]>({
     queryKey: ["inventory-categories"],
