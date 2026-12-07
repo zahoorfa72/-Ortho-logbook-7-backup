@@ -43,27 +43,42 @@ Deno.serve(async (req: Request) => {
     if (password.length < 6) return json({ error: "Password must contain at least 6 characters" }, 400);
     if (email === String(authData.user.email || "").toLowerCase()) return json({ error: "An administrator cannot invite their own email" }, 400);
 
-    const { data: membership, error: membershipError } = await admin
-      .schema("ortho_logbook")
-      .from("workspace_members")
-      .select("user_id")
-      .eq("workspace_id", workspaceId)
-      .eq("user_id", authData.user.id)
-      .eq("role", "admin")
-      .eq("active", true)
-      .maybeSingle();
-    if (membershipError || !membership) return json({ error: "Only an active workspace administrator can provision invited accounts" }, 403);
-
-    const { data: invitation, error: invitationError } = await admin
+    // Resolve authorization from the actual pending invitation instead of trusting
+    // a possibly stale workspace id cached by the mobile client.
+    const { data: invitations, error: invitationError } = await admin
       .schema("ortho_logbook")
       .from("workspace_invitations")
-      .select("id,email,active,accepted_at")
-      .eq("workspace_id", workspaceId)
+      .select("id,workspace_id,email,active,accepted_at")
       .eq("email", email)
       .is("accepted_at", null)
       .eq("active", true)
-      .maybeSingle();
-    if (invitationError || !invitation) return json({ error: "An active administrator invitation for this email was not found" }, 403);
+      .order("created_at", { ascending: false })
+      .limit(20);
+    if (invitationError) throw invitationError;
+    if (!invitations?.length) {
+      return json({ error: "No active pending invitation was found for this email. Re-send the invitation and try again." }, 403);
+    }
+
+    let authorizedInvitation: any = null;
+    for (const candidate of invitations) {
+      const { data: membership, error: membershipError } = await admin
+        .schema("ortho_logbook")
+        .from("workspace_members")
+        .select("user_id")
+        .eq("workspace_id", candidate.workspace_id)
+        .eq("user_id", authData.user.id)
+        .eq("role", "admin")
+        .eq("active", true)
+        .maybeSingle();
+      if (membershipError) throw membershipError;
+      if (membership) {
+        authorizedInvitation = candidate;
+        break;
+      }
+    }
+    if (!authorizedInvitation) {
+      return json({ error: "The signed-in account is not an active administrator of the workspace that owns this invitation." }, 403);
+    }
 
     let existingUser: any = null;
     for (let page = 1; page <= 20; page += 1) {
