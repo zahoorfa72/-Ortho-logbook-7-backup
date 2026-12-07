@@ -1352,6 +1352,26 @@ async function findPatientPdfInFolder(fileName: string, folderId: string): Promi
   return Array.isArray(data.files) ? data.files.find((x: any) => x?.id && x.mimeType !== DRIVE_FOLDER_MIME) || null : null;
 }
 
+// Patient PDFs are uploaded into a per-patient named subfolder under the
+// "Patient Image PDFs" root folder (see getOrCreatePatientNamedPdfFolder),
+// so a PDF is inside the tree when it sits directly in the root folder, or
+// in a folder whose own parent is the root folder. Anything else is
+// rejected, so another patient's images — or an unrelated Drive PDF — can
+// never be attached to this patient.
+async function isPatientPdfInsideRootFolder(file: any, rootFolderId: string): Promise<boolean> {
+  const parents = Array.isArray(file?.parents) ? file.parents.map(String) : [];
+  if (parents.includes(String(rootFolderId))) return true;
+  for (const parentId of parents) {
+    try {
+      const response = await driveRequest(DRIVE_API + "/" + encodeURIComponent(parentId) + "?supportsAllDrives=true&fields=id,mimeType,parents");
+      const parent = await response.json();
+      if (parent?.mimeType === DRIVE_FOLDER_MIME && Array.isArray(parent.parents) &&
+          parent.parents.map(String).includes(String(rootFolderId))) return true;
+    } catch { /* fail closed: an unreadable parent does not prove membership */ }
+  }
+  return false;
+}
+
 // Recover the existing PDF by patient identity even if an older app version
 // saved it under a previous filename or outside the dedicated folder. Reuse
 // and move that same Drive file instead of creating a duplicate.
@@ -1777,6 +1797,26 @@ async function downloadPatientImageArchivesFromDrive(backup: any, onProgress?: (
   } while (pageToken);
   // The manifest may mention many older PDFs. Remove every one that was not
   // confirmed by Drive as modified within the latest 48 hours.
+  // PDFs live in per-patient named subfolders, so the root-folder listing
+  // above never sees them: confirm those by patient ID before pruning, or
+  // a restore would drop every recently-uploaded patient PDF.
+  for (const [fileName, ref] of Array.from(refs)) {
+    if (recentFileNames.has(fileName)) continue;
+    try {
+      const byId = await findPatientPdfByPatientId(String(ref.patientId));
+      const modifiedMs = Date.parse(String(byId?.modifiedTime || ""));
+      if (byId?.id && Number.isFinite(modifiedMs) && modifiedMs > cutoffMs) {
+        recentFileNames.add(fileName);
+        refs.set(fileName, {
+          ...ref,
+          driveFileId: String(byId.id),
+          driveModifiedTime: String(byId.modifiedTime),
+          sourceStamp: String(byId.appProperties?.orthoSourceStamp || ref.sourceStamp || ""),
+          imageCount: Number(byId.appProperties?.orthoImageCount ?? ref.imageCount ?? 0),
+        });
+      }
+    } catch { /* unconfirmed refs are pruned below */ }
+  }
   for (const fileName of Array.from(refs.keys())) {
     if (!recentFileNames.has(fileName)) refs.delete(fileName);
   }
@@ -1804,15 +1844,17 @@ async function downloadPatientImageArchivesFromDrive(backup: any, onProgress?: (
         if (ref.driveFileId) {
           try { remote = await verifyPatientPdf(String(ref.driveFileId)); } catch { remote = null; }
         }
+        if (!remote?.id) remote = await findPatientPdfByPatientId(String(ref.patientId));
         if (!remote?.id) remote = await findPatientPdfInFolder(fileName, String(folder.id));
       } catch (error: any) {
         onProgress?.("Skipping patient PDF " + fileName + ": " + String(error?.message || error));
         continue;
       }
       const remotePatientId = String(remote?.appProperties?.orthoPatientId || "");
+      const insideTree = remote?.id ? await isPatientPdfInsideRootFolder(remote, String(folder.id)) : false;
       if (!remote?.id || remote.mimeType !== "application/pdf" || Number(remote.size || 0) < 8 ||
           (remotePatientId && remotePatientId !== String(ref.patientId)) ||
-          (Array.isArray(remote.parents) && !remote.parents.includes(String(folder.id)))) {
+          !insideTree) {
         // A stale/missing or differently-owned PDF must not abort restoring
         // unrelated records, and must never be attached to the wrong patient.
         onProgress?.("Skipping missing or invalid patient PDF: " + fileName + ". Other backup data will still restore.");
@@ -1869,14 +1911,15 @@ export async function downloadPatientImageArchiveForPatient(
     safeFilePart(patientId).slice(-10)].filter(Boolean).join(" - ") + ".pdf";
   const fileName = local?.fileName || expectedFileName;
   const token = await accessToken();
-  const q = encodeURIComponent("'" + escapeDriveQuery(String(folder.id)) + "' in parents and appProperties has { key='orthoPatientId' and value='" + escapeDriveQuery(patientId.slice(0,100)) + "' } and trashed = false");
   onProgress?.("Finding this patient's archived PDF…");
-  const response = await driveRequest(DRIVE_API + "?q=" + q + "&spaces=drive&pageSize=100&orderBy=modifiedTime%20desc&includeItemsFromAllDrives=true&supportsAllDrives=true&fields=files(id,name,mimeType,size,modifiedTime,parents,appProperties)");
-  const data = await response.json();
-  const files = Array.isArray(data.files) ? data.files : [];
-  let remote = files.find((item:any) => item?.id && item.mimeType === "application/pdf" &&
-    String(item.appProperties?.orthoPatientId || "") === patientId.slice(0,100) &&
-    (!fileName || String(item.name || "") === fileName));
+  // Look the PDF up by patient ID across the whole Drive first. Uploads store
+  // the PDF in a per-patient named subfolder under the Patient Image PDFs
+  // root folder, so a search restricted to the root folder's direct children
+  // ('<root>' in parents) can never find it — that was the "No verified
+  // image PDF for this exact patient ID was found" failure, even though the
+  // PDF was on Drive. The patient-ID match is exact, and the folder-tree
+  // check below still confines the result to this patient's PDF folder.
+  let remote = await findPatientPdfByPatientId(patientId);
   if (!remote && fileName) {
     const byName = await findPatientPdfInFolder(fileName, String(folder.id));
     // Older patient PDFs may predate Drive appProperties. The generated filename
@@ -1886,10 +1929,12 @@ export async function downloadPatientImageArchiveForPatient(
         String(byName.name || "") === expectedFileName &&
         (!byName.appProperties?.orthoPatientId || String(byName.appProperties.orthoPatientId) === patientId.slice(0,100))) remote = byName;
   }
+  const remotePatientId = String(remote?.appProperties?.orthoPatientId || "");
+  const insideTree = remote?.id ? await isPatientPdfInsideRootFolder(remote, String(folder.id)) : false;
   if (!remote?.id || remote.mimeType !== "application/pdf" || Number(remote.size || 0) < 8 ||
-      (remote.appProperties?.orthoPatientId && String(remote.appProperties.orthoPatientId) !== patientId.slice(0,100)) ||
-      (!remote.appProperties?.orthoPatientId && String(remote.name || "") !== expectedFileName) ||
-      !(Array.isArray(remote.parents) ? remote.parents : []).includes(String(folder.id))) {
+      (remotePatientId && remotePatientId !== patientId.slice(0,100)) ||
+      (!remotePatientId && String(remote.name || "") !== expectedFileName) ||
+      !insideTree) {
     throw new Error("No verified image PDF for this exact patient ID was found. No other patient's images were downloaded.");
   }
   if (!FileSystem.cacheDirectory) throw new Error("Temporary phone storage is unavailable.");
@@ -2599,7 +2644,16 @@ async function downloadDriveJson(fileId: string, onProgress?: (message: string) 
   const token = await accessToken();
   const background = NativeModules.DriveBackgroundUpload;
   if (Platform.OS === "android" && typeof background?.startDownload === "function" && typeof background?.getStatus === "function" && FileSystem.cacheDirectory) {
-    const targetUri = FileSystem.cacheDirectory + "ortho-drive-restore-" + fileId.replace(/[^a-zA-Z0-9_-]/g, "_") + ".json";
+    // Use a fresh cache file for EVERY download of this Drive file. The
+    // native service resumes from any bytes already in the target file, and
+    // the old stable per-fileId name meant a re-download after the file had
+    // been replaced on Drive (PATCH upload) appended the NEW file's tail
+    // bytes to the OLD file's content. The result had the new file's length
+    // (so the size check passed) but the old file's content, so the journal
+    // verification below read the previous journal and threw "failed
+    // verification" forever. Resume inside one download task still works:
+    // the service's own retries reuse this same fresh file.
+    const targetUri = FileSystem.cacheDirectory + "ortho-drive-restore-" + fileId.replace(/[^a-zA-Z0-9_-]/g, "_") + "-" + Date.now() + "-" + Math.random().toString(36).slice(2, 8) + ".json";
     // Keep any partial file from a previous interrupted attempt. The native
     // service validates the server's Content-Range before appending, and starts
     // from byte zero if Drive does not support range resume.
@@ -2671,12 +2725,16 @@ async function downloadDriveJson(fileId: string, onProgress?: (message: string) 
               }
               if (chunk?.done) break;
             }
-            return chunks.join("");
+            const text = chunks.join("");
+            try { await FileSystem.deleteAsync(targetUri, { idempotent: true }); } catch {}
+            return text;
           } finally {
             try { await background.closeTextReader?.(readerId); } catch {}
           }
         }
-        return await FileSystem.readAsStringAsync(targetUri);
+        const text = await FileSystem.readAsStringAsync(targetUri);
+        try { await FileSystem.deleteAsync(targetUri, { idempotent: true }); } catch {}
+        return text;
       }
       if (status?.status === "error") {
         throw new Error(String(status?.error || status?.lastError || "Background Google Drive download failed."));
@@ -3438,14 +3496,25 @@ async function backupIncrementalToGoogleDriveUnlocked(changedTables: string[], o
       throw new Error("Google Drive did not confirm the change journal upload. Local changes remain queued for retry.");
     }
     // Advance the local delta cursor only after the exact uploaded Drive file
-    // has been downloaded and checked for all changed table groups.
-    const verifiedJournal = await downloadDriveJsonValidated(String(journalResult.id), onProgress);
+    // has been downloaded and checked for all changed table groups. Retry
+    // once after a short pause: a verification read issued immediately after
+    // a PATCH upload can briefly see the previous revision on Drive, and
+    // that transient staleness must not strand the queue forever. A
+    // genuinely corrupt upload still fails both attempts and is not marked
+    // as backed up.
     const expectedTables = Array.isArray(allChanges.changedTables) ? allChanges.changedTables : [];
-    if (!verifiedJournal || verifiedJournal.app !== "Ortho Logbook" ||
-        verifiedJournal.incremental !== true ||
-        !String(verifiedJournal._baselineKey || "").startsWith(String(base.id) + ":") ||
-        !Array.isArray(verifiedJournal.changedTables) ||
-        !expectedTables.every((table: string) => verifiedJournal.changedTables.includes(table))) {
+    let verifiedJournal: any = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const candidate = await downloadDriveJsonValidated(String(journalResult.id), onProgress);
+      const ok = candidate && candidate.app === "Ortho Logbook" &&
+        candidate.incremental === true &&
+        String(candidate._baselineKey || "").startsWith(String(base.id) + ":") &&
+        Array.isArray(candidate.changedTables) &&
+        expectedTables.every((table: string) => candidate.changedTables.includes(table));
+      if (ok) { verifiedJournal = candidate; break; }
+      if (attempt === 0) await new Promise<void>((resolve) => setTimeout(resolve, 2000));
+    }
+    if (!verifiedJournal) {
       throw new Error("The uploaded Drive changes file failed verification. Local changes remain queued for retry.");
     }
     await commitIncrementalSnapshotCache(baselineKey);
