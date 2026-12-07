@@ -442,11 +442,30 @@ function backfillReceiveStockIntoInventory() {
       // a "purchase" movement for its quantity; a receipt that arrived
       // through sync, restore, merge or trash-restore has none, so it is
       // visible in Receive Stock while Inventory counts nothing for it.
-      // Count evidence per (inventory row, quantity): add only the shortfall
-      // between linked receipts and purchase movements, and write a purchase
-      // movement for each added receipt so a re-run (or the v2 marker being
-      // reset by a restore) can never add it twice.
-      const linkedGroups = new Map<string, { inventoryId: string; quantity: number; count: number }>();
+      //
+      // Count evidence PER INVENTORY ROW, not per (row, quantity): the old
+      // code counted only "purchase" movements whose amount equalled the
+      // receipt's CURRENT quantity, so it re-added every receipt whose
+      // quantity had changed since it was received or which had been moved:
+      // - an edited receipt (5 -> 6 pcs) has a "purchase" movement of 5 and
+      //   a "purchase_adjustment" of +1, but no "purchase" of 6, so the old
+      //   code added the full 6 a second time;
+      // - a receipt moved to another size has only a "purchase_adjustment"
+      //   of +qty on its new row and no "purchase" there at all, so the old
+      //   code added the full qty a second time on every marker-absent run
+      //   (e.g. after a restore, which does not carry the v2 marker).
+      // Evidence is therefore the SUM of every purchase-family movement on
+      // the row — purchase, purchase_adjustment (edits and moves), purchase_
+      // delete and purchase_restore — compared with the SUM of the linked
+      // receipts' quantities. Usage ("patient-use"/"patient-return") and
+      // manual "adjust" movements are deliberately excluded: they change the
+      // available quantity without changing what was received, so including
+      // them would re-add stock that was used up or manually corrected.
+      // A re-run can never add twice: the shortfall written here is itself
+      // a "purchase" movement, so the evidence grows by exactly the amount
+      // added. Relinked-in-this-run receipts stay excluded, as before:
+      // their quantity lives on the row they came from.
+      const rowReceiptTotals = new Map<string, number>();
       for (const table of ["stock_receipts", "inventory_purchase_receipts"]) {
         for (const r of db.getAllSync<any>(`SELECT id,inventory_id,category,size,quantity,unit FROM ${table}`)) {
           if (relinkedReceiptIds.has(String(r.id))) continue;
@@ -458,28 +477,22 @@ function backfillReceiveStockIntoInventory() {
           const receiptKey = variantKey(String(r.category || ""), String(r.size || ""), normUnit(r.unit));
           const rowKey = variantKey(String(inv.category || ""), String(inv.size || ""), normUnit(inv.unit));
           if (receiptKey !== rowKey) continue;
-          const gkey = invId + "|" + qty;
-          const g = linkedGroups.get(gkey) || { inventoryId: invId, quantity: qty, count: 0 };
-          g.count += 1;
-          linkedGroups.set(gkey, g);
+          rowReceiptTotals.set(invId, (rowReceiptTotals.get(invId) || 0) + qty);
         }
       }
-      for (const g of linkedGroups.values()) {
+      for (const [inventoryId, receiptsTotal] of rowReceiptTotals) {
         const counted = Number(db.getFirstSync<any>(
-          "SELECT COUNT(*) AS n FROM inventory_movements WHERE inventory_id=? AND type='purchase' AND amount=?",
-          [g.inventoryId, g.quantity],
+          "SELECT COALESCE(SUM(amount),0) AS n FROM inventory_movements WHERE inventory_id=? AND type IN ('purchase','purchase_adjustment','purchase_delete','purchase_restore')",
+          [inventoryId],
         )?.n || 0);
-        const shortfall = g.count - counted;
+        const shortfall = Math.round((receiptsTotal - counted) * 1000) / 1000;
         if (shortfall <= 0) continue;
-        const addQty = shortfall * g.quantity;
-        db.runSync("UPDATE inventory SET quantity=quantity+? WHERE id=?", [addQty, g.inventoryId]);
-        const afterQty = Number(db.getFirstSync<any>("SELECT quantity FROM inventory WHERE id=? LIMIT 1", [g.inventoryId])?.quantity || 0);
-        for (let i = 0; i < shortfall; i++) {
-          db.runSync(
-            "INSERT INTO inventory_movements (id,inventory_id,user_id,type,amount,quantity_after,note,created_at) VALUES (?,?,?,?,?,?,?,?)",
-            [Math.random().toString(36).slice(2) + Date.now().toString(36) + i, g.inventoryId, null, "purchase", g.quantity, afterQty, "Stock received (count repaired)", new Date().toISOString()],
-          );
-        }
+        db.runSync("UPDATE inventory SET quantity=quantity+? WHERE id=?", [shortfall, inventoryId]);
+        const afterQty = Number(db.getFirstSync<any>("SELECT quantity FROM inventory WHERE id=? LIMIT 1", [inventoryId])?.quantity || 0);
+        db.runSync(
+          "INSERT INTO inventory_movements (id,inventory_id,user_id,type,amount,quantity_after,note,created_at) VALUES (?,?,?,?,?,?,?,?)",
+          [Math.random().toString(36).slice(2) + Date.now().toString(36), inventoryId, null, "purchase", shortfall, afterQty, "Stock received (count repaired)", new Date().toISOString()],
+        );
       }
       db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES(?,?)", [RECEIVE_STOCK_BACKFILL_MARKER, "done"]);
     } finally {
@@ -496,20 +509,81 @@ function recoverMissingStockReceiptsFromMovements() {
     if (marker?.value === "done") return;
     db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES('ortho_sync_suppressed','1')");
     try {
+      // Only "purchase" movements that no receipt accounts for may spawn a
+      // receipt. A movement and its receipt are stamped by two separate
+      // new Date().toISOString() calls at receive time, so exact created_at
+      // equality almost never holds: the old check therefore fabricated a
+      // duplicate receipt for nearly every purchase movement on the first
+      // run after an update or a restore — and the backfill then counted
+      // that duplicate's quantity a second time.
+      //
+      // Pair each movement with the receipt that accounts for it, in order
+      // of confidence, before creating anything:
+      //  1. exact: same inventory row and same quantity;
+      //  2. edited receipt: same row and same calendar day (an edit changes
+      //     the receipt quantity, so the movement amount no longer matches);
+      //  3. moved receipt: same quantity and same day on any row (a PR #18
+      //     move re-links the receipt to its new row while the purchase
+      //     movement stays on the old row).
+      // Backfill repair movements ("Stock received (count repaired)") are
+      // evidence written by the backfill itself, not real receives, and are
+      // excluded entirely: they must never spawn a receipt. A movement with
+      // no receipt under any of the three passes is genuinely missing its
+      // receipt, and only then is one created — so a second run finds the
+      // receipt it created and creates nothing.
       const purchases = db.getAllSync<any>(
-        "SELECT inventory_id, amount, note, created_at, user_id FROM inventory_movements WHERE type='purchase' AND amount > 0 ORDER BY created_at ASC"
+        "SELECT inventory_id, amount, note, created_at, user_id FROM inventory_movements WHERE type='purchase' AND amount > 0 AND COALESCE(note,'') <> 'Stock received (count repaired)' ORDER BY created_at ASC"
       );
+      const receipts: { id: string; inventoryId: string; quantity: number; day: string; used: boolean }[] = [];
+      for (const table of ["stock_receipts", "inventory_purchase_receipts"]) {
+        for (const r of db.getAllSync<any>(`SELECT id,inventory_id,quantity,created_at FROM ${table}`)) {
+          receipts.push({
+            id: String(r.id),
+            inventoryId: String(r.inventory_id || ""),
+            quantity: Number(r.quantity || 0),
+            day: String(r.created_at || "").slice(0, 10),
+            used: false,
+          });
+        }
+      }
+      const dayOf = (v: any) => String(v || "").slice(0, 10);
+      // The three passes run globally, in order — all exact matches first —
+      // so one movement can never steal the receipt another movement needs:
+      // e.g. movements 5 and 3 on one row with only the 3-receipt present
+      // must pair 3 with 3 and create a receipt for 5, not the reverse.
+      const pending: any[] = [];
       for (const row of purchases) {
         const inventoryId = String(row.inventory_id || "");
-        if (!inventoryId) continue;
         const amount = Number(row.amount || 0);
-        if (!(amount > 0)) continue;
+        if (!inventoryId || !(amount > 0)) continue;
+        pending.push(row);
+      }
+      const pairExact = (row: any) => {
+        const inventoryId = String(row.inventory_id || "");
+        const amount = Number(row.amount || 0);
+        const hit = receipts.find((r) => !r.used && r.inventoryId === inventoryId && Math.abs(r.quantity - amount) < 0.0001);
+        if (hit) { hit.used = true; return true; }
+        return false;
+      };
+      const pairSameRowDay = (row: any) => {
+        const inventoryId = String(row.inventory_id || "");
+        const hit = receipts.find((r) => !r.used && r.inventoryId === inventoryId && r.day === dayOf(row.created_at));
+        if (hit) { hit.used = true; return true; }
+        return false;
+      };
+      const pairSameQtyDay = (row: any) => {
+        const amount = Number(row.amount || 0);
+        const hit = receipts.find((r) => !r.used && Math.abs(r.quantity - amount) < 0.0001 && r.day === dayOf(row.created_at));
+        if (hit) { hit.used = true; return true; }
+        return false;
+      };
+      let unmatched = pending.filter((row) => !pairExact(row));
+      unmatched = unmatched.filter((row) => !pairSameRowDay(row));
+      unmatched = unmatched.filter((row) => !pairSameQtyDay(row));
+      for (const row of unmatched) {
+        const inventoryId = String(row.inventory_id || "");
+        const amount = Number(row.amount || 0);
         const createdAt = String(row.created_at || new Date().toISOString());
-        const exists = db.getFirstSync<any>(
-          "SELECT id FROM stock_receipts WHERE inventory_id=? AND ABS(quantity-?)<0.0001 AND created_at=? LIMIT 1",
-          [inventoryId, amount, createdAt],
-        );
-        if (exists) continue;
         const inv = db.getFirstSync<any>("SELECT id,name,category_id,category,size,unit,minimum_stock FROM inventory WHERE id=? LIMIT 1", [inventoryId]);
         if (!inv) continue;
         const rid = Math.random().toString(36).slice(2) + Date.now().toString(36);
