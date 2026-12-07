@@ -116,6 +116,18 @@ export function SupabaseSyncStatus() {
 
   if (!user) return null;
 
+  // The stored status is written by sync passes that can return early or
+  // throw before writing it, so it can go stale: a queue that has already
+  // drained still showing "Upload pending". The live outbox counts are
+  // read in the same refresh, so when the stored status says
+  // upload_pending but nothing is pending, trust the live counts — that is
+  // the queue's real state, not hiding the pill. While rows are genuinely
+  // pending this changes nothing.
+  const effectiveStatus: CloudStatus =
+    status === "upload_pending" && queuedCount === 0
+      ? (submittedCount > 0 ? "waiting_for_approval" : "connected")
+      : status;
+
   let title = "Checking cloud";
   let icon = "cloud-outline";
   let color = colors.muted;
@@ -124,11 +136,11 @@ export function SupabaseSyncStatus() {
     title = "Offline";
     icon = "cloud-offline-outline";
     color = colors.warning;
-  } else if (internetReachable === true && status === "email_confirmation_required") {
+  } else if (internetReachable === true && effectiveStatus === "email_confirmation_required") {
     title = "Email verify";
     icon = "mail-unread-outline";
     color = colors.warning;
-  } else if (internetReachable === true && status === "waiting_for_admin_invitation") {
+  } else if (internetReachable === true && effectiveStatus === "waiting_for_admin_invitation") {
     title = "Awaiting admin";
     icon = "people-outline";
     color = colors.warning;
@@ -136,31 +148,31 @@ export function SupabaseSyncStatus() {
     title = "Connect cloud";
     icon = "cloud-outline";
     color = colors.brandPrimary;
-  } else if (internetReachable === true && status === "waiting_for_approval" && hasWorkspace) {
+  } else if (internetReachable === true && effectiveStatus === "waiting_for_approval" && hasWorkspace) {
     title = "Awaiting approval " + submittedCount;
     icon = "time-outline";
     color = colors.warning;
-  } else if (internetReachable === true && status === "upload_pending" && hasWorkspace) {
+  } else if (internetReachable === true && effectiveStatus === "upload_pending" && hasWorkspace) {
     title = "Upload pending " + queuedCount;
     icon = "cloud-upload-outline";
     color = colors.warning;
-  } else if (internetReachable === true && status === "offline_or_unavailable") {
+  } else if (internetReachable === true && effectiveStatus === "offline_or_unavailable") {
     // The cloud answered the health probe, so this is a sync failure, not
     // the device being offline — and it is not "reconnecting" either.
     title = "Sync unavailable";
     icon = "sync-outline";
     color = colors.warning;
-  } else if (internetReachable === true && status === "") {
+  } else if (internetReachable === true && effectiveStatus === "") {
     // No sync pass has written a status yet (fresh install / first launch):
     // say so instead of "Reconnecting".
     title = "Checking cloud";
     icon = "cloud-outline";
     color = colors.muted;
-  } else if (internetReachable === true && status !== "connected") {
+  } else if (internetReachable === true && effectiveStatus !== "connected") {
     title = "Reconnecting";
     icon = "sync-outline";
     color = colors.warning;
-  } else if (internetReachable === true && status === "connected" && hasWorkspace) {
+  } else if (internetReachable === true && effectiveStatus === "connected" && hasWorkspace) {
     title = queuedCount > 0 ? "Syncing " + queuedCount : "Live sync";
     icon = queuedCount > 0 ? "cloud-upload-outline" : "cloud-done-outline";
     color = colors.success;
@@ -175,11 +187,11 @@ export function SupabaseSyncStatus() {
     color = colors.warning;
   } else if (blockedPayloadCount > 0) {
     // Payload blocks are usually non-patient settings; do not scare staff.
-    title = status === "connected" && hasWorkspace
+    title = effectiveStatus === "connected" && hasWorkspace
       ? (queuedCount > 0 ? "Syncing " + queuedCount : "Live sync")
       : title;
-    icon = status === "connected" && hasWorkspace ? "cloud-done-outline" : icon;
-    color = status === "connected" && hasWorkspace ? colors.success : color;
+    icon = effectiveStatus === "connected" && hasWorkspace ? "cloud-done-outline" : icon;
+    color = effectiveStatus === "connected" && hasWorkspace ? colors.success : color;
   }
 
   return (

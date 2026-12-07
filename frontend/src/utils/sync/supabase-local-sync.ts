@@ -24,6 +24,62 @@ function canWriteEntity(entityType: string, role: OrthoRole, permissions: SyncPe
   if (PATIENT_ENTITY_TYPES.has(entityType)) return permissions.can_edit_patients;
   return permissions.full_app_access;
 }
+
+/**
+ * The pill's status, derived from the live outbox counts — never from a
+ * cached value. "Upload pending" means exactly one thing: at least one row
+ * is still waiting to be submitted. A stored status left over from an
+ * earlier pass must never keep the pill on "Upload pending" after the
+ * queue has drained (see runSync: a pass can return early or throw before
+ * it ever rewrites the stored status).
+ */
+export function deriveOrthoSyncStatus(
+  pendingCount: number,
+  submittedCount: number,
+): "upload_pending" | "waiting_for_approval" | "connected" {
+  return pendingCount > 0
+    ? "upload_pending"
+    : submittedCount > 0
+      ? "waiting_for_approval"
+      : "connected";
+}
+
+/** Recompute the stored status from the live outbox, for passes that end
+ *  early or fail before the normal status writes in runSync. */
+async function writeLiveSyncStatus(): Promise<void> {
+  const pendingCount = Number(db.getFirstSync<any>(
+    "SELECT COUNT(*) AS count FROM ortho_sync_outbox WHERE status='pending'",
+  )?.count || 0);
+  const submittedCount = Number(db.getFirstSync<any>(
+    "SELECT COUNT(*) AS count FROM ortho_sync_outbox WHERE status='submitted'",
+  )?.count || 0);
+  await storage.secureSet("ortho_supabase_status_v1", deriveOrthoSyncStatus(pendingCount, submittedCount));
+}
+
+/**
+ * Classify a submit_change_request failure so a row that can never succeed
+ * does not sit in 'pending' forever, retried on every pass, keeping the
+ * pill on "Upload pending" indefinitely:
+ * - "device": the server says this device is not registered. Recoverable:
+ *   re-register the device and retry the row once (the devices row can be
+ *   lost after a workspace merge or a reinstall).
+ * - "blocked_permission": the server disagrees with the local permission
+ *   cache about this row. Surfaced by the pill as "Permission block N".
+ * - "blocked_payload": the server deterministically rejects this row
+ *   (unsafe/too-large payload, unsupported operation, malformed entity or
+ *   payload, sensitive settings). Retrying can never succeed, so the row
+ *   leaves the pending queue instead of holding it hostage.
+ * - "retry": anything else (network, auth/token, membership) is transient
+ *   and the row stays pending for the next pass.
+ */
+export function classifySubmitError(
+  message: string,
+): "retry" | "device" | "blocked_permission" | "blocked_payload" {
+  if (/device access denied/i.test(message)) return "device";
+  if (/your workspace role (does not allow|is limited to)/i.test(message)) return "blocked_permission";
+  if (/too large|credentials|file paths|unsupported ortho logbook record type|unsupported operation|entity type and id are required|payload must be a json object|sensitive app settings/i.test(message)) return "blocked_payload";
+  return "retry";
+}
 // Live sync stores structured rows in the Supabase Postgres "records" table.
 // Binary patient images, PDFs, bills and other files stay on-device / Google Drive;
 // this module must never call Supabase Storage or include file bytes in row payloads.
@@ -318,7 +374,7 @@ async function seedExistingLocalData(workspaceId: string, userId: string, role: 
   });
 }
 
-async function pushPendingChanges(workspaceId: string, deviceId: string, role: OrthoRole, permissions: SyncPermissions, isEmptyCloudBaseline: boolean) {
+async function pushPendingChanges(workspaceId: string, deviceId: string, userId: string, role: OrthoRole, permissions: SyncPermissions, isEmptyCloudBaseline: boolean) {
   const pending = db.getAllSync<any>(
     // 200 rows per pass instead of 100: a multi-thousand backlog (e.g. after
     // a restore) took 30+ passes at 100, so the queue never drained and the
@@ -393,7 +449,7 @@ async function pushPendingChanges(workspaceId: string, deviceId: string, role: O
         }
         continue;
       }
-      const requestId = await submitOrthoChange({
+      const submitOnce = () => submitOrthoChange({
         workspaceId,
         deviceId,
         entityType: item.entity_type,
@@ -403,6 +459,22 @@ async function pushPendingChanges(workspaceId: string, deviceId: string, role: O
         baseVersion: Number(versionRow?.version || 0),
         idempotencyKey: String(deviceId) + ":" + String(item.id),
       });
+      let requestId: string;
+      try {
+        requestId = await submitOnce();
+      } catch (submitError) {
+        // The server rejected this device, not this row: the devices row
+        // can be lost after a workspace merge or a reinstall, and every
+        // submit in the queue then fails the same way forever. Re-register
+        // once and retry this row once; if it still fails, the catch below
+        // holds the row back instead of retrying it on every pass.
+        const submitMessage = submitError instanceof Error ? submitError.message : String(submitError);
+        if (classifySubmitError(submitMessage) !== "device") throw submitError;
+        registeredDeviceKey = "";
+        await registerOrthoDevice({ workspaceId, userId, deviceId, label: "Ortho Logbook mobile device" });
+        registeredDeviceKey = workspaceId + ":" + deviceId + ":" + userId;
+        requestId = await submitOnce();
+      }
       if (runningWorkspace !== workspaceId) return;
       // The server auto-approves administrators (and audit-history rows) at
       // submit time; staff changes stay pending. Do not spend a round-trip
@@ -422,9 +494,21 @@ async function pushPendingChanges(workspaceId: string, deviceId: string, role: O
       // inside submit_change_request; staff changes stay pending for admin review.
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      if (/too large|credentials|file paths|unsupported ortho logbook record type/i.test(message)) {
+      const outcome = classifySubmitError(message);
+      if (outcome === "blocked_payload" || outcome === "device") {
+        // A row the server deterministically rejects (or still rejects
+        // after a device re-register and one retry) must leave the
+        // pending queue: retrying it on every pass kept pendingCount
+        // above zero forever, so the pill could never clear. The row
+        // itself is kept, marked held-back, and the server's message is
+        // logged — it is not deleted and not silently dropped.
         db.runSync("UPDATE ortho_sync_outbox SET status='blocked_payload' WHERE id=?", [item.id]);
-        console.warn("[ortho-supabase-sync] record held back because its payload is unsafe or too large:", message);
+        console.warn("[ortho-supabase-sync] record held back because the server will not accept it:", message);
+        continue;
+      }
+      if (outcome === "blocked_permission") {
+        db.runSync("UPDATE ortho_sync_outbox SET status='blocked_permission' WHERE id=?", [item.id]);
+        console.warn("[ortho-supabase-sync] record held back because the server role does not allow it:", message);
         continue;
       }
       console.warn("[ortho-supabase-sync] pending change remains queued:", error);
@@ -941,7 +1025,14 @@ async function runSync(workspaceId: string, deviceId: string, userId: string): P
         // permission and dropped the cached workspace. Only a membership
         // that stays missing across several passes is a real removal.
         consecutiveMissingMembership += 1;
-        if (consecutiveMissingMembership < 3) return;
+        if (consecutiveMissingMembership < 3) {
+          // Do not leave the stored status untouched on this early return:
+          // a pass that keeps returning here used to freeze the pill on
+          // whatever the status was when the membership first went missing
+          // (often "upload_pending"), even after the queue had drained.
+          try { await writeLiveSyncStatus(); } catch {}
+          return;
+        }
         const { data: inactiveSession } = await supabase.auth.getSession();
         const inactiveEmail = String(inactiveSession.session?.user?.email || "").trim().toLowerCase();
         if (inactiveEmail) {
@@ -955,11 +1046,18 @@ async function runSync(workspaceId: string, deviceId: string, userId: string): P
         return;
       }
       consecutiveMissingMembership = 0;
-      // The membership query succeeding proves the cloud is reachable: a
-      // later pull failure in this same pass must not leave the phone
-      // labelled offline, and the failure counter must not survive a
-      // restart and flip the status on the next single failure.
-      consecutiveSyncFailures = 0;
+      // The membership query succeeding proves the cloud is reachable, but
+      // it must NOT reset the failure counter here: a pass that fails after
+      // membership (seed, device registration, or the submitted-status
+      // refresh below) incremented the counter to 1, the next pass reset
+      // it to 0 on membership success and failed again — so it could never
+      // reach 2, the "offline_or_unavailable" escape never fired, and the
+      // stored status stayed frozen at its old value (often
+      // "upload_pending") forever. The counter is reset only when a pass
+      // gets far enough to write a fresh status (interim / final write
+      // below), so one failure before a restart plus one after it still
+      // cannot flip the phone offline — the restart reset in
+      // stopOrthoCloudSync covers that case.
       const liveRole = membership.role as OrthoRole;
       const livePermissions: SyncPermissions = {
         can_edit_patients: Boolean(membership.can_edit_patients),
@@ -1061,7 +1159,7 @@ async function runSync(workspaceId: string, deviceId: string, userId: string): P
       const pendingBeforePass = Number(db.getFirstSync<any>(
         "SELECT COUNT(*) AS count FROM ortho_sync_outbox WHERE status='pending'"
       )?.count || 0);
-      await pushPendingChanges(workspaceId, deviceId, liveRole, livePermissions, isEmptyCloudBaseline);
+      await pushPendingChanges(workspaceId, deviceId, userId, liveRole, livePermissions, isEmptyCloudBaseline);
       await refreshSubmittedRequestStatuses(workspaceId, userId);
       if (runningWorkspace === workspaceId) {
         // Write the status right after push+refresh, before the pull: a
@@ -1073,7 +1171,7 @@ async function runSync(workspaceId: string, deviceId: string, userId: string): P
         const submittedCount = Number(db.getFirstSync<any>(
           "SELECT COUNT(*) AS count FROM ortho_sync_outbox WHERE status='submitted'"
         )?.count || 0);
-        const interimStatus = pendingCount > 0 ? "upload_pending" : submittedCount > 0 ? "waiting_for_approval" : "connected";
+        const interimStatus = deriveOrthoSyncStatus(pendingCount, submittedCount);
         await storage.secureSet("ortho_supabase_status_v1", interimStatus);
         consecutiveSyncFailures = 0;
       }
@@ -1090,7 +1188,7 @@ async function runSync(workspaceId: string, deviceId: string, userId: string): P
         const submittedCount = Number(db.getFirstSync<any>(
           "SELECT COUNT(*) AS count FROM ortho_sync_outbox WHERE status='submitted'"
         )?.count || 0);
-        const nextStatus = pendingCount > 0 ? "upload_pending" : submittedCount > 0 ? "waiting_for_approval" : "connected";
+        const nextStatus = deriveOrthoSyncStatus(pendingCount, submittedCount);
         await storage.secureSet("ortho_supabase_status_v1", nextStatus);
         consecutiveSyncFailures = 0;
         if (pendingCount < pendingBeforePass) syncRerunRequested = true;
@@ -1098,10 +1196,17 @@ async function runSync(workspaceId: string, deviceId: string, userId: string): P
     } catch (error) {
       // One failed pass is normal on flaky mobile data and must not flip the
       // phone to "Reconnecting" or block local work: the next poll retries.
-      // Only repeated failures change the status.
+      // Only repeated failures change the status. But a failed pass must
+      // still refresh the stored status from the live outbox counts: the
+      // old code wrote nothing here, so a pass that failed after push
+      // (for example the submitted-status refresh throwing) left the pill
+      // showing the previous pass's "upload_pending" even though the queue
+      // had already drained to zero.
       consecutiveSyncFailures += 1;
       if (runningWorkspace === workspaceId && consecutiveSyncFailures >= 2) {
         await storage.secureSet("ortho_supabase_status_v1", "offline_or_unavailable");
+      } else if (runningWorkspace === workspaceId) {
+        try { await writeLiveSyncStatus(); } catch {}
       }
       console.warn("[ortho-supabase-sync] sync pass deferred; local data remains queued:", error);
     } finally {

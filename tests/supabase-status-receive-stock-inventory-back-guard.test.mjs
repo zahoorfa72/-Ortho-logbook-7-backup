@@ -29,9 +29,9 @@ const categoriesScreen = read("frontend/app/categories.tsx");
 // the waiting_for_approval / upload_pending branches dead code. A queue
 // awaiting approval is not a reconnect.
 test("status pill shows awaiting approval / upload pending instead of Reconnecting", () => {
-  const approval = pill.indexOf('status === "waiting_for_approval"');
-  const pending = pill.indexOf('status === "upload_pending"');
-  const generic = pill.indexOf('status !== "connected"');
+  const approval = pill.indexOf('effectiveStatus === "waiting_for_approval"');
+  const pending = pill.indexOf('effectiveStatus === "upload_pending"');
+  const generic = pill.indexOf('effectiveStatus !== "connected"');
   assert.ok(approval > 0 && pending > 0 && generic > 0, "pill should have all three branches");
   assert.ok(approval < generic && pending < generic,
     "waiting_for_approval and upload_pending must be checked before the generic Reconnecting branch");
@@ -50,14 +50,26 @@ test("reachability probe allows slow mobile data", () => {
   assert.ok(reachability.includes("10_000"), "health probe should allow 10s");
 });
 
-// 3. A membership success proves the cloud is reachable, so the failure
-// counter must reset there — not only on a fully successful pass — and a
-// restart must not inherit a stale count.
-test("sync failure counter resets on membership success and on stop", () => {
-  const membershipOk = localSync.indexOf("consecutiveMissingMembership = 0;");
-  const reset = localSync.indexOf("consecutiveSyncFailures = 0;", membershipOk);
-  assert.ok(membershipOk > 0 && reset > membershipOk,
-    "runSync should reset consecutiveSyncFailures once membership succeeds");
+// 3. A membership success proves the cloud is reachable, so a single
+// later failure in a pass must not flip the phone offline — and a restart
+// must not inherit a stale count. The counter is reset when a pass gets
+// far enough to write a fresh status (interim / final write), NOT on
+// membership success: resetting it there meant a pass failing after
+// membership (seed, device registration, submitted-status refresh) could
+// never reach 2, the "offline_or_unavailable" escape never fired, and the
+// stored status froze at "upload_pending" forever — the stuck pill fixed
+// in fix/upload-pending-stuck (see tests/upload-pending-stuck-guard).
+// A single pull failure still cannot flip the phone offline: the interim
+// write already reset the counter, so a pull failure only reaches 1.
+test("sync failure counter resets on a fresh status write and on stop", () => {
+  const runSync = localSync.slice(localSync.indexOf("async function runSync("));
+  const membershipBlock = runSync.slice(0, runSync.indexOf("const liveRole"));
+  assert.ok(!membershipBlock.includes("consecutiveSyncFailures = 0;"),
+    "runSync must not reset consecutiveSyncFailures on membership success alone");
+  assert.ok(runSync.includes('await storage.secureSet("ortho_supabase_status_v1", interimStatus);\n        consecutiveSyncFailures = 0;'),
+    "runSync should reset consecutiveSyncFailures once the interim status is written");
+  assert.ok(runSync.includes('await storage.secureSet("ortho_supabase_status_v1", nextStatus);\n        consecutiveSyncFailures = 0;'),
+    "runSync should reset consecutiveSyncFailures once the final status is written");
   const stop = localSync.slice(localSync.indexOf("export function stopOrthoCloudSync"));
   assert.ok(stop.includes("consecutiveSyncFailures = 0"),
     "stopOrthoCloudSync should reset the failure counter");
