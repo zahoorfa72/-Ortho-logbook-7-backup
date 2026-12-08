@@ -800,25 +800,15 @@ function seedHoldInventory() {
 }
 
 function applyHoldInventoryResetOnce() {
-  const marker = INVENTORY_RESET_MARKER;
-  const done = db.getFirstSync<any>("SELECT value FROM app_meta WHERE key=?", [marker]);
-  const count = Number(db.getFirstSync<any>("SELECT COUNT(*) AS count FROM inventory")?.count || 0);
-  const categoryCount = Number(db.getFirstSync<any>("SELECT COUNT(*) AS count FROM inventory_categories")?.count || 0);
-  const patientCount = Number(db.getFirstSync<any>("SELECT COUNT(*) AS count FROM patients")?.count || 0);
-
-  // App updates are strictly non-destructive. Once the marker exists, never
-  // seed, replace, or duplicate inventory. An older database without the
-  // marker is seeded only when it is completely fresh.
-  if (done?.value === "done") return;
-  if (count > 0 || categoryCount > 0 || patientCount > 0) {
-    markInventoryResetDone();
-    return;
-  }
-
-  db.withTransactionSync(() => {
-    seedHoldInventory();
-    db.runSync("INSERT OR REPLACE INTO app_meta (key,value) VALUES (?,?)", [marker, "done"]);
-  });
+  // A new installation belongs to a new user/workspace and must start with
+  // empty stock. The former automatic HOLD_INVENTORY_RESET seed inserted a
+  // demo clinic's implant catalogue and quantities on every fresh phone,
+  // making those unrelated items appear before cloud hydration.
+  //
+  // Keep the one-time marker so upgrades remain non-destructive: existing
+  // inventory is never cleared, replaced, or re-seeded. Administrators add
+  // real stock through Inventory / Receive Stock or restore their own backup.
+  markInventoryResetDone();
 }
 
 export function repairDatabaseData() {
