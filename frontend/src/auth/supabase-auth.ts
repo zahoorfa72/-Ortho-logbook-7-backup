@@ -355,7 +355,7 @@ export async function inviteOrthoLocalUser(input: {
     fullAppAccess: input.fullAppAccess,
   });
   if (input.password) {
-    const { error } = await supabase.functions.invoke("provision-ortho-invited-member", {
+    const { data, error } = await supabase.functions.invoke("provision-ortho-invited-member", {
       body: {
         workspace_id: workspaceId,
         email: input.email.trim().toLowerCase(),
@@ -363,7 +363,20 @@ export async function inviteOrthoLocalUser(input: {
         display_name: input.displayName || input.email,
       },
     });
-    if (error) throw new Error(error.message || "Could not create the invited cloud account.");
+    if (error) {
+      let detail = error.message || "Could not create the invited cloud account.";
+      const context = (error as any).context;
+      if (context && typeof context.clone === "function") {
+        try {
+          const payload = await context.clone().json();
+          if (payload?.error) detail = String(payload.error);
+        } catch {}
+      }
+      throw new Error(detail);
+    }
+    if (!data?.ok || !data?.user_id) {
+      throw new Error(String(data?.error || "Supabase did not confirm creation of the invited login account."));
+    }
   }
   let pdfShared = true;
   try {
