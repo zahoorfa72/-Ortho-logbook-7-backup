@@ -33,12 +33,16 @@ export function SupabaseChangeApprovalAlert() {
   const checking = useRef(false);
   const mounted = useRef(true);
 
-  const checkRequests = useCallback(async () => {
-    if (!user || user.role !== "admin" || checking.current || AppState.currentState !== "active") return;
+  // Returns the pending/conflict list just fetched (or null when the check
+  // was skipped because one is already in flight, so the caller falls back
+  // to the last fetched list). decideAll uses this to mark only the outbox
+  // rows for the requests this batch actually decided.
+  const checkRequests = useCallback(async (): Promise<ApprovalRequest[] | null> => {
+    if (!user || user.role !== "admin" || checking.current || AppState.currentState !== "active") return null;
     checking.current = true;
     try {
       const workspaceId = await resolveOrthoWorkspaceId();
-      if (!workspaceId) return;
+      if (!workspaceId) return [];
       const { data, error } = await supabase
         .from("change_requests")
         .select("id,entity_type,entity_id,requested_by,device_id,status,created_at,review_note")
@@ -110,6 +114,7 @@ export function SupabaseChangeApprovalAlert() {
           }
         }
       }
+      return current;
     } catch (error) {
       if (mounted.current) {
         setRequests([]);
@@ -117,6 +122,7 @@ export function SupabaseChangeApprovalAlert() {
         setRefreshError(true);
       }
       console.warn("[supabase-approval] request check failed:", error);
+      return [];
     } finally {
       checking.current = false;
     }
@@ -167,6 +173,14 @@ export function SupabaseChangeApprovalAlert() {
     }
     setBusy(true);
     try {
+      // The batch this decision actually covers: the pending/conflict list
+      // fetched just before deciding (falling back to the last fetched list
+      // only if a check is already in flight). Only outbox rows for those
+      // requests may be marked approved locally.
+      const fresh = await checkRequests();
+      const decidedIds = (fresh ?? requests)
+        .filter((item) => item.status === "pending" || item.status === "conflict")
+        .map((item) => item.id);
       const result = await reviewAllOrthoChanges(workspaceId, decision, "Reviewed as one batch in Ortho Logbook");
       setActionError(result.conflicts > 0
         ? `${result.approved} approved; ${result.conflicts} version conflicts need separate review.`
@@ -181,14 +195,18 @@ export function SupabaseChangeApprovalAlert() {
         if (!result.conflicts) setActionError(result.approved > 0 ? `Applied ${result.approved} approved change(s).` : "");
       }
       try {
-        // Only an approval marks this phone's own submitted rows approved.
-        // The old code ran this update for a decline too, so declined rows
-        // were marked approved locally and the decline was silently lost.
-        // On decline the rows are left alone: the next sync pass re-reads
-        // their server status, and the requester's phone reverts them.
+        // Only an approval marks this phone's own submitted rows approved,
+        // and only for the requests this batch actually decided. The old
+        // code ran an unfiltered UPDATE, so rows submitted after this batch
+        // — or never decided at all — were marked approved locally and a
+        // later decline of them was never reverted. On decline the rows are
+        // left alone: the next sync pass re-reads their server status, and
+        // the requester's phone reverts them.
         if (decision === "approve") {
           const { db } = await import("@/src/db/database");
-          db.runSync("UPDATE ortho_sync_outbox SET status='approved' WHERE status='submitted'");
+          for (const id of decidedIds) {
+            db.runSync("UPDATE ortho_sync_outbox SET status='approved' WHERE cloud_request_id=? AND status='submitted'", [id]);
+          }
         }
       } catch {}
       // The server decision is committed. Pull only approved change events in

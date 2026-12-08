@@ -270,11 +270,13 @@ async function runBackup(options: { verifyPatientPdfs?: boolean } = {}): Promise
     await persistPendingTables();
     const completedAt = result.completedAt ? new Date(result.completedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
     const successMessage = (result.baselineCreated ? "Monthly full backup uploaded and confirmed" : result.skipped ? "Drive backup already current - no changed records" : "Changed data uploaded to Google Drive") + (completedAt ? " - " + completedAt : "");
-    if (pendingTables.size && !(result?.skipped || result?.journalOnly)) {
+    if (pendingTables.size) {
+      // Edits that arrived during this upload were not in the exported delta.
+      // Never clear them: only the completed batch is done. A skipped or
+      // journal-only result says nothing about newer queued edits.
       setDriveSyncState({ phase: "waiting", updates: pendingTables.size, message: successMessage + " - " + pendingTables.size + " newer change group(s) queued" });
     } else {
       retryAttempt = 0;
-      pendingTables.clear();
       await persistPendingTables();
       setDriveSyncState({ phase: "success", updates: 0, message: successMessage + " - waiting for new edits only" });
     }

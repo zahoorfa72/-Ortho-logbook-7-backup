@@ -1133,7 +1133,7 @@ function stripPatientPhotoPayload(row: any): any {
 }
 
 // Strip patient photo fields recursively, but retain inventory bills/documents.
-function stripPatientPhotosDeep(value: any, key = ""): any {
+export function stripPatientPhotosDeep(value: any, key = ""): any {
  if (Array.isArray(value)) return value.map((item) => stripPatientPhotosDeep(item));
  if (!value || typeof value !== "object") {
   if (BACKUP_NESTED_JSON_KEYS.has(key.toLowerCase()) && typeof value === "string") {
@@ -1660,6 +1660,11 @@ export async function restoreBackup(backup:BackupData, options: { preserveLocalU
    }
  } catch {}
  if(!backup||![2,3,4,5,6,7,8,9,10,11,12].includes(backup.version)||backup.app!==BACKUP_APP)throw new Error("Invalid Ortho Logbook backup.");
+ // A Changes journal holds only changed rows, not a full backup. Restoring
+ // it with "Replace" would delete every local table first and then insert
+ // only the journal's rows. Refuse it here; the Drive in-app path composes
+ // it with its master instead.
+ if ((backup as any).incremental === true) throw new Error("This is a Changes file, not a full backup. Restore the full master backup and the Changes file will be applied with it — restoring the Changes file on its own would delete your other records.");
  backup = materializeBackupPhotoReferences(backup);
  const patients=restoreArray((backup as any).patients);
  const procedures=restoreArray((backup as any).procedures);
@@ -1993,6 +1998,10 @@ const usedExpenseIds=new Set<string>();
 export async function mergeBackup(backup: BackupData) {
  initializeDatabase({ skipInventoryReset: true });
  if(!backup||![2,3,4,5,6,7,8,9,10,11,12].includes(backup.version)||backup.app!==BACKUP_APP)throw new Error("Invalid Ortho Logbook backup.");
+ // A Changes journal holds only changed rows. Merging it on its own would
+ // silently restore only those rows and look complete. Refuse it here; the
+ // Drive in-app path composes it with its master instead.
+ if ((backup as any).incremental === true) throw new Error("This is a Changes file, not a full backup. Restore the full master backup and the Changes file will be applied with it — restoring the Changes file on its own would delete your other records.");
  backup = materializeBackupPhotoReferences(backup);
  const stats = { patients: 0, procedures: 0, inventory: 0, inventoryCategories: 0, patientImplants: 0, expenses: 0, users: 0, patientHistory: 0, inventoryMovements: 0, stockReceipts: 0, intelligenceRecords: 0, knowledgeArticles: 0 };
  withSyncTrackingSuppressed(() => db.withTransactionSync(() => {

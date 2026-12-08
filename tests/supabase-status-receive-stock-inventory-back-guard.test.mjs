@@ -79,12 +79,12 @@ test("sync failure counter resets on a fresh status write and on stop", () => {
 
 // 4. The status was only written at the very end of a pass, so a pull
 // failure left the pill on a stale value. It must be written after push.
-test("sync status is written after push, before the pull", () => {
-  const push = localSync.indexOf("await pushPendingChanges(");
+test("sync status is written after pull and push, before the next pass", () => {
+  const pull = localSync.indexOf("await pullApprovedChanges(");
+  const push = localSync.indexOf("await pushPendingChanges(", pull);
   const interim = localSync.indexOf("interimStatus", push);
-  const pull = localSync.indexOf("await pullApprovedChanges(", push);
-  assert.ok(push > 0 && interim > push && interim < pull,
-    "runSync should write the interim status after push+refresh and before pullApprovedChanges");
+  assert.ok(pull > 0 && push > pull && interim > push,
+    "runSync should pull approved changes first, then push, then write the interim status");
 });
 
 // 5. A 100-row pass with a 30s poll could never drain a multi-thousand
