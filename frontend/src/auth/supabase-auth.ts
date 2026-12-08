@@ -404,14 +404,10 @@ export async function signInOrthoCloudUser(email: string, password: string): Pro
     throw new Error(signedIn.error?.message || "Cloud sign-in failed. Ask your administrator to invite and provision this account.");
   }
   cloudUser = signedIn.data.user;
-  const { data: membership, error: membershipError } = await supabase
-    .from("workspace_members")
-    .select("workspace_id,role,can_edit_patients,full_app_access,active")
-    .eq("user_id", cloudUser.id)
-    .eq("active", true)
-    .limit(1)
-    .maybeSingle();
-  if (membershipError) throw membershipError;
+  // Use the same deterministic workspace selection as cloud resume/sync.
+  // An unordered LIMIT 1 could authenticate a member against an empty duplicate
+  // workspace while the clinic's patient and inventory records live elsewhere.
+  const membership = await getPreferredWorkspaceMembership(cloudUser.id);
   if (!membership) throw new Error("Your account is waiting for administrator approval. You can sign in again after the administrator approves your workspace access.");
   const meta = cloudUser.user_metadata || {};
   return {
