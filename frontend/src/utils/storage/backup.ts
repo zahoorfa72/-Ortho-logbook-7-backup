@@ -538,9 +538,12 @@ async function createBackupData(filter: BackupFilter = { type: "all" }, onProgre
    const patient = patients[i];
    const patientId = String(patient.id ?? "");
     if (!includePatientImages) {
-      // A separate patient PDF is a backup only after Drive confirmed that exact
-      // source stamp. Otherwise keep current local photo bytes in the rolling
-      // master so a missing/unverified PDF never silently drops patient images.
+      // Patient images live in the separate per-patient Drive PDFs, never in
+      // the Drive master/journal. A PDF counts as the backup only after Drive
+      // confirmed that exact source stamp; otherwise the patient row carries
+      // empty photo fields. The photos themselves stay on this phone until
+      // the PDF verifies — they are never embedded into the Drive backup as
+      // a fallback, so the master stays small and the upload can finish.
       const archivedImage = archiveByPatientId.get(patientId);
       const archiveConfirmedOnDrive = !!archivedImage &&
         Number(archivedImage.imageCount || 0) > 0 &&
@@ -779,9 +782,15 @@ async function createBackupData(filter: BackupFilter = { type: "all" }, onProgre
    try { payload = JSON.parse(rawPayload); } catch { payload = {}; }
    if (!includePatientImages) payload = stripPatientPhotosDeep(payload);
    if (payloadRow) payloadRow.payload_json = "";
+   // Patient photos live in the separate per-patient Drive PDFs, never in
+   // the Drive master/journal. When images are excluded, do NOT re-embed
+   // them here: the payload was just stripped above, and embedPatientPhotos
+   // would read the raw photo bytes back in through the patient row.
+   if (includePatientImages) {
    for (const patient of Array.isArray(payload.patients) ? payload.patients : []) {
      const embedded = await embedPatientPhotos(patient, compressedPhotoCache, onProgress, "trash patient " + (trashIndex + 1) + "/" + trashSourceRows.length);
      Object.assign(patient, embedded);
+   }
    }
    for (const table of ["inventory", "inventory_purchase_receipts", "stock_receipts"]) {
      if (!Array.isArray(payload[table])) continue;
@@ -801,6 +810,9 @@ async function createBackupData(filter: BackupFilter = { type: "all" }, onProgre
        }
      } catch {}
    }
+   // Same rule as the trash patient rows above: never re-embed snapshot
+   // photos into a backup that excludes patient images.
+   if (includePatientImages) {
    for (const history of Array.isArray(payload.patient_history) ? payload.patient_history : []) {
      try {
        const snap = JSON.parse(String(history.snapshot_json || "{}"));
@@ -820,6 +832,7 @@ async function createBackupData(filter: BackupFilter = { type: "all" }, onProgre
        }
        history.snapshot_json = JSON.stringify(snap);
      } catch {}
+   }
    }
    const portableEntry = { ...entry, payload_json: JSON.stringify(payload) };
    // Avoid holding the original and portable trash payload (which may contain
@@ -849,6 +862,18 @@ async function createBackupData(filter: BackupFilter = { type: "all" }, onProgre
      for (const entry of trashRows as any[]) {
        const rows = byTrashId.get(String(entry.id || "")) || [];
        entry.deleted_patient_photos = await mapWithConcurrency(rows, 2, async (row:any) => {
+         // Deleted patient photos are stored in the separate per-patient
+         // Drive PDFs, never in the Drive master/journal. Only embed the
+         // sidecar bytes when this backup explicitly includes patient
+         // images (encrypted phone export with the option selected).
+         if (!includePatientImages) {
+           return {
+             trash_id: String(row.trash_id || ""),
+             patient_id: String(row.patient_id || ""),
+             photo_uri: "",
+             photos_json: [],
+           };
+         }
          const embedded = await embedPatientPhotos(row, compressedPhotoCache, onProgress, "deleted patient");
          return {
            trash_id: String(row.trash_id || ""),
@@ -1305,7 +1330,15 @@ export async function exportIncrementalBackupData(changedTables: string[], onPro
   canDiff && previous!.photoSources ? previous!.photoSources : undefined,
   false,
   true,
-  true
+  // Patient images must never go into the Drive master/journal: they live
+  // in the separate per-patient PDFs uploaded by archiveEligiblePatientImages
+  // before this re-export. The old `true` here embedded local photo bytes
+  // for any patient whose PDF was not yet verified, which is exactly how
+  // patient images kept ending up in the Drive backup — and why it grew to
+  // 13+ MB. A patient whose PDF is still unverified now carries only its
+  // PDF reference (or empty photo fields); the photos stay on this phone
+  // and the next journal after the PDF verifies carries the reference.
+  false
  );
  // Sanitize before diff/cache generation too, so OCR text is not re-saved in the Drive baseline.
  const sanitizedBackup = stripDriveOcrText(backup) as BackupData;

@@ -29,11 +29,20 @@ function fn(source, startMarker) {
 // PATCH upload append the NEW file's tail bytes to the OLD file's content:
 // the Frankenstein file had the new length (size check passed) but the old
 // journal, so verification read the previous journal and threw "failed
-// verification" on every retry. Each download must use a fresh file.
-test("verification download uses a fresh cache file per download, never a stable per-fileId name", () => {
+// verification" on every retry.
+// Corrected invariant (2026-12-08, fix/drive-upload-never-finishes-...):
+// the cache name must be unique per file REVISION (size + modifiedTime),
+// not per download. The same revision may reuse its name — that is what
+// lets the native service resume a partial 13 MB download across retries
+// instead of restarting from zero forever — but a replaced file has a new
+// modifiedTime, so it still gets a fresh file and the Frankenstein bug
+// cannot come back. A bare stable per-fileId name is still forbidden.
+test("verification download cache is unique per file revision, never a stable per-fileId name", () => {
   const download = fn(googleDrive, "async function downloadDriveJson(");
-  assert.ok(/ortho-drive-restore-.*Date\.now\(\)/.test(download),
-    "downloadDriveJson should give each download a unique cache filename");
+  assert.ok(/cacheRevision = String\(meta\.size\) \+ "-" \+ String\(meta\.modifiedTime\)/.test(download),
+    "downloadDriveJson should key the cache filename by the Drive file revision (size + modifiedTime)");
+  assert.ok(/ortho-drive-restore-.*cacheRevision/.test(download),
+    "the cache filename should include the revision key so the same revision resumes and a replaced file gets a fresh name");
   assert.ok(!/const targetUri = FileSystem\.cacheDirectory \+ "ortho-drive-restore-" \+ fileId\.replace\([^)]*\) \+ "\.json";/.test(download),
     "the old stable per-fileId cache filename is still present");
   assert.ok(download.includes("deleteAsync(targetUri"),
