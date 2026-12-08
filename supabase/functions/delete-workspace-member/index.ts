@@ -21,7 +21,7 @@ Deno.serve(async (req: Request) => {
     const url = Deno.env.get("SUPABASE_URL");
     const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
     if (!url || !serviceKey) return json({ error: "Server authentication is not configured" }, 500);
-    const token = (req.headers.get("Authorization") || "").replace(/^Bearer\\s+/i, "").trim();
+    const token = (req.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "").trim();
     if (!token) return json({ error: "Administrator sign-in is required" }, 401);
 
     const admin = createClient(url, serviceKey, { auth: { autoRefreshToken: false, persistSession: false } });
@@ -31,7 +31,7 @@ Deno.serve(async (req: Request) => {
     const body = await req.json();
     const email = String(body.email || "").trim().toLowerCase();
     const workspaceId = String(body.workspaceId || body.workspace_id || "").trim();
-    if (!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)) return json({ error: "A valid member email is required" }, 400);
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return json({ error: "A valid member email is required" }, 400);
     if (!/^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(workspaceId)) return json({ error: "A valid workspace ID is required" }, 400);
     if (email === String(authData.user.email || "").toLowerCase()) return json({ error: "You cannot delete your own administrator account" }, 400);
 
