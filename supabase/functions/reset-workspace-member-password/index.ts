@@ -44,7 +44,7 @@ Deno.serve(async (req: Request) => {
 
     const { data: invitation, error: invitationError } = await admin
       .schema("ortho_logbook").from("workspace_invitations")
-      .select("id,email,active,accepted_at").eq("workspace_id", workspaceId).eq("email", email)
+      .select("id,email,active,accepted_at").eq("workspace_id", workspaceId).ilike("email", email)
       .is("accepted_at", null).eq("active", true).maybeSingle();
     if (invitationError) throw invitationError;
 
@@ -62,7 +62,14 @@ Deno.serve(async (req: Request) => {
         .select("user_id").eq("workspace_id", workspaceId).eq("user_id", targetUser.id).maybeSingle();
       if (targetMembershipError) throw targetMembershipError;
       if (!targetMembership && !invitation) return json({ error: "The target account is not a member or pending invite in this workspace" }, 404);
-      const { error: updateError } = await admin.auth.admin.updateUserById(targetUser.id, { password });
+      const { error: updateError } = await admin.auth.admin.updateUserById(targetUser.id, {
+        password,
+        email_confirm: true,
+        user_metadata: {
+          ...(targetUser.user_metadata || {}),
+          display_name: targetUser.user_metadata?.display_name || email,
+        },
+      });
       if (updateError) throw updateError;
       return json({ ok: true, created: false, reset: true });
     }
