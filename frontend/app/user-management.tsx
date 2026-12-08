@@ -112,10 +112,8 @@ export default function UserManagement() {
 
   const deleteUser = useMutation({
     mutationFn: async (u: User) => {
+      if (cloudWorkspaceId) await deleteOrthoCloudMember(u.email);
       await api.del("/users/" + u.id);
-      try {
-        await setOrthoLocalUserActive(u.email, false);
-      } catch {}
       return u;
     },
     onSuccess: (u) => {
@@ -312,11 +310,16 @@ export default function UserManagement() {
                       [
                         { text: "Cancel", style: "cancel" },
                         { text: "Delete", style: "destructive", onPress: () => {
-                          void deleteOrthoCloudMember(member.email).then(() => {
+                          void (async () => {
+                            await deleteOrthoCloudMember(member.email);
+                            const localUser = data.find((item) => item.email.toLowerCase() === member.email.toLowerCase());
+                            if (localUser) await api.del("/users/" + localUser.id);
+                          })().then(() => {
+                            qc.invalidateQueries({ queryKey: ["users"] });
                             qc.invalidateQueries({ queryKey: ["ortho-cloud-members"] });
                             qc.invalidateQueries({ queryKey: ["ortho-cloud-invitations"] });
-                            toast("Cloud user deleted.", "success");
-                          }).catch((error: any) => toast(error?.message || "Could not delete cloud user.", "error"));
+                            toast("User deleted from this phone and the cloud workspace.", "success");
+                          }).catch((error: any) => toast(error?.message || "Could not delete user.", "error"));
                         }},
                       ],
                     )}
@@ -393,10 +396,15 @@ export default function UserManagement() {
                   [
                     { text: "Cancel", style: "cancel" },
                     { text: "Delete", style: "destructive", onPress: () => {
-                      void deleteOrthoCloudMember(invitation.email).then(() => {
+                      void (async () => {
+                        await deleteOrthoCloudMember(invitation.email);
+                        const localUser = data.find((item) => item.email.toLowerCase() === invitation.email.toLowerCase());
+                        if (localUser) await api.del("/users/" + localUser.id);
+                      })().then(() => {
+                        qc.invalidateQueries({ queryKey: ["users"] });
                         qc.invalidateQueries({ queryKey: ["ortho-cloud-invitations"] });
                         qc.invalidateQueries({ queryKey: ["ortho-cloud-members"] });
-                        toast("Invitation deleted.", "success");
+                        toast("Invitation and local account deleted.", "success");
                       }).catch((error: any) => toast(error?.message || "Could not delete invitation.", "error"));
                     }},
                   ],
