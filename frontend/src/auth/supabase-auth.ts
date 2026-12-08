@@ -456,6 +456,16 @@ export async function setOrthoLocalUserActive(email: string, active: boolean): P
   }
 }
 
+export async function deleteOrthoCloudMember(email: string): Promise<void> {
+  const workspaceId = await resolveOrthoWorkspaceId();
+  if (!workspaceId) throw new Error("The administrator must connect this device to the Ortho cloud workspace first.");
+  const { data, error } = await supabase.functions.invoke("delete-workspace-member", {
+    body: { email: email.trim().toLowerCase(), workspaceId },
+  });
+  if (error) throw new Error(error.message);
+  if (data?.error) throw new Error(String(data.error));
+}
+
 export async function resetOrthoCloudMemberPassword(email: string, password: string): Promise<void> {
   const workspaceId = await resolveOrthoWorkspaceId();
   if (!workspaceId) throw new Error("The administrator must connect this device to the Ortho cloud workspace first.");
