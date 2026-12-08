@@ -317,8 +317,18 @@ async function seedExistingLocalData(workspaceId: string, userId: string, role: 
     // request: that produced dozens of false requests on first connection.
     // Hydrate from the cloud once; keep genuine offline edits already present
     // in the outbox so those can still be submitted through normal approval.
-    if (remoteRecords.length) await applyWorkspaceRecordsSnapshot(workspaceId, remoteRecords);
-    db.runSync("INSERT OR REPLACE INTO ortho_sync_state(key,value) VALUES(?,?)", [seedKey, "done"]);
+    if (remoteRecords.length) {
+      await applyWorkspaceRecordsSnapshot(workspaceId, remoteRecords);
+      db.runSync("INSERT OR REPLACE INTO ortho_sync_state(key,value) VALUES(?,?)", [seedKey, "done"]);
+    } else {
+      // A zero-row response for a non-admin is ambiguous: RLS can hide the
+      // workspace rows while an invitation/permission change is propagating,
+      // and marking this device seeded would permanently skip its first
+      // download. Leave the marker unset and retry on the next sync pass.
+      // This is especially important after the administrator grants full app
+      // access: the next successful read must hydrate the clinic snapshot.
+      console.warn("[ortho-supabase-sync] initial workspace snapshot returned no visible records; keeping first-sync marker pending");
+    }
     return;
   }
 
