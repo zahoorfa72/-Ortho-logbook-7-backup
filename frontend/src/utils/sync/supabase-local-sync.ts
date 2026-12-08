@@ -1,4 +1,5 @@
 import { AppState } from "react-native";
+import { HOLD_INVENTORY_RESET } from "@/src/data/hold-inventory-reset";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { db } from "@/src/db/database";
 import { storage } from "@/src/utils/storage";
@@ -262,6 +263,49 @@ function mergeRemoteFieldsMissingLocally(remotePayload: Record<string, any>, loc
   return merged;
 }
 
+/**
+ * Remove only the untouched built-in HOLD inventory template left by older
+ * app versions on a newly installed member phone. A strict full-catalogue
+ * signature, no local patients, and an empty sync outbox are all required;
+ * any user-edited/real local stock is preserved. The cloud snapshot is then
+ * applied normally, so the member receives the administrator's real stock.
+ */
+function clearUntouchedHoldInventoryTemplate(): void {
+  const patientCount = Number(db.getFirstSync<any>("SELECT COUNT(*) AS count FROM patients")?.count || 0);
+  const outboxCount = Number(db.getFirstSync<any>("SELECT COUNT(*) AS count FROM ortho_sync_outbox")?.count || 0);
+  if (patientCount > 0 || outboxCount > 0) return;
+
+  const expected = new Map<string, number>();
+  const expectedCategories = new Set<string>();
+  for (const group of HOLD_INVENTORY_RESET) {
+    const category = String(group.category).trim().toLowerCase();
+    expectedCategories.add(category);
+    for (const item of group.items) expected.set(category + "::" + String(item.size).trim().toLowerCase(), Math.max(0, Number(item.quantity) || 0));
+  }
+  const rows = db.getAllSync<any>("SELECT id,name,quantity,unit,minimum_stock,category,size FROM inventory");
+  if (!rows.length || rows.length !== expected.size) return;
+
+  const matched = new Set<string>();
+  for (const row of rows) {
+    const category = String(row.category || row.name || "").trim().toLowerCase();
+    const size = String(row.size || "").trim().toLowerCase();
+    const key = category + "::" + size;
+    if (!expected.has(key) || matched.has(key)) return;
+    if (String(row.name || "").trim().toLowerCase() !== category) return;
+    if (String(row.unit || "pcs").trim().toLowerCase() !== "pcs") return;
+    if (Number(row.minimum_stock) !== 1 || Number(row.quantity) !== expected.get(key)) return;
+    matched.add(key);
+  }
+  if (matched.size !== expected.size) return;
+
+  db.withTransactionSync(() => {
+    db.runSync("DELETE FROM inventory");
+    for (const category of expectedCategories) {
+      db.runSync("DELETE FROM inventory_categories WHERE LOWER(TRIM(name))=? AND id NOT IN (SELECT category_id FROM inventory WHERE category_id IS NOT NULL)", [category]);
+    }
+  });
+}
+
 async function seedExistingLocalData(workspaceId: string, userId: string, role: OrthoRole, permissions: SyncPermissions) {
   const seedKey = "seeded:" + workspaceId + ":" + userId;
   const marker = db.getFirstSync<any>("SELECT value FROM ortho_sync_state WHERE key=?", [seedKey]);
@@ -318,6 +362,10 @@ async function seedExistingLocalData(workspaceId: string, userId: string, role: 
     // Hydrate from the cloud once; keep genuine offline edits already present
     // in the outbox so those can still be submitted through normal approval.
     if (remoteRecords.length) {
+      // Older app builds inserted a fixed demo implant catalogue on first
+      // install. Remove it only when the entire untouched template is present
+      // on an otherwise empty, unmodified member device.
+      clearUntouchedHoldInventoryTemplate();
       await applyWorkspaceRecordsSnapshot(workspaceId, remoteRecords);
       db.runSync("INSERT OR REPLACE INTO ortho_sync_state(key,value) VALUES(?,?)", [seedKey, "done"]);
     } else {
