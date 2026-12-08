@@ -10,7 +10,7 @@ import { Field } from "@/src/components/Field";
 import { PrimaryButton } from "@/src/components/PrimaryButton";
 import { useToast } from "@/src/components/toast";
 import { useAuth } from "@/src/auth/AuthContext";
-import { inviteOrthoLocalUser, setOrthoLocalUserActive, updateOrthoLocalUserPermissions, resetOrthoCloudMemberPassword, resolveOrthoWorkspaceId } from "@/src/auth/supabase-auth";
+import { inviteOrthoLocalUser, setOrthoLocalUserActive, updateOrthoLocalUserPermissions, resetOrthoCloudMemberPassword, deleteOrthoCloudMember, resolveOrthoWorkspaceId } from "@/src/auth/supabase-auth";
 import { storage } from "@/src/utils/storage";
 import { approveOrthoWorkspaceInvitation, listOrthoPendingInvitations, listOrthoWorkspaceMembers } from "@/src/utils/sync/supabase-sync";
 import { api } from "@/src/api/client";
@@ -302,6 +302,27 @@ export default function UserManagement() {
                     <Ionicons name={member.active ? "close-circle-outline" : "checkmark-circle-outline"} size={16} color={member.active ? colors.error : colors.brandPrimary} />
                     <Text style={[styles.actionText, member.active ? { color: colors.error } : undefined]}>{member.active ? "Disable" : "Enable"}</Text>
                   </Pressable>
+                  <Pressable
+                    onPress={() => Alert.alert(
+                      "Delete cloud user?",
+                      `Permanently remove ${member.email} from this workspace. If this account has no other workspace memberships, its cloud login will also be deleted.`,
+                      [
+                        { text: "Cancel", style: "cancel" },
+                        { text: "Delete", style: "destructive", onPress: () => {
+                          void deleteOrthoCloudMember(member.email).then(() => {
+                            qc.invalidateQueries({ queryKey: ["ortho-cloud-members"] });
+                            qc.invalidateQueries({ queryKey: ["ortho-cloud-invitations"] });
+                            toast("Cloud user deleted.", "success");
+                          }).catch((error: any) => toast(error?.message || "Could not delete cloud user.", "error"));
+                        }},
+                      ],
+                    )}
+                    style={styles.actionBtn}
+                    testID={`delete-cloud-${member.user_id}`}
+                  >
+                    <Ionicons name="trash-outline" size={16} color={colors.error} />
+                    <Text style={[styles.actionText, { color: colors.error }]}>Delete user</Text>
+                  </Pressable>
                   {member.active ? (
                     <>
                       <Pressable
@@ -348,6 +369,27 @@ export default function UserManagement() {
             <Text style={styles.name}>{invitation.email}</Text>
             <Text style={styles.meta}>{invitation.role} · {invitation.active ? "Awaiting administrator approval" : "Invitation paused"}</Text>
             <View style={styles.actions}>
+              <Pressable
+                onPress={() => Alert.alert(
+                  "Delete invitation?",
+                  `Permanently delete the invitation for ${invitation.email}. Any unlinked cloud login will also be deleted.`,
+                  [
+                    { text: "Cancel", style: "cancel" },
+                    { text: "Delete", style: "destructive", onPress: () => {
+                      void deleteOrthoCloudMember(invitation.email).then(() => {
+                        qc.invalidateQueries({ queryKey: ["ortho-cloud-invitations"] });
+                        qc.invalidateQueries({ queryKey: ["ortho-cloud-members"] });
+                        toast("Invitation deleted.", "success");
+                      }).catch((error: any) => toast(error?.message || "Could not delete invitation.", "error"));
+                    }},
+                  ],
+                )}
+                style={styles.actionBtn}
+                testID={`delete-invitation-${invitation.id}`}
+              >
+                <Ionicons name="trash-outline" size={16} color={colors.error} />
+                <Text style={[styles.actionText, { color: colors.error }]}>Delete</Text>
+              </Pressable>
               {invitation.active ? (
                 <Pressable
                   onPress={() => {
