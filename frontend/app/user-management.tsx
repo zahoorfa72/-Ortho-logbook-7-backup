@@ -82,31 +82,30 @@ export default function UserManagement() {
 
   const add = useMutation({
     mutationFn: async () => {
+      // Provision the Supabase Auth identity first. Never create a local-only
+      // account and report success when the cloud login was not created.
+      const invitation = await inviteOrthoLocalUser({
+        email, role: role as "doctor" | "staff", canEditPatients: true, fullAppAccess: false,
+        password, displayName: name,
+      });
+      // The local/offline account is created only after the cloud Auth account
+      // and pending invitation have both been saved successfully.
       const result = await api.post("/users", { name, email, password, role, canEditPatients: true, fullAppAccess: false });
-      try {
-        const invitation = await inviteOrthoLocalUser({
-          email, role: role as "doctor" | "staff", canEditPatients: true, fullAppAccess: false,
-          password, displayName: name,
-        });
-        return { result, cloudInvited: true, inviteError: invitation.pdfShared ? "" : "Cloud invitation saved, but Google Drive patient-PDF folder sharing is pending." };
-      } catch (error: any) {
-        return { result, cloudInvited: false, inviteError: String(error?.message || error || "Cloud invitation failed.") };
-      }
+      return { result, pdfShared: invitation.pdfShared };
     },
     onSuccess: (outcome) => {
       setName(""); setEmail(""); setPassword(""); setRole("doctor");
       qc.invalidateQueries({ queryKey: ["users"] });
       qc.invalidateQueries({ queryKey: ["ortho-cloud-invitations"] });
       qc.invalidateQueries({ queryKey: ["ortho-cloud-members"] });
-      if (outcome.cloudInvited && !outcome.inviteError) {
-        toast("User created and Ortho cloud invitation saved.", "success");
-      } else if (outcome.cloudInvited) {
-        toast("User created and cloud invitation saved. " + outcome.inviteError, "error");
-      } else {
-        toast("User created locally. Cloud invitation is pending: " + outcome.inviteError, "error");
-      }
+      toast(
+        outcome.pdfShared
+          ? "Cloud login created and invitation saved. Approve access to let the user enter the workspace."
+          : "Cloud login created and invitation saved. Patient-PDF folder sharing is pending.",
+        outcome.pdfShared ? "success" : "error",
+      );
     },
-    onError: (e: any) => toast(e?.message || "Could not create user.", "error"),
+    onError: (e: any) => toast(e?.message || "Cloud account setup failed. No local user was created; retry after fixing the error.", "error"),
   });
 
 
