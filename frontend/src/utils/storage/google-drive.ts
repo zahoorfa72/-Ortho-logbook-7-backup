@@ -2644,16 +2644,26 @@ async function downloadDriveJson(fileId: string, onProgress?: (message: string) 
   const token = await accessToken();
   const background = NativeModules.DriveBackgroundUpload;
   if (Platform.OS === "android" && typeof background?.startDownload === "function" && typeof background?.getStatus === "function" && FileSystem.cacheDirectory) {
-    // Use a fresh cache file for EVERY download of this Drive file. The
-    // native service resumes from any bytes already in the target file, and
-    // the old stable per-fileId name meant a re-download after the file had
-    // been replaced on Drive (PATCH upload) appended the NEW file's tail
-    // bytes to the OLD file's content. The result had the new file's length
-    // (so the size check passed) but the old file's content, so the journal
-    // verification below read the previous journal and threw "failed
-    // verification" forever. Resume inside one download task still works:
-    // the service's own retries reuse this same fresh file.
-    const targetUri = FileSystem.cacheDirectory + "ortho-drive-restore-" + fileId.replace(/[^a-zA-Z0-9_-]/g, "_") + "-" + Date.now() + "-" + Math.random().toString(36).slice(2, 8) + ".json";
+    // The cache file name is keyed by the Drive file's exact revision
+    // (size + modifiedTime), NOT by the current time alone. The native
+    // service resumes from whatever bytes are already in the target file,
+    // and a fresh name on every attempt meant a 13 MB master download on
+    // slow mobile data restarted from byte zero after every failure or
+    // 12-minute cap — and could never finish ("always uploading").
+    // With a revision-keyed name, a retry of the SAME file resumes from
+    // the partial bytes already received. A replaced file has a new
+    // modifiedTime, so it still gets a fresh file — the PR #21 stale-content
+    // bug (new tail appended to old content) cannot come back. If the
+    // metadata read fails, fall back to the fresh name.
+    let cacheRevision = Date.now() + "-" + Math.random().toString(36).slice(2, 8);
+    try {
+      const metaResponse = await driveRequest(DRIVE_API + "/" + encodeURIComponent(fileId) + "?fields=size,modifiedTime");
+      const meta = await metaResponse.json();
+      if (meta?.size && meta?.modifiedTime) {
+        cacheRevision = String(meta.size) + "-" + String(meta.modifiedTime).replace(/[^a-zA-Z0-9]/g, "");
+      }
+    } catch {}
+    const targetUri = FileSystem.cacheDirectory + "ortho-drive-restore-" + fileId.replace(/[^a-zA-Z0-9_-]/g, "_") + "-" + cacheRevision + ".json";
     // Keep any partial file from a previous interrupted attempt. The native
     // service validates the server's Content-Range before appending, and starts
     // from byte zero if Drive does not support range resume.
@@ -2695,11 +2705,19 @@ async function downloadDriveJson(fileId: string, onProgress?: (message: string) 
           ? "Downloading master backup: " + percent + "% (" + (loaded / 1048576).toFixed(1) + " / " + (total / 1048576).toFixed(1) + " MB)" + retryLabel
           : "Downloading master backup: " + (loaded / 1048576).toFixed(1) + " MB received" + retryLabel);
       } else if (Date.now() - lastProgressAt > 10 * 60 * 1000) {
-        // Do not cancel a native foreground-service download just because Android
-        // paused this JavaScript loop while the app was backgrounded. The native
-        // service owns retry/resume and may still be waiting for mobile data.
+        // Do NOT reset lastProgressAt here. The old code did, which made the
+        // "download made no progress for 10 minutes" error below unreachable:
+        // the reset ran in the same iteration, just before the check, so the
+        // loop could stall forever and only the 12-minute wall-clock cap
+        // ever fired — after which runBackup re-queued and restarted the
+        // same 13 MB download from zero, forever ("always uploading").
+        // With the reset removed, this branch only reports the stall; the
+        // check below throws in the same iteration. A download that is
+        // genuinely progressing in the native service updates `loaded` on
+        // the next poll, takes the change branch above, and never reaches
+        // this throw — including after the app was backgrounded, because
+        // the first poll after foreground return sees the new byte count.
         onProgress?.("Background download is still running; waiting for the native service to resume the connection…");
-        lastProgressAt = Date.now();
       }
       if (status?.status === "completed") {
         onProgress?.("Backup file downloaded. Validating contents…");

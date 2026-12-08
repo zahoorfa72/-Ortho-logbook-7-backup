@@ -51,6 +51,16 @@ function readSyncSuppressed(): boolean {
 const BACKGROUND_SYNC_TASK = "ortho-logbook-drive-backup";
 const inFlightTables = new Set<string>();
 let backgroundTaskRegistered = false;
+// While the app is backgrounded, runBackupAfterInteractions re-arms a 5 s
+// retry timer so a queued backup is not stranded. Left unbounded, that
+// timer fires forever while the app sits in the background. Cap it: after
+// ~60 s of background re-arms, stop and let the foreground return
+// (AppState "active") and the OS BackgroundTask (15 min minimum interval)
+// resume the queue. A backup already in flight is unaffected — the native
+// foreground upload service owns the transfer and keeps sending while the
+// app is backgrounded; only starting a NEW JS export is deferred.
+let backgroundRearmCount = 0;
+const MAX_BACKGROUND_REARMS = 12;
 
 TaskManager.defineTask(BACKGROUND_SYNC_TASK, async ({ error }) => {
   if (error) {
@@ -175,9 +185,18 @@ function runBackupAfterInteractions(options: { verifyPatientPdfs?: boolean } = {
   // never produce another event. The retry is a no-op when the queue drains.
   if (AppState.currentState !== "active") {
     if (timer) clearTimeout(timer);
+    backgroundRearmCount += 1;
+    if (backgroundRearmCount > MAX_BACKGROUND_REARMS) {
+      // Stop spinning a timer in the background. The queue is persisted,
+      // the OS BackgroundTask and the foreground return will resume it, and
+      // any native upload already in flight keeps running in its foreground
+      // service until it completes or fails cleanly.
+      return;
+    }
     timer = setTimeout(() => { timer = null; runBackupAfterInteractions(options); }, 5000);
     return;
   }
+  backgroundRearmCount = 0;
   InteractionManager.runAfterInteractions(() => {
     if (!disposed && AppState.currentState === "active") void runBackup(options);
   });
