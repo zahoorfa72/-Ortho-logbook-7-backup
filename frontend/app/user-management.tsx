@@ -195,9 +195,12 @@ export default function UserManagement() {
     },
     onSuccess: (outcome) => {
       setResetTarget(null); setResetPwd(""); setResetPwd2("");
+      qc.invalidateQueries({ queryKey: ["users"] });
+      qc.invalidateQueries({ queryKey: ["ortho-cloud-invitations"] });
+      qc.invalidateQueries({ queryKey: ["ortho-cloud-members"] });
       toast(
         outcome.cloudReset
-          ? "Password reset on this phone and in the Ortho cloud. Share the new password with the staff."
+          ? "Password saved and cloud account created or updated. The administrator can now approve access."
           : "Local password reset completed. Cloud update: " + outcome.cloudMessage,
         outcome.cloudReset ? "success" : "error",
       );
@@ -369,6 +372,20 @@ export default function UserManagement() {
             <Text style={styles.name}>{invitation.email}</Text>
             <Text style={styles.meta}>{invitation.role} · {invitation.active ? "Awaiting administrator approval" : "Invitation paused"}</Text>
             <View style={styles.actions}>
+              {invitation.active ? (
+                <Pressable
+                  onPress={() => setResetTarget({
+                    id: invitation.id, email: invitation.email, name: invitation.email,
+                    role: invitation.role, canEditPatients: invitation.can_edit_patients,
+                    fullAppAccess: invitation.full_app_access, disabled: 0,
+                  })}
+                  style={styles.actionBtn}
+                  testID={`setup-invitation-${invitation.id}`}
+                >
+                  <Ionicons name="key-outline" size={16} color={colors.brandPrimary} />
+                  <Text style={styles.actionText}>Set up account</Text>
+                </Pressable>
+              ) : null}
               <Pressable
                 onPress={() => Alert.alert(
                   "Delete invitation?",
