@@ -7,6 +7,7 @@ import { useTheme, fontFamily } from "@/src/theme";
 import { storage } from "@/src/utils/storage";
 import { db } from "@/src/db/database";
 import { checkSupabaseReachability } from "@/src/lib/supabase";
+import { isOrthoRealtimeDead } from "@/src/utils/sync/supabase-sync";
 
 type CloudStatus = "connected" | "upload_pending" | "waiting_for_approval" | "email_confirmation_required" | "waiting_for_admin_invitation" | "offline_or_unavailable" | "";
 
@@ -24,6 +25,7 @@ export function SupabaseSyncStatus() {
   const [blockedPayloadCount, setBlockedPayloadCount] = useState(0);
   const [queuedCount, setQueuedCount] = useState(0);
   const [submittedCount, setSubmittedCount] = useState(0);
+  const [realtimeDead, setRealtimeDead] = useState(false);
   const connectionCheckInFlight = useRef(false);
 
   const refresh = useCallback(async () => {
@@ -48,6 +50,10 @@ export function SupabaseSyncStatus() {
     setBlockedCount(Number(blockedRow?.count || 0));
     setBlockedPayloadCount(Number(blockedPayloadRow?.count || 0));
     setQueuedCount(Number(queuedRow?.count || 0));
+    // A dead realtime channel means instant updates are off and the phone
+    // only learns about approvals on the 30 s poll — worth showing, since
+    // "approved but not appearing" is exactly what that looks like.
+    setRealtimeDead(isOrthoRealtimeDead());
   }, [user?.id]);
 
   const checkConnection = useCallback(async () => {
@@ -173,7 +179,7 @@ export function SupabaseSyncStatus() {
     icon = "sync-outline";
     color = colors.warning;
   } else if (internetReachable === true && effectiveStatus === "connected" && hasWorkspace) {
-    title = queuedCount > 0 ? "Syncing " + queuedCount : "Live sync";
+    title = queuedCount > 0 ? "Syncing " + queuedCount : (realtimeDead ? "Live sync (polling)" : "Live sync");
     icon = queuedCount > 0 ? "cloud-upload-outline" : "cloud-done-outline";
     color = colors.success;
   }

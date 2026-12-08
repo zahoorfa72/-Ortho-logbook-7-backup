@@ -242,6 +242,16 @@ export async function saveOrthoSyncCursor(
 
 let approvedChannelSequence = 0;
 
+// Whether the approved-changes realtime channel is known dead (its last
+// subscribe outcome was anything other than SUBSCRIBED). The status pill
+// can read this via isOrthoRealtimeDead(): a dead channel degrades silently
+// to the 30 s poll, so the pill needs a signal instead of showing "Live sync".
+let orthoRealtimeDead = false;
+
+export function isOrthoRealtimeDead(): boolean {
+  return orthoRealtimeDead;
+}
+
 export function subscribeToOrthoApprovedChanges(
   workspaceId: string,
   onChange: (event: CloudChange) => void,
@@ -250,15 +260,20 @@ export function subscribeToOrthoApprovedChanges(
   // exists, so restarting sync (foreground resume racing a role change)
   // used to attach a second .on() binding to the same channel: every
   // approved change then fired the sync pass twice. Give each subscription
-  // its own topic; the previous unsubscribe still removes the old channel.
-  const topic = "ortho-approved-" + workspaceId + ":" + String(++approvedChannelSequence);
+  // attempt its own topic — including every resubscribe after a failure,
+  // which previously reused the topic of the channel being removed and
+  // could land its binding on the stale channel object. The previous
+  // unsubscribe still removes the old channel.
   // A dead channel used to fail silently and degrade to the 30s poll with
-  // no signal at all. Re-subscribing on TIMED_OUT/CLOSED/CHANNEL_ERROR
-  // keeps realtime alive; the status pill is never driven from here.
+  // no signal at all. Anything other than SUBSCRIBED marks the channel
+  // dead (console warning + isOrthoRealtimeDead() for the status pill);
+  // a later SUBSCRIBED clears it. Re-subscribing on
+  // TIMED_OUT/CLOSED/CHANNEL_ERROR keeps realtime alive.
   // `current` always points at the live channel, so the returned cleanup
   // removes whichever subscription is active, including a retry.
   let current: ReturnType<typeof supabase.channel> | null = null;
   const subscribeOnce = (): ReturnType<typeof supabase.channel> => {
+    const topic = "ortho-approved-" + workspaceId + ":" + String(++approvedChannelSequence);
     const ch = supabase
       .channel(topic)
       .on("postgres_changes", {
@@ -268,6 +283,12 @@ export function subscribeToOrthoApprovedChanges(
         filter: "workspace_id=eq." + workspaceId,
       }, (payload) => onChange(payload.new as CloudChange))
       .subscribe((status) => {
+        if (status === "SUBSCRIBED") {
+          orthoRealtimeDead = false;
+          return;
+        }
+        orthoRealtimeDead = true;
+        console.warn("[ortho-supabase-sync] realtime channel dead (" + status + "); live updates fall back to the poll");
         if (status === "TIMED_OUT" || status === "CLOSED" || status === "CHANNEL_ERROR") {
           console.warn("[ortho-supabase-sync] realtime channel " + status + "; resubscribing");
           void supabase.removeChannel(ch);

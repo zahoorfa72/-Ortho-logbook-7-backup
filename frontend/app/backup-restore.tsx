@@ -12,7 +12,7 @@ import { queryClient } from "@/src/query-client";
 import { useAuth } from "@/src/auth/AuthContext";
 import { Segmented } from "@/src/components/Segmented";
 import { fontFamily, fontSize, makeStyles, radius, spacing, useTheme } from "@/src/theme";
-import { backupIncrementalToGoogleDrive, connectGoogleAccount, disconnectGoogleAccount, getConnectedGoogleAccount, listGoogleDriveBackups, restoreGoogleDriveBackupById } from "@/src/utils/storage/google-drive";
+import { backupIncrementalToGoogleDrive, compactDriveMaster, connectGoogleAccount, disconnectGoogleAccount, getConnectedGoogleAccount, listGoogleDriveBackups, restoreGoogleDriveBackupById } from "@/src/utils/storage/google-drive";
 import { refreshAutomaticDriveBackup } from "@/src/utils/storage/drive-auto-backup";
 
  function filterBackupForPeriod(backup: any, type: "month" | "year", value: string) {
@@ -152,6 +152,22 @@ export default function BackupRestoreScreen() {
     }
   };
 
+  const handleCompactDriveMaster = async () => {
+    if (!googleAccount) { await handleConnectGoogle(); return; }
+    try {
+      setDriveLoading(true);
+      setDriveStatus("Rebuilding the complete master backup from the saved changes…");
+      const result = await compactDriveMaster(setDriveStatus);
+      Alert.alert("Master backup rebuilt",
+        "The complete master backup was rebuilt from the saved changes and the master file on Google Drive" + ((result as any)?.compacted === true ? ", and the Changes file was folded into it." : "."));
+    } catch (error) {
+      Alert.alert("Master rebuild failed", error instanceof Error ? error.message : "Unable to rebuild the master backup. Your changes are still safe on this phone and in the Changes file.");
+    } finally {
+      setDriveLoading(false);
+      setDriveStatus("");
+    }
+  };
+
   const handlePhoneBackup = async () => {
     try {
       setLoading(true);
@@ -271,6 +287,10 @@ export default function BackupRestoreScreen() {
         <Pressable style={styles.primaryButton} onPress={handleDriveBackup} disabled={driveLoading}>
           <Text style={styles.primaryText}>Backup to Google Drive</Text>
         </Pressable>
+        <Pressable style={styles.secondaryButton} onPress={handleCompactDriveMaster} disabled={driveLoading}>
+          <Text style={styles.secondaryText}>Rebuild full master backup</Text>
+        </Pressable>
+        <Text style={styles.meta}>Rebuilds the complete master from the master and Changes files on Google Drive plus this phone&apos;s data, and folds the Changes file into it. Use it when the master file&apos;s date looks stale, or after a backup that should have removed patient photos from the master.</Text>
         <Pressable style={styles.secondaryButton} onPress={handleDriveRestore} disabled={driveLoading}>
           <Text style={styles.secondaryText}>Restore Latest from Google Drive</Text>
         </Pressable>

@@ -319,6 +319,19 @@ async function seedExistingLocalData(workspaceId: string, userId: string, role: 
     return;
   }
 
+  const seedRetryKey = "seed_retry_at:" + workspaceId + ":" + userId;
+  if (role !== "admin") {
+    // A zero-row snapshot for a non-admin is ambiguous (RLS/permission
+    // propagation, flaky data), so the marker is deliberately left unset —
+    // but re-running the full records download on every pass then starves
+    // the pull for minutes. Back off: skip the re-download until 5 minutes
+    // have elapsed since the last empty snapshot, so the pull still runs.
+    const seedRetryAt = Number(db.getFirstSync<any>("SELECT value FROM ortho_sync_state WHERE key=?", [seedRetryKey])?.value || 0);
+    if (seedRetryAt > 0 && Date.now() - seedRetryAt < 5 * 60 * 1000) {
+      return;
+    }
+  }
+
   // Settings live in AsyncStorage. Import only safe, durable preferences into
   // SQLite while triggers are suppressed; the normal comparison below decides
   // whether each setting is new, changed, or already present in the cloud.
@@ -375,6 +388,9 @@ async function seedExistingLocalData(workspaceId: string, userId: string, role: 
       // download. Leave the marker unset and retry on the next sync pass.
       // This is especially important after the administrator grants full app
       // access: the next successful read must hydrate the clinic snapshot.
+      // Record when this empty snapshot happened so the next passes back
+      // off the full re-download for 5 minutes instead of starving the pull.
+      db.runSync("INSERT OR REPLACE INTO ortho_sync_state(key,value) VALUES(?,?)", [seedRetryKey, String(Date.now())]);
       console.warn("[ortho-supabase-sync] initial workspace snapshot returned no visible records; keeping first-sync marker pending");
     }
     return;
@@ -636,9 +652,12 @@ function localReceiptQuantityTotal(inventoryId: string): number {
   return Number(row?.total || 0);
 }
 
-function applyApprovedEvent(event: CloudChange, workspaceId: string) {
+function applyApprovedEvent(event: CloudChange, workspaceId: string): boolean {
   const config = TABLES[event.entity_type];
-  if (!config) return;
+  // Unknown entity type: nothing local to apply, so the cursor may advance
+  // past it — holding the cursor here would stall the pull on this event
+  // forever, since no retry could ever apply it.
+  if (!config) return true;
   const ownRequest = db.getFirstSync<any>(
     "SELECT id FROM ortho_sync_outbox WHERE cloud_request_id=? LIMIT 1",
     [event.request_id],
@@ -684,7 +703,10 @@ function applyApprovedEvent(event: CloudChange, workspaceId: string) {
       event.entity_type === "inventory" &&
       (Boolean(localPending) || hasUnsubmittedLocalInventoryChange(String(event.entity_id)));
     const names = Object.keys(payload).filter((key) => allowed.has(key) && !(config.omit || []).includes(key) && !(localHasPendingChange && key === "quantity"));
-    if (!names.length || !primary.every((key) => names.includes(key))) return;
+    // A payload without the primary key cannot be applied: report it as
+    // not applied so the caller holds the cursor instead of advancing past
+    // an event that never landed locally.
+    if (!names.length || !primary.every((key) => names.includes(key))) return false;
     const values = names.map((key) => payload[key]);
     const conflictTarget = primary.map(quoteIdentifier).join(",");
     const updates = names.filter((key) => !primary.includes(key));
@@ -704,7 +726,10 @@ function applyApprovedEvent(event: CloudChange, workspaceId: string) {
         [event.entity_type, event.entity_id, event.version],
       );
       console.warn("[ortho-supabase-sync] remote row has a local uniqueness conflict:", error);
-      return;
+      // The remote row was NOT applied (only a conflict row + version were
+      // written): report not applied so the caller holds the cursor and
+      // retries instead of advancing past the dropped event.
+      return false;
     }
   }
   if (ownRequest) {
@@ -718,6 +743,7 @@ function applyApprovedEvent(event: CloudChange, workspaceId: string) {
     "UPDATE ortho_sync_conflicts SET resolved_at=? WHERE entity_type=? AND entity_id=? AND resolved_at IS NULL",
     [new Date().toISOString(), event.entity_type, event.entity_id],
   );
+  return true;
 }
 
 // An administrator decline used to stop at the server: the request was marked
@@ -911,15 +937,25 @@ async function pullApprovedChanges(workspaceId: string, deviceId: string) {
   for (let page = 0; page < 10; page++) {
     const events = await pullApprovedOrthoChanges(workspaceId, getLocalCursor(workspaceId), 500);
     if (runningWorkspace !== workspaceId || !events.length) return;
+    // An event applyApprovedEvent could not apply must NOT be passed over:
+    // the local cursor stays behind it and the server cursor is not saved
+    // past it, so the next pass retries it instead of losing it forever.
+    let heldEvent: CloudChange | null = null;
     db.withTransactionSync(() => {
       db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES('ortho_sync_suppressed','1')");
       for (const event of events) {
-        applyApprovedEvent(event, workspaceId);
+        const applied = applyApprovedEvent(event, workspaceId);
+        if (!applied) {
+          console.warn("[ortho-supabase-sync] approved event not applied; cursor held at", getLocalCursor(workspaceId), event);
+          heldEvent = event;
+          break;
+        }
         setLocalCursor(workspaceId, event.id);
       }
       db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES('ortho_sync_suppressed','0')");
     });
-    for (const event of events) {
+    const appliedEvents = heldEvent ? events.slice(0, events.indexOf(heldEvent)) : events;
+    for (const event of appliedEvents) {
       if (event.entity_type !== "ortho_sync_settings") continue;
       const key = String((event.payload as any)?.key || "");
       if (!isCloudSyncableSetting(key)) continue;
@@ -933,8 +969,7 @@ async function pullApprovedChanges(workspaceId: string, deviceId: string) {
         db.runSync("UPDATE ortho_sync_settings SET value_json=? WHERE key=?", [mergedValue, key]);
       }
     }
-    await saveOrthoSyncCursor(workspaceId, deviceId, events[events.length - 1].id);
-    const changedTypes = new Set(events.map(event => String(event.entity_type)));
+    const changedTypes = new Set(appliedEvents.map(event => String(event.entity_type)));
     if (changedTypes.has("patients") || changedTypes.has("patient_history") || changedTypes.has("patient_implants")) {
       void queryClient.invalidateQueries({ queryKey: ["patients"] });
       void queryClient.invalidateQueries({ queryKey: ["patient-custom-fields"] });
@@ -944,6 +979,10 @@ async function pullApprovedChanges(workspaceId: string, deviceId: string) {
       void queryClient.invalidateQueries({ queryKey: ["inventory-categories"] });
       void queryClient.invalidateQueries({ queryKey: ["inventory-movements"] });
     }
+    // Stop this pass at the held event: do not save the server cursor past
+    // it, and do not move on to later pages. The next pass retries it.
+    if (heldEvent) break;
+    await saveOrthoSyncCursor(workspaceId, deviceId, events[events.length - 1].id);
     if (events.length < 500) return;
   }
 }
@@ -978,6 +1017,10 @@ async function applyWorkspaceRecordsSnapshot(workspaceId: string, initialRecords
             db.runSync(`DELETE FROM ${quoteIdentifier(table)} WHERE ${quoteIdentifier(primary[0])}=?`, [entityIdValue]);
           }
           db.runSync("INSERT OR REPLACE INTO ortho_sync_versions(entity_type,entity_id,version) VALUES(?,?,?)", [table, entityIdValue, Number(remote.version || 0)]);
+          // Same supersede the upsert branch applies: a pending/submitted
+          // local edit for this entity must not survive the remote delete,
+          // or the next pass would re-submit it and resurrect the row.
+          db.runSync("UPDATE ortho_sync_outbox SET status='superseded' WHERE entity_type=? AND entity_id=? AND status IN ('pending','submitted')", [table, entityIdValue]);
           continue;
         }
         const payload = cleanPayload(remote.payload || {});
@@ -1217,12 +1260,20 @@ async function runSync(workspaceId: string, deviceId: string, userId: string): P
       const pendingBeforePass = Number(db.getFirstSync<any>(
         "SELECT COUNT(*) AS count FROM ortho_sync_outbox WHERE status='pending'"
       )?.count || 0);
-      await pushPendingChanges(workspaceId, deviceId, userId, liveRole, livePermissions, isEmptyCloudBaseline);
-      await refreshSubmittedRequestStatuses(workspaceId, userId);
+      // Inbound first: an approval must become visible even if this phone's
+      // own upload stalls. A push/refresh failure must never skip the pull
+      // that already ran, so the outbound phase is guarded on its own.
+      await pullApprovedChanges(workspaceId, deviceId);
+      try {
+        await pushPendingChanges(workspaceId, deviceId, userId, liveRole, livePermissions, isEmptyCloudBaseline);
+        await refreshSubmittedRequestStatuses(workspaceId, userId);
+      } catch (error) {
+        console.warn("[ortho-supabase-sync] outbound sync deferred; inbound pull already applied:", error);
+      }
       if (runningWorkspace === workspaceId) {
-        // Write the status right after push+refresh, before the pull: a
-        // pull failure used to abort the pass before the status was ever
-        // written, so the pill kept showing the stale value indefinitely.
+        // Write the status right after pull+push+refresh: a failure used to
+        // abort the pass before the status was ever written, so the pill
+        // kept showing the stale value indefinitely.
         const pendingCount = Number(db.getFirstSync<any>(
           "SELECT COUNT(*) AS count FROM ortho_sync_outbox WHERE status='pending'"
         )?.count || 0);
@@ -1233,7 +1284,6 @@ async function runSync(workspaceId: string, deviceId: string, userId: string): P
         await storage.secureSet("ortho_supabase_status_v1", interimStatus);
         consecutiveSyncFailures = 0;
       }
-      await pullApprovedChanges(workspaceId, deviceId);
       // Approved change_events are the incremental source of truth. Do not
       // download and rewrite every workspace record on every 20-second pass:
       // that full snapshot caused startup/network stalls and delayed local UI refresh.

@@ -2,7 +2,7 @@ import { GoogleSignin, statusCodes } from "@react-native-google-signin/google-si
 import * as Crypto from "expo-crypto";
 import { NativeModules, Platform } from "react-native";
 import * as FileSystem from "expo-file-system/legacy";
-import { exportUnencryptedBackup, exportUnencryptedBackupData, exportIncrementalBackup, exportIncrementalBackupData, prepareIncrementalSnapshotCacheFromBackupData, commitIncrementalSnapshotCache, pruneBackupPhotoAssets, type BackupFilter } from "@/src/utils/storage/backup";
+import { exportUnencryptedBackup, exportUnencryptedBackupData, exportIncrementalBackup, exportIncrementalBackupData, prepareIncrementalSnapshotCacheFromBackupData, commitIncrementalSnapshotCache, pruneBackupPhotoAssets, stripPatientPhotosDeep, type BackupFilter } from "@/src/utils/storage/backup";
 import { markBackupTaken } from "@/src/utils/backup-reminder";
 import { storage } from "@/src/utils/storage";
 import { db, initializeDatabase } from "@/src/db/database";
@@ -524,14 +524,19 @@ export async function restoreGoogleDriveBackupById(fileId: string, onProgress?: 
     if (journalFile?.id) {
       try {
         const journal = await downloadDriveJsonValidated(String(journalFile.id), onProgress);
+        // The baseline file ID — not the timestamp — decides whether this
+        // journal belongs to this master. A master repaired or rebuilt after
+        // the journal was written has a newer timestamp, but the journal's
+        // rows are still newer than the master's rows.
         if (journal?.incremental === true &&
             String(journal._baselineKey || "").startsWith(String(fileId) + ":") &&
-            Date.parse(String(journalFile.modifiedTime || "")) > Date.parse(String(metadata.modifiedTime || "")) &&
             Array.isArray(journal.changedTables)) {
           applyIncrementalToMaster(parsed, journal, journal._rowDelta !== true);
           parsed.createdAt = journal.createdAt || parsed.createdAt;
           if (journalFile.modifiedTime) effectiveModifiedTime = String(journalFile.modifiedTime);
           applied = 1;
+        } else if (journal) {
+          warnings.push("The saved changes file does not belong to this full backup, so it was not applied. Restore the full backup, then run a fresh Drive backup.");
         }
       } catch (error: any) {
         warnings.push("The monthly changes journal could not be applied: " + String(error?.message || error));
@@ -606,11 +611,12 @@ export async function restoreGoogleDriveBackupById(fileId: string, onProgress?: 
   const composed = parsed;
   const baseTime = Date.parse(String(metadata.modifiedTime || ""));
   const deltas = (await listIncrementalFiles())
-    // A journal is applicable only if it was modified after the selected master.
-    // This prevents stale legacy journals being replayed if cleanup failed after
-    // the same master file had already been updated in place.
-    .filter((item: any) => item?.id &&
-      Number.isFinite(baseTime) && Date.parse(String(item.modifiedTime || "")) > baseTime)
+    // The baseline file ID in each journal's _baselineKey — not its Drive
+    // timestamp — decides whether it belongs to this master. A master
+    // repaired or rebuilt after the journal was written has a newer
+    // timestamp, but the journal's rows are still newer than the master's.
+    // The per-delta baseline-key check below does the filtering.
+    .filter((item: any) => item?.id)
     .sort((a: any, b: any) => Date.parse(String(a.modifiedTime || "")) - Date.parse(String(b.modifiedTime || "")));
   const recoveryWarnings: string[] = [];
   let appliedIncrementals = 0;
@@ -2192,6 +2198,13 @@ function mergeFullBackupSnapshots(legacy: any, local: any): any {
   merged.filter = { type: "all" };
   delete merged.incremental; delete merged.changedTables; delete merged._rowDelta;
   delete merged.deletedIds; delete merged.fullTables; delete merged._baselineKey; delete merged._updateCount;
+  // A legacy master (pre-PR #23) can carry patient photo bytes in Trash,
+  // history snapshots and patient rows. Merge must never copy those bytes
+  // into a new master: strip them first, then prune the photo-asset map so
+  // assets referenced only by stripped fields are dropped. Bill images and
+  // the branding logo are untouched by the stripper and survive the prune.
+  stripPatientPhotosDeep(merged);
+  pruneBackupPhotoAssets(merged);
   return merged;
 }
 
@@ -3465,20 +3478,28 @@ async function backupIncrementalToGoogleDriveUnlocked(changedTables: string[], o
   };
 
   if (delta && delta._rowDelta === true) {
+    const JOURNAL_NAME = "Ortho Logbook Backup Changes.orbackup";
     const fp = fingerprintDelta(delta);
     const prevFp = String((await storage.getItem(LAST_JOURNAL_FINGERPRINT_KEY, "")) || "");
     if (prevFp && prevFp === fp) {
-      await commitIncrementalSnapshotCache(baselineKey);
-      onProgress?.("No new record changes since last upload");
-      return {
-        skipped: true,
-        completedAt: new Date().toISOString(),
-        name: "No changes",
-        accountEmail: getConnectedGoogleAccount(),
-      };
+      // A matching fingerprint only proves this delta was uploaded once. If
+      // the journal has since been deleted (another phone's full-master
+      // upload deletes it), skipping here strands the edits on this phone.
+      const journalStillThere = await findBackupByName(JOURNAL_NAME);
+      if (journalStillThere?.id) {
+        await commitIncrementalSnapshotCache(baselineKey);
+        onProgress?.("No new record changes since last upload");
+        return {
+          skipped: true,
+          completedAt: new Date().toISOString(),
+          name: "No changes",
+          accountEmail: getConnectedGoogleAccount(),
+        };
+      }
+      try { await storage.setItem(LAST_JOURNAL_FINGERPRINT_KEY, ""); } catch {}
+      // Fall through and upload the journal again below.
     }
 
-    const JOURNAL_NAME = "Ortho Logbook Backup Changes.orbackup";
     const journalFile = await findBackupByName(JOURNAL_NAME);
     let previousJournal: any = null;
     if (journalFile?.id) {
@@ -3487,9 +3508,28 @@ async function backupIncrementalToGoogleDriveUnlocked(changedTables: string[], o
       const candidate = await downloadDriveJsonValidated(String(journalFile.id), onProgress);
       if (!candidate || candidate.app !== "Ortho Logbook" || candidate.incremental !== true ||
           !String(candidate._baselineKey || "").startsWith(String(base.id) + ":")) {
-        throw new Error("The existing Drive changes file could not be safely merged with this master. It was left untouched; local changes remain queued.");
+        // The journal belongs to a replaced master. Try to rebase it: apply it
+        // to an in-memory copy of the current master and keep it only if the
+        // result is still a complete snapshot. Never silently drop its rows.
+        const rebaseMaster = await downloadDriveJsonValidated(String(base.id), onProgress);
+        let rebased: any = null;
+        if (rebaseMaster?.app === "Ortho Logbook" && candidate?.incremental === true &&
+            Array.isArray(candidate.changedTables)) {
+          try {
+            applyIncrementalToMaster(rebaseMaster, candidate, candidate._rowDelta !== true);
+            if (hasCompleteMasterSnapshot(rebaseMaster)) rebased = candidate;
+          } catch {}
+        }
+        if (rebased) {
+          previousJournal = rebased;
+        } else {
+          // Cannot prove the old journal still applies: rebuild the master
+          // from local data plus the journal instead of stranding the queue.
+          return compactDriveMasterUnlocked(onProgress);
+        }
+      } else {
+        previousJournal = candidate;
       }
-      previousJournal = candidate;
     }
     const allChanges: any = previousJournal ? mergeIncrementalPayloads(previousJournal, delta) : { ...delta };
     allChanges._baselineKey = baselineKey;
@@ -3497,6 +3537,12 @@ async function backupIncrementalToGoogleDriveUnlocked(changedTables: string[], o
     allChanges.app = "Ortho Logbook";
     allChanges.createdAt = new Date().toISOString();
     allChanges.filter = { type: "all" };
+    // A pre-PR #23 journal can carry patient photo bytes in photoAssets
+    // that no current row references. Strip any legacy photo fields, then
+    // prune unreferenced assets, so the journal shrinks instead of carrying
+    // dead photo bytes forever.
+    stripPatientPhotosDeep(allChanges);
+    pruneBackupPhotoAssets(allChanges);
     const journalText = JSON.stringify(allChanges);
     if (!journalText || journalText.length < 2) {
       throw new Error("The combined Drive changes file is empty. Local changes remain queued for retry.");
@@ -3557,6 +3603,24 @@ async function backupIncrementalToGoogleDriveUnlocked(changedTables: string[], o
         await moveBackupFileIntoBackupFolder(String(journalResult.id), CHANGES_BACKUP_NAME);
       }
     } catch {}
+    // Compact the master when the journal has grown large or the master is
+    // old. Routine edits must never rewrite the master on every sync, but a
+    // master that is never rebuilt goes stale forever (Dec 7 master, Dec 9
+    // journal) and keeps any pre-PR #23 photo bytes it was created with.
+    const masterAgeMs = Date.parse(String(base.modifiedTime || "")) > 0
+      ? Date.now() - Date.parse(String(base.modifiedTime || ""))
+      : Number.POSITIVE_INFINITY;
+    const journalBytes = journalText.length;
+    if (masterAgeMs > 30 * 24 * 60 * 60 * 1000 || journalBytes > 1024 * 1024) {
+      try {
+        return await compactDriveMasterUnlocked(onProgress);
+      } catch (compactError) {
+        // Compaction is maintenance: a failed rebuild must never lose the
+        // journal upload that just succeeded. Report it and keep the journal.
+        console.warn("[drive-backup] master compaction deferred; journal upload stands", compactError);
+        onProgress?.("Changes uploaded. The complete master rebuild will retry on the next backup.");
+      }
+    }
     onProgress?.("All earlier and new changes uploaded and verified");
     return {
       ...journalResult,
@@ -3690,6 +3754,12 @@ async function backupIncrementalToGoogleDriveUnlocked(changedTables: string[], o
   if (!hasCompleteMasterSnapshot(validationMaster)) {
     throw new Error("The incremental update did not produce a complete backup when merged with the master. No Drive file was changed.");
   }
+  // A pre-PR #23 journal can carry patient photo bytes in photoAssets
+  // that no current row references. Strip any legacy photo fields, then
+  // prune unreferenced assets, so the journal shrinks instead of carrying
+  // dead photo bytes forever.
+  stripPatientPhotosDeep(allChanges);
+  pruneBackupPhotoAssets(allChanges);
   const journalText = JSON.stringify(allChanges);
   if (!journalText || journalText.length < 2) {
     throw new Error("The incremental change journal is empty. The existing master and journal were not changed.");
@@ -3704,17 +3774,26 @@ async function backupIncrementalToGoogleDriveUnlocked(changedTables: string[], o
     if (!journalResult?.id) {
     throw new Error("Google Drive did not confirm the change journal upload. Local changes remain queued for retry.");
   }
-  await commitIncrementalSnapshotCache(baselineKey);
-  try {
-    const verifiedJournal = await downloadDriveJsonValidated(String(journalResult.id), onProgress);
-    if (verifiedJournal && verifiedJournal.app === "Ortho Logbook" &&
-        verifiedJournal.incremental === true &&
-        Array.isArray(verifiedJournal.changedTables)) {
-      // ok
-    }
-  } catch (verifyError) {
-    console.warn("[drive-backup] journal re-download verify skipped after upload success", verifyError);
+  // Verify the uploaded journal before marking anything backed up, exactly
+  // like the fast path: the slow path runs when the cache is unhealthy, so
+  // this is when verification matters most. A mismatch throws and the
+  // queue is kept for retry instead of reporting success.
+  const expectedTables = Array.isArray(allChanges.changedTables) ? allChanges.changedTables : [];
+  let verifiedJournal: any = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const candidate = await downloadDriveJsonValidated(String(journalResult.id), onProgress);
+    const ok = candidate && candidate.app === "Ortho Logbook" &&
+      candidate.incremental === true &&
+      String(candidate._baselineKey || "").startsWith(String(base.id) + ":") &&
+      Array.isArray(candidate.changedTables) &&
+      expectedTables.every((table: string) => candidate.changedTables.includes(table));
+    if (ok) { verifiedJournal = candidate; break; }
+    if (attempt === 0) await new Promise<void>((resolve) => setTimeout(resolve, 2000));
   }
+  if (!verifiedJournal) {
+    throw new Error("The uploaded Drive changes file failed verification. Local changes remain queued for retry.");
+  }
+  await commitIncrementalSnapshotCache(baselineKey);
   await markBackupTaken();
   const completedAt = new Date().toISOString();
   await storage.secureSet(LAST_DRIVE_BACKUP_KEY, completedAt);
@@ -3745,6 +3824,61 @@ async function backupIncrementalToGoogleDriveUnlocked(changedTables: string[], o
   };
 }
 
+// Rebuild the six-month master from Drive + local data and fold the journal
+// into it. This must NEVER be a local-only export: local data can be missing
+// rows that exist only on Drive (another phone's edits not yet on this
+// phone). Safe rebuild: download current master -> apply the journal in
+// memory -> merge the fresh local full export -> strip patient photos ->
+// upload as the same master file. backupToGoogleDriveUnlocked deletes the
+// now-folded journal after a verified full-master upload.
+async function compactDriveMasterUnlocked(onProgress?: (stage: string) => void): Promise<any> {
+  const currentMonthName = driveBackupName({ type: "all" });
+  const base = await findBackupByName(currentMonthName);
+  if (!base?.id) return ensureGoogleDriveBaselineUnlocked(onProgress);
+  onProgress?.("Rebuilding the complete master backup from the saved changes…");
+  const master = await downloadDriveJsonValidated(String(base.id), onProgress);
+  if (!master || master.app !== "Ortho Logbook") {
+    throw new Error("The current six-month master is unreadable. No change was marked as backed up.");
+  }
+  const journalFile = await findBackupByName("Ortho Logbook Backup Changes.orbackup");
+  if (journalFile?.id) {
+    const journal = await downloadDriveJsonValidated(String(journalFile.id), onProgress);
+    if (journal?.incremental === true &&
+        String(journal._baselineKey || "").startsWith(String(base.id) + ":")) {
+      applyIncrementalToMaster(master, journal, journal._rowDelta !== true);
+    }
+  }
+  const completeLocal = await exportUnencryptedBackupData({ type: "all" }, onProgress);
+  if (!hasCompleteMasterSnapshot(completeLocal)) {
+    throw new Error("The full local backup failed its all-table completeness check. The existing Drive master was not changed.");
+  }
+  const rebuilt = mergeFullBackupSnapshots(master, completeLocal);
+  if (!hasCompleteMasterSnapshot(rebuilt)) {
+    throw new Error("The rebuilt master still lacks required tables or settings. The existing Drive backup was not changed.");
+  }
+  rebuilt.version = Math.max(Number(rebuilt.version || 0), 11);
+  rebuilt.createdAt = new Date().toISOString();
+  rebuilt.filter = { type: "all" };
+  pruneBackupPhotoAssets(rebuilt);
+  const result = await backupToGoogleDriveUnlocked(undefined, { type: "all" }, {
+    onProgress,
+    backupDataOverride: rebuilt,
+  });
+  // The delta cache must describe the full local snapshot that was merged
+  // into the rebuilt master (same as the slow-path repair), not whatever
+  // pending cache text an earlier delta export happened to leave behind.
+  await prepareIncrementalSnapshotCacheFromBackupData("", completeLocal);
+  await commitIncrementalSnapshotCache(
+    String(result.id) + ":" + String(result.modifiedTime || ""),
+  );
+  try { await storage.setItem("ortho_drive_last_journal_fp_v1", ""); } catch {}
+  return { ...result, baselineCreated: true, compacted: true, completedAt: new Date().toISOString(), name: currentMonthName, accountEmail: getConnectedGoogleAccount() };
+}
+
+export function compactDriveMaster(onProgress?: (stage: string) => void): Promise<any> {
+  return queueDriveOperation(() => compactDriveMasterUnlocked(onProgress), onProgress);
+}
+
 export function backupIncrementalToGoogleDrive(
   changedTables: string[],
   onProgress?: (stage: string) => void,
@@ -3752,10 +3886,16 @@ export function backupIncrementalToGoogleDrive(
 ): Promise<any> {
   return queueDriveOperation(async () => {
     const result = await backupIncrementalToGoogleDriveUnlocked(changedTables, onProgress, options.verifyPatientPdfs === true);
-    // Keep the complete rolling master for compatibility. When a half-year closes,
-    // create its independent scoped archive after successful sync.
-    const archive = await ensurePreviousHalfYearArchive(onProgress);
-    if (archive && !archive.skipped) result.halfYearArchiveName = archive.name;
+    // The completed half-year archive is best-effort maintenance. Do not run
+    // a full multi-MB archive export inside the sync queue on every backup:
+    // retry at most once a day, and never let it delay the next journal.
+    const lastArchiveAttempt = String((await storage.secureGet("ortho_halfyear_archive_attempt_at", "")) || "");
+    const attemptAgeMs = lastArchiveAttempt ? Date.now() - Date.parse(lastArchiveAttempt) : Number.POSITIVE_INFINITY;
+    if (!(Number.isFinite(attemptAgeMs) && attemptAgeMs < 24 * 60 * 60 * 1000)) {
+      try { await storage.secureSet("ortho_halfyear_archive_attempt_at", new Date().toISOString()); } catch {}
+      const archive = await ensurePreviousHalfYearArchive(onProgress);
+      if (archive && !archive.skipped) result.halfYearArchiveName = archive.name;
+    }
     return result;
   }, onProgress);
 }
@@ -3837,8 +3977,7 @@ export async function restoreLatestFromGoogleDrive(onProgress?: (stage: string) 
   // master. The master may have been updated in place after the journal was
   // written; the baseline file ID determines whether the journal still applies.
   const deltas = (await listIncrementalFiles())
-    .filter((item: any) => item?.id &&
-      Date.parse(String(item.modifiedTime || "")) > baseTime && (
+    .filter((item: any) => item?.id && (
         String(item.name || "") === "Ortho Logbook Backup Changes.orbackup" ||
         (isMasterBackupName(String(file.name || "")) && String(file.name || "") !== sixMonthMasterName() &&
           /^Ortho Logbook Backup - Month \d{4}-\d{2} Changes\.orbackup$/i.test(String(item.name || "")))
