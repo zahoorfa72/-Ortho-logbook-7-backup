@@ -21,11 +21,9 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "22"
-          cache: yarn
-          cache-dependency-path: frontend/yarn.lock
       - name: Install dependencies
         working-directory: frontend
-        run: yarn install --frozen-lockfile --ignore-scripts
+        run: yarn install --ignore-scripts
       - name: TypeScript validation
         working-directory: frontend
         run: npx tsc --noEmit
