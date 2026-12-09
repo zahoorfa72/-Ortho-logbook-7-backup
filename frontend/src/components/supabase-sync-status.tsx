@@ -16,7 +16,9 @@ export function SupabaseSyncStatus() {
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
-  const position = useRef(new Animated.ValueXY({ x: 8, y: insets.top + 8 })).current;
+  // Created once via a state initializer (not a ref read during render) so
+  // the pill can be dragged; the value never changes after first render.
+  const [position] = useState(() => new Animated.ValueXY({ x: 8, y: insets.top + 8 }));
   const [status, setStatus] = useState<CloudStatus>("");
   const [hasWorkspace, setHasWorkspace] = useState(false);
   const [internetReachable, setInternetReachable] = useState<boolean | null>(null);
@@ -109,7 +111,7 @@ export function SupabaseSyncStatus() {
     };
   }, [refresh, checkConnection, user?.id]);
 
-  const panResponder = useRef(PanResponder.create({
+  const [panResponder] = useState(() => PanResponder.create({
     onStartShouldSetPanResponder: () => true,
     onMoveShouldSetPanResponder: (_, gesture) => Math.abs(gesture.dx) > 3 || Math.abs(gesture.dy) > 3,
     onPanResponderGrant: () => {
@@ -124,7 +126,7 @@ export function SupabaseSyncStatus() {
       }
     },
     onPanResponderTerminate: () => position.flattenOffset(),
-  })).current;
+  }));
 
   if (!user) return null;
 

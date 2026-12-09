@@ -5,6 +5,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Alert, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { api } from "@/src/api/client";
+import { uniqueId } from "@/src/utils/unique-temp-name";
 import { useToast } from "@/src/components/toast";
 import { fontFamily, fontSize, radius, spacing, useTheme } from "@/src/theme";
 import { triggerAutomaticDriveBackup } from "@/src/utils/storage/drive-auto-backup";
@@ -177,7 +178,7 @@ export default function LabTrendsScreen() {
       return;
     }
     const entry: TrendEntry = {
-      id: "manual-" + Date.now() + "-" + Math.random().toString(36).slice(2, 8),
+      id: uniqueId("manual-"),
       patientId: selectedPatient.id,
       patientName: selectedPatient.name || "Unnamed patient",
       mrNo: selectedPatient.mrNo || "",

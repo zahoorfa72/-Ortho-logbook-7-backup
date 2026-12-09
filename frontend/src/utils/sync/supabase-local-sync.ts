@@ -946,6 +946,7 @@ async function revertDeclinedChange(
   } catch {}
   if (entityType === "patients" || entityType === "patient_history" || entityType === "patient_implants") {
     void queryClient.invalidateQueries({ queryKey: ["patients"] });
+    void queryClient.invalidateQueries({ queryKey: ["patients-paged"] });
   }
   if (["inventory", "inventory_categories", "inventory_movements", "inventory_purchase_receipts", "stock_receipts", "inventory_yearly_requirements"].includes(entityType)) {
     void queryClient.invalidateQueries({ queryKey: ["inventory"] });
@@ -1061,6 +1062,7 @@ async function pullApprovedChanges(workspaceId: string, deviceId: string) {
     const changedTypes = new Set(appliedEvents.map(event => String(event.entity_type)));
     if (changedTypes.has("patients") || changedTypes.has("patient_history") || changedTypes.has("patient_implants")) {
       void queryClient.invalidateQueries({ queryKey: ["patients"] });
+      void queryClient.invalidateQueries({ queryKey: ["patients-paged"] });
       void queryClient.invalidateQueries({ queryKey: ["patient-custom-fields"] });
     }
     if (["inventory", "inventory_categories", "inventory_movements", "inventory_purchase_receipts", "stock_receipts", "inventory_yearly_requirements"].some(type => changedTypes.has(type))) {
@@ -1159,6 +1161,7 @@ async function applyWorkspaceRecordsSnapshot(workspaceId: string, initialRecords
     }
   });
   void queryClient.invalidateQueries({ queryKey: ["patients"] });
+  void queryClient.invalidateQueries({ queryKey: ["patients-paged"] });
   void queryClient.invalidateQueries({ queryKey: ["inventory"] });
   void queryClient.invalidateQueries({ queryKey: ["inventory-categories"] });
 }

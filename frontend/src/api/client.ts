@@ -4,6 +4,7 @@ import { storage } from "@/src/utils/storage";
 import { triggerAutomaticDriveBackup } from "@/src/utils/storage/drive-auto-backup";
 import { removeDuplicateProcedureAliases } from "@/src/utils/procedure-names";
 import { removeCachedRowsById } from "@/src/query-client";
+import { buildPatientListPageQuery } from "@/src/api/patient-list-query";
 
 const id = () => Crypto.randomUUID();
 const nowIso = () => new Date().toISOString();
@@ -664,7 +665,94 @@ async function savePatient(p: Patient, editing: boolean) {
   return created;
 }
 
-async function listPatients(options?: { includePhotos?: boolean; date?: string }): Promise<Patient[]> {
+export type PatientListPage = {
+  rows: Patient[];
+  total: number;
+  missingFirstProcedure: number;
+  years: string[];
+};
+
+type ListPatientsOptions = {
+  includePhotos?: boolean;
+  date?: string;
+  limit?: number;
+  offset?: number;
+  search?: string;
+  procedureFilter?: "all" | "missing";
+  sort?: "date-desc" | "date-asc" | "name-asc" | "name-desc" | "mr-asc" | "mr-desc";
+  paged?: boolean;
+};
+
+/**
+ * Paged patient list for the Logbook screen. The old full-table load parsed
+ * custom_data_json for all 600+ patients and regrouped them in JS on every
+ * invalidation, which is why the list felt slow. The paged path pushes the
+ * search, the sort and the operation counts into SQLite: the window
+ * functions run over the UNFILTERED patient table (inside the subquery) so
+ * "2nd operation" counts match the old full-list behaviour even while a
+ * search is active, and only the requested page is parsed into objects.
+ * Callers without `paged` keep the old full-list behaviour unchanged.
+ */
+async function listPatientsPage(options: ListPatientsOptions): Promise<PatientListPage> {
+  const me = await currentUserRow();
+  if (!me) return { rows: [], total: 0, missingFirstProcedure: 0, years: [] };
+  const query = buildPatientListPageQuery({
+    includePhotos: options.includePhotos === true,
+    date: options.date,
+    limit: options.limit,
+    offset: options.offset,
+    search: options.search,
+    procedureFilter: options.procedureFilter,
+    sort: options.sort,
+  });
+  const rows = db.getAllSync<any>(query.sql, query.args as any[]);
+  const totalRow = db.getFirstSync<any>(query.countSql, query.countArgs as any[]);
+  const missingRow = db.getFirstSync<any>(query.missingSql);
+  const yearRows = db.getAllSync<any>(query.yearsSql);
+  const patients = rows.map((r) => {
+    const p = fromPatient(r);
+    if (r.operation_count != null) p.operationCount = Number(r.operation_count);
+    if (r.total_operations != null) p.totalOperations = Number(r.total_operations);
+    return p;
+  });
+  if (patients.length) {
+    const ids = patients.map((p) => p.id);
+    const implantRows: any[] = [];
+    for (let off = 0; off < ids.length; off += 500) {
+      const idBatch = ids.slice(off, off + 500);
+      const batchPlaceholders = idBatch.map(() => "?").join(",");
+      implantRows.push(...db.getAllSync<any>(
+        `SELECT id,patient_id,inventory_id,name,category,size,quantity FROM patient_implants
+         WHERE patient_id IN (${batchPlaceholders}) ORDER BY created_at ASC`,
+        idBatch,
+      ));
+    }
+    const byPatient = new Map<string, any[]>();
+    for (const x of implantRows) {
+      const list = byPatient.get(x.patient_id) || [];
+      list.push({
+        id: x.id, inventoryId: x.inventory_id || "", name: x.name || "",
+        category: x.category || "", size: x.size || "", quantity: Number(x.quantity || 1),
+      });
+      byPatient.set(x.patient_id, list);
+    }
+    for (const p of patients) {
+      const items = byPatient.get(p.id);
+      if (items?.length) (p as any).implants = items;
+    }
+  }
+  return {
+    rows: patients,
+    total: Number(totalRow?.total || 0),
+    missingFirstProcedure: Number(missingRow?.total || 0),
+    years: yearRows.map((r) => String(r.y || "")).filter(Boolean),
+  };
+}
+
+async function listPatients(options?: ListPatientsOptions & { paged?: false }): Promise<Patient[]>;
+async function listPatients(options: ListPatientsOptions & { paged: true }): Promise<PatientListPage>;
+async function listPatients(options?: ListPatientsOptions): Promise<Patient[] | PatientListPage> {
+  if (options?.paged) return listPatientsPage(options);
   const me = await currentUserRow();
   if (!me) return [];
   const includePhotos = options?.includePhotos === true;
@@ -799,7 +887,7 @@ export const api = {
         }
         return prev[b.length];
       };
-      const candidates: Array<{ entry: any; patient: any; distance: number }> = [];
+      const candidates: { entry: any; patient: any; distance: number }[] = [];
       for (const entry of entries) {
         try {
           const payload = JSON.parse(String(entry.payload_json || "{}"));
@@ -827,7 +915,26 @@ export const api = {
       const me = await currentUserRow();
       return (me ? { id: me.id, role: me.role, canEditPatients: Number(me.can_edit_patients) === 1 } : null) as any;
     }
-    if (normalizedPath === "/patients") return (await listPatients({ includePhotos: false })) as any;
+    if (normalizedPath === "/patients") {
+      const params = new URLSearchParams(path.split("?")[1] || "");
+      if (params.get("paged") === "1") {
+        // Paged Logbook list: only the requested page is parsed into objects.
+        // Every other caller keeps the old full-array response unchanged.
+        const sort = params.get("sort") || "date-desc";
+        return (await listPatients({
+          includePhotos: false,
+          paged: true,
+          limit: params.get("limit") ? Number(params.get("limit")) : undefined,
+          offset: params.get("offset") ? Number(params.get("offset")) : undefined,
+          search: params.get("search") || "",
+          procedureFilter: params.get("procedure") === "missing" ? "missing" : "all",
+          sort: ["date-desc", "date-asc", "name-asc", "name-desc", "mr-asc", "mr-desc"].includes(sort)
+            ? (sort as "date-desc" | "date-asc" | "name-asc" | "name-desc" | "mr-asc" | "mr-desc")
+            : "date-desc",
+        })) as any;
+      }
+      return (await listPatients({ includePhotos: false })) as any;
+    }
     if (normalizedPath === "/patients-detail") {
       const params = new URLSearchParams(path.split("?")[1] || "");
       return (await listPatients({ includePhotos: true, date: params.get("date") || "" })) as any;
@@ -1382,7 +1489,7 @@ export const api = {
       if (!me) throw new Error("Not signed in.");
       const ids = Array.isArray(body?.ids) ? body.ids.map((value: unknown) => String(value)).filter((value: string) => Boolean(value)) : [];
       const deleted = deletePatientRows(ids, me);
-      removeCachedRowsById(ids, [["patients"]]);
+      removeCachedRowsById(ids, [["patients"], ["patients-paged"]]);
       return { success: true, deleted } as any;
     }
     if (normalizedPath === "/users") {
@@ -1825,7 +1932,7 @@ syncLowStockState(targetId, quantity, minimumStock);
         const deleted = deletePatientRows([pm[1]], { ...(await currentUserRow()), id: uid });
         if (deleted !== 1) throw new Error("Patient deletion did not complete.");
       }
-      removeCachedRowsById([pm[1]], [["patients"]]);
+      removeCachedRowsById([pm[1]], [["patients"], ["patients-paged"]]);
       return { success: true } as any;
     }
     const pcf=normalizedPath.match(/^\/patient-custom-fields\/(.+)$/);

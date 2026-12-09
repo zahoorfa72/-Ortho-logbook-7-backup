@@ -48,16 +48,16 @@ export async function listOrthoWorkspaceMembers(workspaceId: string): Promise<Or
   return unwrap((data ?? []) as OrthoWorkspaceMember[], error);
 }
 
-export async function listOrthoPendingInvitations(workspaceId: string): Promise<Array<{
+export async function listOrthoPendingInvitations(workspaceId: string): Promise<{
   id: string; email: string; role: OrthoRole; can_edit_patients: boolean; full_app_access: boolean; active: boolean; approved: boolean; created_at: string;
-}>> {
+}[]> {
   const { data, error } = await supabase
     .from("workspace_invitations")
     .select("id,email,role,can_edit_patients,full_app_access,active,approved,created_at")
     .eq("workspace_id", workspaceId)
     .is("accepted_at", null)
     .order("created_at", { ascending: true });
-  return unwrap((data ?? []) as Array<{ id: string; email: string; role: OrthoRole; can_edit_patients: boolean; full_app_access: boolean; active: boolean; approved: boolean; created_at: string }>, error);
+  return unwrap((data ?? []) as { id: string; email: string; role: OrthoRole; can_edit_patients: boolean; full_app_access: boolean; active: boolean; approved: boolean; created_at: string }[], error);
 }
 
 export async function addOrthoWorkspaceMember(input: {

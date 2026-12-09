@@ -22,7 +22,7 @@ export type OrthopaedicModelManifest = {
   task: OrthopaedicModelTask; architecture: string; precision: ModelPrecision;
   artifact: ModelArtifact; input: ModelInputSpec; outputSchema: string;
   minimumAndroidApi: number; minimumRamMb: number;
-  supportedAccelerators: Array<"cpu" | "gpu" | "npu">;
+  supportedAccelerators: ("cpu" | "gpu" | "npu")[];
   supportedAnatomy: string[];
   validation: {
     status: "research_only" | "externally_validated" | "clinically_approved";
@@ -86,12 +86,12 @@ export type OrthopaedicInferenceStatus =
 export type OrthopaedicInferenceResult = {
   status: "completed" | "needs_review"; modelId: string; modelVersion: string;
   imageSha256: string; createdAt: string;
-  findings: Array<{
+  findings: {
     task: OrthopaedicModelTask; label: string; confidence: number;
     anatomy?: string; laterality?: "left" | "right" | "unknown";
     boundingBox?: { x: number; y: number; width: number; height: number };
     maskReference?: string;
-  }>;
+  }[];
   limitations: string[]; clinicianReviewRequired: true;
 };
 /** Reject malformed outputs, scores and normalized bounding-box geometry. */

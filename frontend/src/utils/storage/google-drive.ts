@@ -368,7 +368,7 @@ export function createPreviousHalfYearArchiveToGoogleDrive(onProgress?: (stage: 
 }
 
 
-export async function listGoogleDriveBackups(): Promise<Array<{id:string;name:string;modifiedTime:string;size?:string;period?:string;kind?:string;folder?:string}>> {
+export async function listGoogleDriveBackups(): Promise<{id:string;name:string;modifiedTime:string;size?:string;period?:string;kind?:string;folder?:string}[]> {
   // List every restorable file: current Master, older Masters, H1/H2
   // archives, and the rolling Changes journal, so the user can pick
   // All-time / half-year / period data to restore. The Changes journal used
@@ -649,7 +649,7 @@ export async function restoreGoogleDriveBackupById(fileId: string, onProgress?: 
   // to restore time. Apply results in their original order below so merge
   // semantics and deletion ordering remain unchanged, without loading every
   // journal into memory at once.
-  const recoveredDeltas: Array<{ data?: any; warning?: string; error?: string } | null> = new Array(deltas.length).fill(null);
+  const recoveredDeltas: ({ data?: any; warning?: string; error?: string } | null)[] = new Array(deltas.length).fill(null);
   for (let batchStart = 0; batchStart < deltas.length; batchStart += 3) {
     const batch = deltas.slice(batchStart, batchStart + 3);
     const results = await Promise.all(batch.map(async (item: any) => {
@@ -1730,6 +1730,71 @@ export async function getPendingPatientImagePdfUploadCount(): Promise<number> {
 }
 
 /**
+ * Pure decision used by the Logbook banner and the guard tests: patient PDFs
+ * are blocked by a missing Google account exactly when PDFs are pending and
+ * no account is connected on this phone.
+ */
+export function isPatientPdfUploadBlocked(pendingCount: number, hasGoogleAccount: boolean): boolean {
+  return Number(pendingCount || 0) > 0 && !hasGoogleAccount;
+}
+
+export type PatientPdfUploadBlock = "no-account" | "folder-not-shared" | "unknown";
+export type PatientPdfUploadStatus = {
+  pending: number;
+  blocked: PatientPdfUploadBlock | null;
+  accountEmail: string | null;
+  message: string;
+};
+
+/**
+ * Why patient PDFs are stuck, in words the Logbook banner can show. The
+ * retry queue itself used to fail silently in both cases: with no Google
+ * account it returned the pending count with no message, and with an
+ * unshared folder the folder error was swallowed per archive. A staff phone
+ * with no Google account cannot reach Drive at all — every Drive call needs
+ * an authenticated Google account on the device, and images must never go to
+ * Supabase — so the fix is to say so on the screen where the user works and
+ * offer the connect screen, not to pretend the upload will happen on its own.
+ * The PDFs upload into the clinic-shared Patient Image PDFs folder using the
+ * staff member's own connected Google account (the administrator shares the
+ * folder with that exact address).
+ */
+export async function getPatientPdfUploadStatus(): Promise<PatientPdfUploadStatus> {
+  const pending = await getPendingPatientImagePdfUploadCount();
+  if (!pending) return { pending: 0, blocked: null, accountEmail: getConnectedGoogleAccount(), message: "" };
+  let email: string | null = null;
+  try { email = await restoreGoogleAccountSilently(); } catch { email = null; }
+  if (!email) email = getConnectedGoogleAccount();
+  if (!email) {
+    return {
+      pending,
+      blocked: "no-account",
+      accountEmail: null,
+      message: "Connect a Google account to upload patient-image PDFs.",
+    };
+  }
+  try {
+    const folder = await findPatientImagePdfFolder();
+    if (!folder?.id) {
+      return {
+        pending,
+        blocked: "folder-not-shared",
+        accountEmail: email,
+        message: "The clinic's Patient Image PDFs folder is not shared with " + email + ". Ask the administrator to share it with this Google account.",
+      };
+    }
+  } catch (error: any) {
+    return {
+      pending,
+      blocked: "unknown",
+      accountEmail: email,
+      message: String(error?.message || error || "Could not check the Patient Image PDFs folder."),
+    };
+  }
+  return { pending, blocked: null, accountEmail: email, message: "" };
+}
+
+/**
  * Retry the durable local patient-PDF queue independently of the main backup.
  * The archive manifest is the queue: a PDF stays pending until Drive confirms
  * the same patient ID and source stamp.
@@ -1881,7 +1946,7 @@ async function downloadPatientImageArchivesFromDrive(backup: any, onProgress?: (
     return;
   }
   const token = await accessToken();
-  const downloaded: Array<{ ref: any; uri: string; id: string }> = [];
+  const downloaded: { ref: any; uri: string; id: string }[] = [];
   try {
     let i = 0;
     for (const [fileName, ref] of refs) {
@@ -3777,7 +3842,7 @@ async function backupIncrementalToGoogleDriveUnlocked(changedTables: string[], o
   const lastFullAudit = String((await storage.secureGet("ortho_master_full_audit_at", "")) || "");
   const auditAgeMs = lastFullAudit ? (Date.now() - Date.parse(lastFullAudit)) : Number.POSITIVE_INFINITY;
   if (!(Number.isFinite(auditAgeMs) && auditAgeMs < 24 * 60 * 60 * 1000)) {
-    const localTableNames: Array<[string, string]> = [
+    const localTableNames: [string, string][] = [
       ["patients", "patients"], ["procedures", "procedures"],
       ["inventoryCategories", "inventory_categories"], ["inventory", "inventory"],
       ["patientImplants", "patient_implants"], ["patientCustomFields", "patient_custom_fields"],
@@ -4220,7 +4285,7 @@ export async function restoreLatestFromGoogleDrive(onProgress?: (stage: string) 
   // local rows yet and are unaffected. This audit never changes local data.
   try {
     initializeDatabase({ skipInventoryReset: true });
-    const localTableNames: Array<[string, string]> = [
+    const localTableNames: [string, string][] = [
       ["patients", "patients"], ["procedures", "procedures"],
       ["inventoryCategories", "inventory_categories"], ["inventory", "inventory"],
       ["patientImplants", "patient_implants"], ["patientCustomFields", "patient_custom_fields"],

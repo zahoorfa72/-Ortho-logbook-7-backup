@@ -13,11 +13,11 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { api } from "@/src/api/client";
+import { uniqueId } from "@/src/utils/unique-temp-name";
 import { checkAndSendImmediateLowStockAlerts } from "@/src/utils/low-stock-auto-report";
 import { useAuth } from "@/src/auth/AuthContext";
 import { PrimaryButton } from "@/src/components/PrimaryButton";
 import { useToast } from "@/src/components/toast";
-import { storage } from "@/src/utils/storage";
 import { fontFamily, fontSize, makeStyles, radius, spacing, useTheme } from "@/src/theme";
 
 type StockAttachment = {
@@ -338,7 +338,7 @@ export default function StockScreen(){
       const safeName=String(attachment?.name||("stock-attachment."+fallbackExt)).replace(/[^a-zA-Z0-9._-]+/g,"_").slice(0,90);
       const baseDir=FileSystem.cacheDirectory||FileSystem.documentDirectory;
       if(!baseDir)throw new Error("Private phone storage is not available.");
-      const target=baseDir+"stock-"+Date.now()+"-"+safeName;
+      const target=baseDir+uniqueId("stock-")+"-"+safeName;
       await FileSystem.writeAsStringAsync(target,match[2],{encoding:FileSystem.EncodingType.Base64});
       await Sharing.shareAsync(target,{mimeType,dialogTitle:"Open stock attachment"});
     }catch(error:any){

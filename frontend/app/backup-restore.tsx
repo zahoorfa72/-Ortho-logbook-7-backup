@@ -5,15 +5,13 @@ import Ionicons from "@react-native-vector-icons/ionicons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { decryptBackup, getBackupInfo, mergeBackup, restoreBackup, type BackupFilter } from "../src/utils/storage/backup";
-import { buildAndSaveAllPatientImagePdfsToPhone, pickBackupFile, pickPatientImageArchivesForRestore, saveBackupToPhone, shareBackupFile } from "../src/utils/storage/backup-file";
+import { pickBackupFile, saveBackupToPhone } from "../src/utils/storage/backup-file";
 import { storage } from "@/src/utils/storage";
 import * as SecureStore from "expo-secure-store";
 import { queryClient } from "@/src/query-client";
 import { useAuth } from "@/src/auth/AuthContext";
-import { Segmented } from "@/src/components/Segmented";
 import { fontFamily, fontSize, makeStyles, radius, spacing, useTheme } from "@/src/theme";
 import { backupIncrementalToGoogleDrive, compactDriveMaster, connectGoogleAccount, disconnectGoogleAccount, getConnectedGoogleAccount, listGoogleDriveBackups, restoreGoogleDriveBackupById } from "@/src/utils/storage/google-drive";
-import { refreshAutomaticDriveBackup } from "@/src/utils/storage/drive-auto-backup";
 
  function filterBackupForPeriod(backup: any, type: "month" | "year", value: string) {
    const prefix = value.trim();
@@ -66,7 +64,7 @@ export default function BackupRestoreScreen() {
   const [driveLoading, setDriveLoading] = useState(false);
   const [driveStatus, setDriveStatus] = useState("");
   const [lastRestoredBackup, setLastRestoredBackup] = useState("");
-  const [driveBackups, setDriveBackups] = useState<Array<{id:string;name:string;modifiedTime:string;size?:string;period?:string;kind?:string;folder?:string}>>([]);
+  const [driveBackups, setDriveBackups] = useState<{id:string;name:string;modifiedTime:string;size?:string;period?:string;kind?:string;folder?:string}[]>([]);
     const [selectedBackup, setSelectedBackup] = useState<{
     name: string;
     backupText: string;

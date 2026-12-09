@@ -1,5 +1,4 @@
 import * as Crypto from "expo-crypto";
-import { File } from "expo-file-system";
 import * as LegacyFileSystem from "expo-file-system/legacy";
 import * as ImageManipulator from "expo-image-manipulator";
 import * as SecureStore from "expo-secure-store";
@@ -21,7 +20,7 @@ type BackupData = {
   intelligenceRecords:any[]; intelligenceRevisions:any[]; knowledgeArticles:any[]; intelligenceSettings:any[];
   // Each unique compressed image is stored once and referenced by its rows.
   photoAssets?: Record<string, string>;
-  patientImageArchives?: Array<{patientId:string;patientName:string;mrNo:string;fileName:string;sourceStamp:string;archivedAt:string;imageCount:number;driveFileId?:string}>;
+  patientImageArchives?: {patientId:string;patientName:string;mrNo:string;fileName:string;sourceStamp:string;archivedAt:string;imageCount:number;driveFileId?:string}[];
   branding?: BrandingConfig | null;
   appSettings?: { googleOAuthClientId: string | null; googleCloudProjectId: string | null; googleAccountEmail: string | null; labOcrEnabled?: string | null; labWarningsEnabled?: string | null; labTestDefinitions?: string | null; labTestBranches?: string | null; labResultsHiddenByPatient?: string | null; labWarningThresholdPercent?: string | null; labOldResultDays?: string | null; labOcrApiKey?: string | null; asyncStorageSettings?: Record<string, string | null>; lowStockReportConfig?: any | null };
   filter?: BackupFilter;
@@ -42,7 +41,7 @@ function normalizeSecureSetting(value: string): string {
 
 async function restoreLabSettings(settings: BackupData["appSettings"] | undefined) {
   if (!settings) return;
-  const mappings: Array<[keyof NonNullable<BackupData["appSettings"]>, string]> = [
+  const mappings: [keyof NonNullable<BackupData["appSettings"]>, string][] = [
     ["labOcrEnabled", "ortho_lab_ocr_enabled"],
     ["labWarningsEnabled", "ortho_lab_warnings_enabled"],
     ["labTestDefinitions", "ortho_lab_test_definitions_v1"],

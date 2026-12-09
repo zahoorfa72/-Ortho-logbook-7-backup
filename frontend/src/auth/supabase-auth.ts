@@ -2,9 +2,8 @@ import * as Crypto from "expo-crypto";
 import { db } from "@/src/db/database";
 import { storage } from "@/src/utils/storage";
 import { supabase, ORTHO_SUPABASE_CONFIGURED } from "@/src/lib/supabase";
-import { createOrthoWorkspace, listOrthoWorkspaceMembers, listOrthoPendingInvitations, updateOrthoWorkspaceMemberPermissionsByEmail } from "@/src/utils/sync/supabase-sync";
+import { createOrthoWorkspace, listOrthoWorkspaceMembers, listOrthoPendingInvitations, updateOrthoWorkspaceMemberPermissionsByEmail , inviteOrthoWorkspaceMemberByEmail, setOrthoWorkspaceMemberActiveByEmail } from "@/src/utils/sync/supabase-sync";
 import { startOrthoCloudSync, stopOrthoCloudSync } from "@/src/utils/sync/supabase-local-sync";
-import { inviteOrthoWorkspaceMemberByEmail, setOrthoWorkspaceMemberActiveByEmail } from "@/src/utils/sync/supabase-sync";
 import type { OrthoRole } from "@/src/utils/sync/supabase-sync";
 
 export type LocalCloudIdentity = {

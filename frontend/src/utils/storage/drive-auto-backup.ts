@@ -5,7 +5,6 @@ import * as TaskManager from "expo-task-manager";
 import { AppState, InteractionManager } from "react-native";
 import {
   backupIncrementalToGoogleDrive,
-  getLastDriveBackupStatus,
   getConnectedGoogleAccount,
   restoreGoogleAccountSilently,
   retryPendingPatientImagePdfUploads,
