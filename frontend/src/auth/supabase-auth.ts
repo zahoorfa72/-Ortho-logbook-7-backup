@@ -83,6 +83,57 @@ async function getPreferredWorkspaceMembership(userId: string, cachedWorkspaceId
   return ranked[0]?.membership || memberships[0] || null;
 }
 
+/**
+ * Return a server-verified Supabase user for this device. getSession() only
+ * reads the persisted local session; it does not prove that the access token
+ * is still valid. Verify it, refresh expired tokens, and only then fall back
+ * to password sign-in. Network failures must preserve the saved session so
+ * offline work is never signed out accidentally.
+ */
+async function ensureCloudUser(emailInput: string, password?: string): Promise<any> {
+  const email = emailInput.trim().toLowerCase();
+  const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
+  if (sessionError) throw new Error("Could not read the saved Supabase session: " + sessionError.message);
+  let current = sessionData.session?.user || null;
+
+  if (current && String(current.email || "").trim().toLowerCase() !== email) {
+    stopOrthoCloudSync();
+    await storage.secureRemove(WORKSPACE_KEY);
+    await supabase.auth.signOut();
+    current = null;
+  }
+
+  if (current) {
+    const verified = await supabase.auth.getUser();
+    if (!verified.error && verified.data.user &&
+        String(verified.data.user.email || "").trim().toLowerCase() === email) {
+      return verified.data.user;
+    }
+    const verifyError = verified.error;
+    if (verifyError && /network request failed|failed to fetch|network error|timed? ?out|connection (?:lost|refused|reset)/i.test(verifyError.message || "")) {
+      throw new Error("Supabase is temporarily unreachable. Your saved cloud session and local data were preserved. Reconnect to the internet and retry.");
+    }
+
+    const refreshed = await supabase.auth.refreshSession();
+    if (!refreshed.error && refreshed.data.user &&
+        String(refreshed.data.user.email || "").trim().toLowerCase() === email) {
+      return refreshed.data.user;
+    }
+    if (refreshed.error && /network request failed|failed to fetch|network error|timed? ?out|connection (?:lost|refused|reset)/i.test(refreshed.error.message || "")) {
+      throw new Error("Supabase token refresh is waiting for a network connection. Your local data was preserved; retry when online.");
+    }
+    await supabase.auth.signOut();
+    current = null;
+  }
+
+  if (!password) throw new Error("Your Supabase session has expired. Sign in again while connected to the internet.");
+  const signedIn = await supabase.auth.signInWithPassword({ email, password });
+  if (signedIn.error || !signedIn.data.user) {
+    throw new Error(signedIn.error?.message || "Supabase sign-in did not return a user.");
+  }
+  return signedIn.data.user;
+}
+
 export async function getOrthoDeviceId(userId: string): Promise<string> {
   const key = DEVICE_KEY_PREFIX + userId;
   const saved = await storage.secureGet(key, "");
@@ -106,21 +157,13 @@ export async function linkOrthoLocalAccountToCloud(
     return { status: "offline_or_unavailable", message: "Supabase is not configured for this build. Add the new project's URL and publishable key, then rebuild the app." };
   }
   try {
-    const { data: sessionData } = await supabase.auth.getSession();
-    let cloudUser = sessionData.session?.user || null;
-    if (cloudUser && String(cloudUser.email || "").toLowerCase() !== email) {
+    const { data: previousSession } = await supabase.auth.getSession();
+    if (previousSession.session?.user &&
+        String(previousSession.session.user.email || "").trim().toLowerCase() !== email) {
       stopOrthoCloudSync();
       await storage.secureRemove(WORKSPACE_KEY);
-      await supabase.auth.signOut();
-      cloudUser = null;
     }
-    if (!cloudUser) {
-      stopOrthoCloudSync();
-      await storage.secureRemove(WORKSPACE_KEY);
-      const signedIn = await supabase.auth.signInWithPassword({ email, password });
-      if (signedIn.error || !signedIn.data.user) throw signedIn.error || new Error("Cloud sign-in failed. Ask the administrator to create your invited account.");
-      cloudUser = signedIn.data.user;
-    }
+    const cloudUser = await ensureCloudUser(email, password);
 
     const deviceId = await getOrthoDeviceId(cloudUser.id);
     const cachedWorkspace = String(await storage.secureGet(WORKSPACE_KEY, "") || "");
@@ -187,8 +230,10 @@ export async function resumeOrthoCloudSession(identity: LocalCloudIdentity): Pro
   let cachedWorkspace = "";
   let deviceId = "";
   try {
-    const { data: sessionData } = await supabase.auth.getSession();
-    sessionUser = sessionData.session?.user || null;
+    const { data: savedSession } = await supabase.auth.getSession();
+    if (savedSession.session?.user) {
+      sessionUser = await ensureCloudUser(identity.email);
+    }
     if (!sessionUser) {
       stopOrthoCloudSync();
       await storage.secureRemove(WORKSPACE_KEY);
@@ -397,12 +442,7 @@ export async function signInOrthoCloudUser(email: string, password: string): Pro
     throw new Error("Cloud sign-in is not configured. Build this app with your Supabase project URL and publishable key.");
   }
   const cleanEmail = email.trim().toLowerCase();
-  let cloudUser: any = null;
-  const signedIn = await supabase.auth.signInWithPassword({ email: cleanEmail, password });
-  if (signedIn.error || !signedIn.data.user) {
-    throw new Error(signedIn.error?.message || "Cloud sign-in failed. Ask your administrator to invite and provision this account.");
-  }
-  cloudUser = signedIn.data.user;
+  const cloudUser = await ensureCloudUser(cleanEmail, password);
   // Use the same deterministic workspace selection as cloud resume/sync.
   // An unordered LIMIT 1 could authenticate a member against an empty duplicate
   // workspace while the clinic's patient and inventory records live elsewhere.
@@ -502,17 +542,7 @@ export async function logoutOrthoCloudSession(): Promise<void> {
 export async function connectOrthoCloudAdminAccount(emailInput: string, password: string, localAdminName: string): Promise<{ workspaceId: string }> {
   const email = emailInput.trim().toLowerCase();
   if (!email || password.length < 6) throw new Error("Enter the cloud account email and password.");
-  const { data: current } = await supabase.auth.getSession();
-  if (current.session?.user?.email?.toLowerCase() !== email) {
-    if (current.session) await supabase.auth.signOut();
-    stopOrthoCloudSync();
-    await storage.secureRemove(WORKSPACE_KEY);
-  }
-  const signedIn = await supabase.auth.signInWithPassword({ email, password });
-  if (signedIn.error || !signedIn.data.user) {
-    throw new Error(signedIn.error?.message || "Could not sign in to the cloud account.");
-  }
-  const cloudUser = signedIn.data.user;
+  const cloudUser = await ensureCloudUser(email, password);
   // This screen is specifically for the clinic administrator bootstrap.
   // Invitation acceptance is handled by member sign-in flows; the first
   // administrator has no invitation and must not be blocked by that RPC.
