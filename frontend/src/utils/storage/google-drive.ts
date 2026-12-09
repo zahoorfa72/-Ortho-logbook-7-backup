@@ -89,7 +89,10 @@ export async function connectGoogleAccount() {
   configure();
   try {
     await GoogleSignin.hasPlayServices({ showPlayServicesUpdateDialog: true });
-    // Preserve the existing native Google session when reconnecting.
+    // This is an explicit account-selection action. Clear only the app's
+    // local Google sign-in session first so the native chooser lets the user
+    // select a different Google identity after disconnect/reconnect.
+    try { await GoogleSignin.signOut(); } catch {}
     const result = await GoogleSignin.signIn();
     if (!result || result.type === "cancelled") throw new Error("Google account selection was cancelled.");
     const current = GoogleSignin.getCurrentUser();
@@ -127,7 +130,13 @@ export async function connectGoogleAccount() {
     if (error?.code === statusCodes.SIGN_IN_CANCELLED) {
       throw new Error("Google account selection was cancelled.");
     }
-    throw new Error(error?.message || "Unable to connect the Google account.");
+    const detail = String(error?.message || error || "");
+    if (/access_denied|403|not completed the Google verification|developer-approved testers|testing/i.test(detail)) {
+      throw new Error(
+        "Google blocked this sign-in because the Ortho Logbook OAuth consent screen is still in Testing mode or this account is not an approved test user (Error 403: access_denied). The Google Cloud project owner must add this exact email under Google Auth Platform → Audience → Test users, or complete Google's OAuth verification and publish the app. This cannot be fixed by changing the phone or reconnecting repeatedly."
+      );
+    }
+    throw new Error(detail || "Unable to connect the Google account.");
   }
 }
 
