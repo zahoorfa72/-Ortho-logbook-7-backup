@@ -259,8 +259,12 @@ export async function resumeOrthoCloudSession(identity: LocalCloudIdentity): Pro
     const { data: savedSession } = await supabase.auth.getSession();
     sessionUser = savedSession.session?.user || null;
     if (sessionUser) {
-      // Keep the locally saved identity available to the catch path: a failed
-      // network verification must not stop an already-running offline sync.
+      // Restore the cached workspace and sync worker identifiers BEFORE
+      // making any network verification call. If getUser/refreshSession hits
+      // a temporary outage, the catch path can keep the existing worker alive
+      // rather than stopping sync merely because auth verification timed out.
+      cachedWorkspace = String(await storage.secureGet(WORKSPACE_KEY, "") || "");
+      deviceId = await getOrthoDeviceId(sessionUser.id);
       sessionUser = await ensureCloudUser(identity.email);
     }
     if (!sessionUser) {
