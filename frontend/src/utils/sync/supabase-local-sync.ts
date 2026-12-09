@@ -70,14 +70,25 @@ async function writeLiveSyncStatus(): Promise<void> {
  *   (unsafe/too-large payload, unsupported operation, malformed entity or
  *   payload, sensitive settings). Retrying can never succeed, so the row
  *   leaves the pending queue instead of holding it hostage.
+ * - "blocked_server": the server itself is broken for this row — its
+ *   submit function references a column, function or table that does not
+ *   exist (Postgres 42703). The PR #24 actor_id bug is the live example:
+ *   while the 20261209 migration has not actually taken effect on the
+ *   live project, every admin add/delete fails with
+ *   'column "actor_id" does not exist', and retrying it on every pass
+ *   kept pendingCount above zero forever — the pill could never clear
+ *   and no other phone ever saw the row. The row is held back (kept,
+ *   logged, never deleted) and runSync re-queues it every 10 minutes,
+ *   so the phone heals itself once the server is fixed.
  * - "retry": anything else (network, auth/token, membership) is transient
  *   and the row stays pending for the next pass.
  */
 export function classifySubmitError(
   message: string,
-): "retry" | "device" | "blocked_permission" | "blocked_payload" {
+): "retry" | "device" | "blocked_permission" | "blocked_payload" | "blocked_server" {
   if (/device access denied/i.test(message)) return "device";
   if (/your workspace role (does not allow|is limited to)/i.test(message)) return "blocked_permission";
+  if (/does not exist|42703/i.test(message)) return "blocked_server";
   if (/too large|credentials|file paths|unsupported ortho logbook record type|unsupported operation|entity type and id are required|payload must be a json object|sensitive app settings/i.test(message)) return "blocked_payload";
   return "retry";
 }
@@ -411,7 +422,7 @@ async function seedExistingLocalData(workspaceId: string, userId: string, role: 
         const id = entityId(table, row);
         const remote = remoteMap.get(table + "::" + id);
         const pending = db.getFirstSync<any>(
-          "SELECT id,status FROM ortho_sync_outbox WHERE entity_type=? AND entity_id=? AND status IN ('pending','submitted','conflict') ORDER BY id DESC LIMIT 1",
+          "SELECT id,status FROM ortho_sync_outbox WHERE entity_type=? AND entity_id=? AND status IN ('pending','submitted','blocked_server','conflict') ORDER BY id DESC LIMIT 1",
           [table, id],
         );
 
@@ -561,7 +572,7 @@ async function pushPendingChanges(workspaceId: string, deviceId: string, userId:
       db.runSync("UPDATE ortho_sync_outbox SET status=?,cloud_request_id=? WHERE id=?", ["submitted", requestId, item.id]);
       submittedRequestIds.push(String(requestId));
       db.runSync(
-        "UPDATE ortho_sync_outbox SET status='superseded' WHERE entity_type=? AND entity_id=? AND id<? AND status IN ('blocked_payload','blocked_permission','declined')",
+        "UPDATE ortho_sync_outbox SET status='superseded' WHERE entity_type=? AND entity_id=? AND id<? AND status IN ('blocked_payload','blocked_permission','blocked_server','declined')",
         [item.entity_type, item.entity_id, item.id],
       );
       // The server is authoritative: any workspace administrator is auto-approved
@@ -578,6 +589,20 @@ async function pushPendingChanges(workspaceId: string, deviceId: string, userId:
         // logged — it is not deleted and not silently dropped.
         db.runSync("UPDATE ortho_sync_outbox SET status='blocked_payload' WHERE id=?", [item.id]);
         console.warn("[ortho-supabase-sync] record held back because the server will not accept it:", message);
+        continue;
+      }
+      if (outcome === "blocked_server") {
+        // The server function itself is broken for this row (a column,
+        // function or table it references does not exist — e.g. the
+        // PR #24 actor_id error while its migration has not taken effect
+        // live). Retrying on every pass kept the pill on "Upload pending"
+        // forever and the row never reached any other phone. Hold it back
+        // under its own status, kept and logged: runSync re-queues these
+        // rows every 10 minutes, so the phone heals itself once the
+        // server is fixed. The exact server message is the diagnosis —
+        // it names the missing column.
+        db.runSync("UPDATE ortho_sync_outbox SET status='blocked_server' WHERE id=?", [item.id]);
+        console.warn("[ortho-supabase-sync] record held back because the server is broken for it:", message);
         continue;
       }
       if (outcome === "blocked_permission") {
@@ -630,7 +655,7 @@ async function pushPendingChanges(workspaceId: string, deviceId: string, userId:
 function hasUnsubmittedLocalInventoryChange(inventoryId: string): boolean {
   if (!inventoryId) return false;
   const row = db.getFirstSync<any>(
-    "SELECT id FROM ortho_sync_outbox WHERE status IN ('pending','submitted') AND (" +
+    "SELECT id FROM ortho_sync_outbox WHERE status IN ('pending','submitted','blocked_server') AND (" +
       "(entity_type='inventory' AND entity_id=?) OR " +
       "(entity_type='stock_receipts' AND entity_id IN (SELECT id FROM stock_receipts WHERE inventory_id=?)) OR " +
       "(entity_type='inventory_purchase_receipts' AND entity_id IN (SELECT id FROM inventory_purchase_receipts WHERE inventory_id=?))" +
@@ -663,7 +688,7 @@ function applyApprovedEvent(event: CloudChange, workspaceId: string): boolean {
     [event.request_id],
   );
   const localPending = db.getFirstSync<any>(
-    "SELECT id,payload_json FROM ortho_sync_outbox WHERE entity_type=? AND entity_id=? AND status IN ('pending','submitted') ORDER BY id DESC LIMIT 1",
+    "SELECT id,payload_json FROM ortho_sync_outbox WHERE entity_type=? AND entity_id=? AND status IN ('pending','submitted','blocked_server') ORDER BY id DESC LIMIT 1",
     [event.entity_type, event.entity_id],
   );
   if (localPending && !ownRequest) {
@@ -689,9 +714,15 @@ function applyApprovedEvent(event: CloudChange, workspaceId: string): boolean {
   if (event.operation === "delete") {
     const where = primary.map((key) => `${quoteIdentifier(key)}=?`).join(" AND ");
     const args = primary.map((key) => payload[key]);
-    if (args.every((value) => value !== undefined && value !== null)) {
-      db.runSync(`DELETE FROM ${quoteIdentifier(event.entity_type)} WHERE ${where}`, args);
+    if (!args.every((value) => value !== undefined && value !== null)) {
+      // A delete without its primary key can never land locally: report
+      // it as not applied so the caller holds the cursor instead of
+      // advancing past a delete that never happened (the upsert branch
+      // already does this for a missing primary key). Advancing past it
+      // would make an admin delete silently vanish on this phone.
+      return false;
     }
+    db.runSync(`DELETE FROM ${quoteIdentifier(event.entity_type)} WHERE ${where}`, args);
   } else {
     // A remote inventory row must never overwrite a local quantity that
     // this phone has not yet had approved: a receive made locally, then a
@@ -844,7 +875,7 @@ async function revertDeclinedChange(
       // Any other queued rows for this entity predate the revert; drop them
       // so the declined value cannot be re-submitted by a later pass.
       db.runSync(
-        "DELETE FROM ortho_sync_outbox WHERE entity_type=? AND entity_id=? AND status IN ('pending','submitted','blocked_permission','blocked_payload','declined')",
+        "DELETE FROM ortho_sync_outbox WHERE entity_type=? AND entity_id=? AND status IN ('pending','submitted','blocked_permission','blocked_payload','blocked_server','declined')",
         [entityType, entityId],
       );
     });
@@ -1018,9 +1049,10 @@ async function applyWorkspaceRecordsSnapshot(workspaceId: string, initialRecords
           }
           db.runSync("INSERT OR REPLACE INTO ortho_sync_versions(entity_type,entity_id,version) VALUES(?,?,?)", [table, entityIdValue, Number(remote.version || 0)]);
           // Same supersede the upsert branch applies: a pending/submitted
-          // local edit for this entity must not survive the remote delete,
-          // or the next pass would re-submit it and resurrect the row.
-          db.runSync("UPDATE ortho_sync_outbox SET status='superseded' WHERE entity_type=? AND entity_id=? AND status IN ('pending','submitted')", [table, entityIdValue]);
+          // (or server-held-back) local edit for this entity must not
+          // survive the remote delete, or the next pass would re-submit
+          // it and resurrect the row.
+          db.runSync("UPDATE ortho_sync_outbox SET status='superseded' WHERE entity_type=? AND entity_id=? AND status IN ('pending','submitted','blocked_server')", [table, entityIdValue]);
           continue;
         }
         const payload = cleanPayload(remote.payload || {});
@@ -1061,7 +1093,7 @@ async function applyWorkspaceRecordsSnapshot(workspaceId: string, initialRecords
         try { db.runSync(sql, values); } catch (error) { console.warn("[ortho-supabase-sync] snapshot row skipped:", table, entityIdValue, error); }
         db.runSync("INSERT OR REPLACE INTO ortho_sync_versions(entity_type,entity_id,version) VALUES(?,?,?)", [table, entityIdValue, Number(remote.version || 0)]);
         if (!preserveQuantity) {
-          db.runSync("UPDATE ortho_sync_outbox SET status='superseded' WHERE entity_type=? AND entity_id=? AND status IN ('pending','submitted')", [table, entityIdValue]);
+          db.runSync("UPDATE ortho_sync_outbox SET status='superseded' WHERE entity_type=? AND entity_id=? AND status IN ('pending','submitted','blocked_server')", [table, entityIdValue]);
         }
       }
     } finally {
@@ -1249,6 +1281,26 @@ async function runSync(workspaceId: string, deviceId: string, userId: string): P
         for (const row of blocked) {
           if (canWriteEntity(String(row.entity_type), liveRole, livePermissions)) {
             db.runSync("UPDATE ortho_sync_outbox SET status='pending' WHERE id=?", [row.id]);
+          }
+        }
+      } catch {}
+
+      // Re-queue server-blocked rows at most every 10 minutes. A row held
+      // back because the server function was broken (e.g. the PR #24
+      // actor_id column missing live) must be retried once the server is
+      // fixed, or the admin's delete/add would be lost even after the
+      // migration is applied. Retrying on every 30 s pass would put the
+      // pill back on "Upload pending" forever, so the retry is time-boxed
+      // instead: one attempt per 10 minutes, and a row that fails again
+      // goes straight back to blocked_server.
+      try {
+        const retryAtRow = db.getFirstSync<any>("SELECT value FROM ortho_sync_state WHERE key='blocked_server_retry_at'");
+        const lastRetryAt = Number(retryAtRow?.value || 0);
+        if (Date.now() - lastRetryAt >= 10 * 60 * 1000) {
+          const held = db.getFirstSync<any>("SELECT COUNT(*) AS count FROM ortho_sync_outbox WHERE status='blocked_server'");
+          if (Number(held?.count || 0) > 0) {
+            db.runSync("UPDATE ortho_sync_outbox SET status='pending' WHERE status='blocked_server'");
+            db.runSync("INSERT OR REPLACE INTO ortho_sync_state(key,value) VALUES('blocked_server_retry_at',?)", [String(Date.now())]);
           }
         }
       } catch {}

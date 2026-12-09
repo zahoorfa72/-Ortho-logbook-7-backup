@@ -144,7 +144,10 @@ test("B2 snapshot deleted branch supersedes the pending outbox row", () => {
   const deletedStart = snapshot.indexOf("remote.deleted === true");
   assert.ok(deletedStart > -1, "deleted branch missing from snapshot");
   const deletedBranch = snapshot.slice(deletedStart, snapshot.indexOf("continue;", deletedStart));
-  assert.match(deletedBranch, /UPDATE ortho_sync_outbox SET status='superseded' WHERE entity_type=\? AND entity_id=\? AND status IN \('pending','submitted'\)/);
+  // Updated 2026-12-09 (admin-delete-server-block round): a server-held-back
+  // row must be superseded too, or its 10-minute retry would re-submit the
+  // deleted row and resurrect it.
+  assert.match(deletedBranch, /UPDATE ortho_sync_outbox SET status='superseded' WHERE entity_type=\? AND entity_id=\? AND status IN \('pending','submitted','blocked_server'\)/);
 });
 
 // 8. B4 — decideAll only marks outbox rows approved for the requests this

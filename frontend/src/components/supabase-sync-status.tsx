@@ -23,7 +23,9 @@ export function SupabaseSyncStatus() {
   const [localConflictCount, setLocalConflictCount] = useState(0);
   const [blockedCount, setBlockedCount] = useState(0);
   const [blockedPayloadCount, setBlockedPayloadCount] = useState(0);
+  const [blockedServerCount, setBlockedServerCount] = useState(0);
   const [queuedCount, setQueuedCount] = useState(0);
+  const [pendingCount, setPendingCount] = useState(0);
   const [submittedCount, setSubmittedCount] = useState(0);
   const [realtimeDead, setRealtimeDead] = useState(false);
   const connectionCheckInFlight = useRef(false);
@@ -43,13 +45,17 @@ export function SupabaseSyncStatus() {
     const conflictRow = db.getFirstSync<any>("SELECT COUNT(*) AS count FROM ortho_sync_conflicts WHERE resolved_at IS NULL");
     const blockedRow = db.getFirstSync<any>("SELECT COUNT(*) AS count FROM ortho_sync_outbox WHERE status='blocked_permission'");
     const blockedPayloadRow = db.getFirstSync<any>("SELECT COUNT(*) AS count FROM ortho_sync_outbox WHERE status='blocked_payload'");
+    const blockedServerRow = db.getFirstSync<any>("SELECT COUNT(*) AS count FROM ortho_sync_outbox WHERE status='blocked_server'");
     const queuedRow = db.getFirstSync<any>("SELECT COUNT(*) AS count FROM ortho_sync_outbox WHERE status IN ('pending','submitted')");
+    const pendingRow = db.getFirstSync<any>("SELECT COUNT(*) AS count FROM ortho_sync_outbox WHERE status='pending'");
     const submittedRow = db.getFirstSync<any>("SELECT COUNT(*) AS count FROM ortho_sync_outbox WHERE status='submitted'");
     setSubmittedCount(Number(submittedRow?.count || 0));
     setLocalConflictCount(Number(conflictRow?.count || 0));
     setBlockedCount(Number(blockedRow?.count || 0));
     setBlockedPayloadCount(Number(blockedPayloadRow?.count || 0));
+    setBlockedServerCount(Number(blockedServerRow?.count || 0));
     setQueuedCount(Number(queuedRow?.count || 0));
+    setPendingCount(Number(pendingRow?.count || 0));
     // A dead realtime channel means instant updates are off and the phone
     // only learns about approvals on the 30 s poll — worth showing, since
     // "approved but not appearing" is exactly what that looks like.
@@ -127,10 +133,13 @@ export function SupabaseSyncStatus() {
   // drained still showing "Upload pending". The live outbox counts are
   // read in the same refresh, so when the stored status says
   // upload_pending but nothing is pending, trust the live counts — that is
-  // the queue's real state, not hiding the pill. While rows are genuinely
-  // pending this changes nothing.
+  // the queue's real state, not hiding the pill. Only rows still waiting
+  // to be submitted count as pending here: rows already submitted are
+  // waiting for approval, not for upload, and counting them as well kept
+  // the pill on "Upload pending" even after the upload had finished.
+  // While rows are genuinely pending this changes nothing.
   const effectiveStatus: CloudStatus =
-    status === "upload_pending" && queuedCount === 0
+    status === "upload_pending" && pendingCount === 0
       ? (submittedCount > 0 ? "waiting_for_approval" : "connected")
       : status;
 
@@ -159,7 +168,7 @@ export function SupabaseSyncStatus() {
     icon = "time-outline";
     color = colors.warning;
   } else if (internetReachable === true && effectiveStatus === "upload_pending" && hasWorkspace) {
-    title = "Upload pending " + queuedCount;
+    title = "Upload pending " + pendingCount;
     icon = "cloud-upload-outline";
     color = colors.warning;
   } else if (internetReachable === true && effectiveStatus === "offline_or_unavailable") {
@@ -183,7 +192,16 @@ export function SupabaseSyncStatus() {
     icon = queuedCount > 0 ? "cloud-upload-outline" : "cloud-done-outline";
     color = colors.success;
   }
-  if (localConflictCount > 0) {
+  // A server-blocked row means clinic data is not flowing at all: the
+  // server function itself rejects the row (e.g. it still references a
+  // column that does not exist because a migration was never applied
+  // live). Unlike a payload block, this must never be hidden — it is the
+  // reason an admin add/delete never reaches other phones.
+  if (blockedServerCount > 0) {
+    title = "Server sync blocked " + blockedServerCount;
+    icon = "alert-circle-outline";
+    color = colors.warning;
+  } else if (localConflictCount > 0) {
     title = "Sync conflict " + localConflictCount;
     icon = "alert-circle-outline";
     color = colors.warning;
