@@ -584,7 +584,7 @@ async function createBackupData(filter: BackupFilter = { type: "all" }, onProgre
    const patientWithPhotos = { ...patient, ...photoRow };
    const previous = previousPatientsById.get(patientId);
    const archivedImage = archiveByPatientId.get(patientId);
-   const archiveMetadata = archivedImage && Number(archivedImage.imageCount || 0) > 0
+   const archiveMetadata = archivedImage
      ? {
        photo_archive_file_name: archivedImage.fileName,
        photo_archive_source_stamp: archivedImage.sourceStamp,
