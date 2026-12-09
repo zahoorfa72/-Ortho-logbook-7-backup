@@ -123,7 +123,7 @@ export default function GoogleDriveConnectionScreen() {
           <Ionicons name="logo-google" size={34} color={colors.brandPrimary} />
           <Text style={styles.title}>Connect this phone to Google Drive</Text>
           <Text style={styles.body}>
-            Patient images are saved as a PDF for each patient and uploaded to the clinic's shared Patient Image PDFs folder. The images are also included in changed-patient backup data so they can be restored if a PDF upload is delayed.
+            Patient images are saved as a PDF for each patient and uploaded to the clinic&apos;s shared Patient Image PDFs folder. The images are also included in changed-patient backup data so they can be restored if a PDF upload is delayed.
           </Text>
         </View>
 
