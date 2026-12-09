@@ -89,8 +89,12 @@ test("device denial re-registers and retries the row once", () => {
 // 6. The pill must cross-check the stored status against the live counts
 //    it already reads, so a stale "upload_pending" clears when the queue
 //    is empty — while a genuinely pending row still shows Upload pending.
+//    Only still-unsubmitted rows count as pending: rows already submitted
+//    are waiting for approval, and counting them as well kept the pill on
+//    "Upload pending" after the upload had finished.
 test("pill derives its display from live counts when the stored status is stale", () => {
-  assert.match(pill, /status === "upload_pending" && queuedCount === 0/);
+  assert.match(pill, /status === "upload_pending" && pendingCount === 0/);
   assert.match(pill, /submittedCount > 0 \? "waiting_for_approval" : "connected"/);
   assert.match(pill, /effectiveStatus === "upload_pending"/);
+  assert.match(pill, /title = "Upload pending " \+ pendingCount/);
 });
