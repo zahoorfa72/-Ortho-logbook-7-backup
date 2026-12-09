@@ -1320,8 +1320,12 @@ async function runSync(workspaceId: string, deviceId: string, userId: string): P
       // Count a real column so PostgREST does not abort every sync pass.
       const seedKey = "seeded:" + workspaceId + ":" + userId;
       const seedMarker = db.getFirstSync<any>("SELECT value FROM ortho_sync_state WHERE key=?", [seedKey]);
+      const adminPatientRecoveryMarker = db.getFirstSync<any>(
+        "SELECT value FROM ortho_sync_state WHERE key=?",
+        ["admin_patient_recovery_v1:" + workspaceId + ":" + userId],
+      );
       let isEmptyCloudBaseline = false;
-      if (seedMarker?.value !== "done") {
+      if (seedMarker?.value !== "done" || (liveRole === "admin" && adminPatientRecoveryMarker?.value !== "done")) {
         // This exact count is needed only for the one-time initial seed. Avoid
         // repeating a full count query on every foreground sync pass.
         const { count: remoteRecordCount, error: countError } = await supabase
