@@ -539,3 +539,37 @@ export async function connectOrthoCloudAdminAccount(emailInput: string, password
   startOrthoCloudSync(workspaceId, deviceId, "admin", cloudUser.id);
   return { workspaceId };
 }
+
+
+export type AdminAccountSignupRequest = {
+  id: string;
+  email: string;
+  display_name: string;
+  status: "pending" | "approved" | "rejected" | "completed" | "expired";
+  requested_at: string;
+  expires_at: string;
+};
+
+export async function isClinicWorkspaceOwner(): Promise<boolean> {
+  const { data, error } = await supabase.rpc("is_clinic_workspace_owner");
+  if (error) throw new Error(error.message);
+  return Boolean(data);
+}
+
+export async function listAdminAccountSignupRequests(): Promise<AdminAccountSignupRequest[]> {
+  const { data, error } = await supabase.rpc("list_admin_account_requests");
+  if (error) throw new Error(error.message);
+  return Array.isArray(data) ? data as AdminAccountSignupRequest[] : [];
+}
+
+export async function reviewAdminAccountSignupRequest(
+  requestId: string,
+  decision: "approve" | "reject",
+): Promise<string> {
+  const { data, error } = await supabase.rpc("review_admin_account_request", {
+    p_request_id: requestId,
+    p_decision: decision,
+  });
+  if (error) throw new Error(error.message);
+  return String(data || "");
+}
