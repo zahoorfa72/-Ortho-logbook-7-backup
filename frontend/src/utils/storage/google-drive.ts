@@ -1243,11 +1243,31 @@ async function ensureDriveFileInFolder(fileId: string, folderId: string): Promis
   if (!moved?.id || !Array.isArray(moved.parents) || !moved.parents.map(String).includes(folderId)) throw new Error("Google Drive could not move " + String(item.name || "the file") + " into its required folder.");
   return moved;
 }
+async function currentLocalDriveRole(): Promise<string> {
+  // A missing local identity occurs only during the explicit login-screen
+  // Drive restore flow, before the user has logged into this device. Preserve
+  // that legacy restore behaviour; signed-in staff are always checked by ID.
+  try {
+    const userId = String(await storage.secureGet("ortho_current_user", "") || "").trim();
+    if (!userId) return "admin";
+    const row = db.getFirstSync<any>(
+      "SELECT role FROM users WHERE id=? AND disabled=0 LIMIT 1",
+      [userId],
+    );
+    return String(row?.role || "");
+  } catch {
+    return "";
+  }
+}
+
 async function findPatientImagePdfFolder(): Promise<any | null> {
-  // Patient PDFs stay separate from backup snapshots. A folder shared by the
-  // workspace administrator may appear under sharedWithMe on staff accounts.
+  // Patient PDFs stay separate from backup snapshots. Staff must use the
+  // clinic-owned folder shared by the administrator; searching root first
+  // could accidentally select a private folder made on a member's Google Drive.
+  const isAdmin = (await currentLocalDriveRole()) === "admin";
   const base = "name = '" + escapeDriveQuery(PATIENT_IMAGE_PDF_FOLDER) + "' and mimeType = '" + DRIVE_FOLDER_MIME + "' and trashed = false";
-  for (const scope of ["'root' in parents", "sharedWithMe"]) {
+  const scopes = isAdmin ? ["'root' in parents", "sharedWithMe"] : ["sharedWithMe"];
+  for (const scope of scopes) {
     const q = encodeURIComponent(base + " and " + scope);
     const response = await driveRequest(DRIVE_API + "?q=" + q + "&spaces=drive&pageSize=50&includeItemsFromAllDrives=true&supportsAllDrives=true&fields=files(id,name,mimeType,parents)");
     const data = await response.json();
@@ -1312,6 +1332,9 @@ export async function revokePatientImagePdfFolderAccess(email: string): Promise<
 async function getOrCreatePatientImagePdfFolder(): Promise<any> {
   const existing = await findPatientImagePdfFolder();
   if (existing?.id) return existing;
+  if ((await currentLocalDriveRole()) !== "admin") {
+    throw new Error("The clinic's Patient Image PDFs folder is not shared with this Google account. Connect the Google account that matches your invited clinic email, then ask the administrator to share the folder with it.");
+  }
   const response = await driveRequest(DRIVE_API + "?fields=id,name,mimeType,parents", {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ name: PATIENT_IMAGE_PDF_FOLDER, mimeType: DRIVE_FOLDER_MIME }),
