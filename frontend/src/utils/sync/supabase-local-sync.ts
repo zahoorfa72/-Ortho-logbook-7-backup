@@ -377,6 +377,49 @@ async function seedExistingLocalData(workspaceId: string, userId: string, role: 
   }
   const remoteMap = new Map<string, any>();
   for (const row of remoteRecords) remoteMap.set(String(row.entity_type) + "::" + String(row.entity_id), row);
+
+  // A populated cloud workspace does not mean the administrator's local
+  // database is fully uploaded. Older builds skipped local seeding whenever
+  // even ONE cloud row existed, so only the first patient(s) reached Supabase
+  // and all other admin-side patients stayed stranded on that phone forever.
+  // Reconcile only patient-domain rows that have no cloud row at all. A cloud
+  // tombstone also counts as an existing row, so an old local copy cannot
+  // resurrect a patient the administrator already deleted elsewhere.
+  if (role === "admin" && remoteRecords.length > 0) {
+    let queuedMissingPatients = 0;
+    db.withTransactionSync(() => {
+      for (const table of ["patients", "patient_history", "patient_implants", "patient_custom_fields"]) {
+        const config = TABLES[table];
+        if (!config) continue;
+        const columns = db.getAllSync<any>(`PRAGMA table_info(${quoteIdentifier(table)})`);
+        const allowed = new Set(columns.map((column: any) => String(column.name)));
+        const rows = db.getAllSync<any>(`SELECT * FROM ${quoteIdentifier(table)}`);
+        for (const row of rows) {
+          const id = entityId(table, row);
+          const cloudKey = table + "::" + id;
+          if (remoteMap.has(cloudKey)) continue;
+          const existingOutbox = db.getFirstSync<any>(
+            "SELECT id FROM ortho_sync_outbox WHERE entity_type=? AND entity_id=? AND status IN ('pending','submitted','approved','blocked_server','blocked_permission','blocked_payload','conflict') ORDER BY id DESC LIMIT 1",
+            [table, id],
+          );
+          if (existingOutbox) continue;
+          const payload: Record<string, any> = {};
+          for (const [key, value] of Object.entries(row)) {
+            if (allowed.has(key) && !(config.omit || []).includes(key)) payload[key] = value;
+          }
+          db.runSync(
+            "INSERT INTO ortho_sync_outbox(entity_type,entity_id,operation,payload_json,status,auto_approve,created_at) VALUES(?,?, 'upsert', ?, 'pending', 1, ?)",
+            [table, id, JSON.stringify(cleanPayload(payload)), new Date().toISOString()],
+          );
+          queuedMissingPatients += 1;
+        }
+      }
+    });
+    if (queuedMissingPatients > 0) {
+      console.info("[ortho-supabase-sync] queued admin-local patient records missing from cloud:", queuedMissingPatients);
+    }
+  }
+
   const isEmptyCloudBaseline = remoteRecords.length === 0 && role === "admin";
 
   if (!isEmptyCloudBaseline) {
