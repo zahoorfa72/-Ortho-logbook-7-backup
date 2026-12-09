@@ -2291,6 +2291,52 @@ function syncDeletedRowKey(table: string, id: unknown): string {
   return "id:" + String(id);
 }
 
+function hasPatientImagePayload(row: any): boolean {
+  if (typeof row?.photo_uri === "string" && row.photo_uri.trim()) return true;
+  const value = row?.photos_json;
+  if (Array.isArray(value)) return value.some((item) => typeof item === "string" && item.length > 0);
+  if (typeof value !== "string" || !value.trim()) return false;
+  try {
+    const parsed = JSON.parse(value);
+    return Array.isArray(parsed) && parsed.some((item) => typeof item === "string" && item.length > 0);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Merge patient metadata while retaining image bytes from the incoming backup
+ * when their archive source stamp is new. This is used during master migration
+ * and journal composition so newer local image payloads are not lost merely
+ * because an older master has a later metadata timestamp.
+ */
+function mergePatientImagePayload(existing: any, incoming: any): any {
+  const merged = { ...existing, ...incoming };
+  const hasExistingImages = hasPatientImagePayload(existing);
+  const hasIncomingImages = hasPatientImagePayload(incoming);
+  const existingStamp = String(existing?.photo_archive_source_stamp || "");
+  const incomingStamp = String(incoming?.photo_archive_source_stamp || "");
+  const sourceChanged = !!incomingStamp && incomingStamp !== existingStamp;
+  const explicitImageDelete = sourceChanged && Number(incoming?.photo_archive_image_count ?? -1) === 0;
+  const incomingRevisionChangedWithoutStamp =
+    hasIncomingImages && !incomingStamp &&
+    String(incoming?.updated_at || "") !== String(existing?.updated_at || "");
+
+  if (hasIncomingImages && (!hasExistingImages || sourceChanged || incomingRevisionChangedWithoutStamp)) {
+    merged.photo_uri = incoming.photo_uri ?? "";
+    merged.photos_json = incoming.photos_json ?? "";
+  } else if (explicitImageDelete) {
+    merged.photo_uri = "";
+    merged.photos_json = "";
+  } else if (hasExistingImages) {
+    // A metadata-only journal row intentionally has blank photo fields because
+    // the image payload is already in the master. Preserve its existing bytes.
+    merged.photo_uri = existing.photo_uri ?? "";
+    merged.photos_json = existing.photos_json ?? "";
+  }
+  return merged;
+}
+
 function mergeRowsByRecency(currentRows: any[], incomingRows: any[], table: string): any[] {
   const rows = new Map<string, any>();
   const keyFor = (row: any) => syncRowKey(table, row);
@@ -2313,11 +2359,14 @@ function mergeRowsByRecency(currentRows: any[], incomingRows: any[], table: stri
     // the old value win forever, hiding approved quantity and receipt changes.
     // Preserve a demonstrably newer current row; otherwise accept the incoming
     // approved snapshot, including equal timestamps where content may have changed.
-    if (
+    const incomingIsNewer =
       (currentHasTime && incomingHasTime && incomingTime >= currentTime) ||
       (incomingHasTime && !currentHasTime) ||
-      (!incomingHasTime && !currentHasTime)
-    ) {
+      (!incomingHasTime && !currentHasTime);
+    if (table === "patients") {
+      const selected = incomingIsNewer ? row : current;
+      rows.set(key, mergePatientImagePayload(selected, row));
+    } else if (incomingIsNewer) {
       rows.set(key, row);
     }
   }
@@ -2374,10 +2423,8 @@ function applyIncrementalToMaster(local: any, incoming: any, preserveCurrent = f
         const oldTime = Date.parse(String(old.updated_at || old.created_at || old.deleted_at || old.date || ""));
         const newTime = Date.parse(String(row.updated_at || row.created_at || row.deleted_at || row.date || ""));
         if (Number.isFinite(newTime) && (!Number.isFinite(oldTime) || newTime > oldTime)) {
-          if (table === "patients" &&
-              !Object.prototype.hasOwnProperty.call(row, "photo_uri") &&
-              !Object.prototype.hasOwnProperty.call(row, "photos_json")) {
-            rows.set(key, { ...old, ...row });
+          if (table === "patients") {
+            rows.set(key, mergePatientImagePayload(old, row));
           } else if (table === "stockReceipts" &&
               (!Object.prototype.hasOwnProperty.call(row, "bill_image") ||
                !Object.prototype.hasOwnProperty.call(row, "attachments_json"))) {
@@ -2388,10 +2435,8 @@ function applyIncrementalToMaster(local: any, incoming: any, preserveCurrent = f
         }
         continue;
       }
-      if (table === "patients" && old &&
-          !Object.prototype.hasOwnProperty.call(row, "photo_uri") &&
-          !Object.prototype.hasOwnProperty.call(row, "photos_json")) {
-        rows.set(key, { ...old, ...row });
+      if (table === "patients" && old) {
+        rows.set(key, mergePatientImagePayload(old, row));
       } else if (table === "stockReceipts" && old &&
           (!Object.prototype.hasOwnProperty.call(row, "bill_image") ||
            !Object.prototype.hasOwnProperty.call(row, "attachments_json"))) {
