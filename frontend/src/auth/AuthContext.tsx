@@ -12,9 +12,11 @@ export type User = { id: string; email: string; name: string; role: "admin" | "d
 type AuthState = {
   user: User | null; initializing: boolean;
   login: (email: string, password: string) => Promise<void>;
-  signup: (name: string, email: string, password: string) => Promise<void>;
-  resendSignupOtp: (email: string) => Promise<void>;
-  verifySignupOtp: (name: string, email: string, password: string, token: string) => Promise<void>;
+  signup: (name: string, email: string, password: string) => Promise<string>;
+  checkAdminSignupApproval: (requestId: string, email: string) => Promise<string>;
+  sendSignupOtp: (name: string, email: string, password: string, requestId: string) => Promise<void>;
+  resendSignupOtp: (email: string, requestId: string) => Promise<void>;
+  verifySignupOtp: (name: string, email: string, password: string, token: string, requestId: string) => Promise<void>;
   sendPasswordResetOtp: (email: string) => Promise<void>;
   resetPasswordWithOtp: (email: string, token: string, newPassword: string) => Promise<void>;
   logout: () => Promise<void>;
@@ -112,38 +114,84 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return () => subscription.remove();
   }, [user?.id, user?.role, user?.canEditPatients, user?.fullAppAccess]);
 
-  const signup = async (name: string, email: string, password: string) => {
+  const signup = async (name: string, email: string, password: string): Promise<string> => {
     const cleanName = name.trim();
     const cleanEmail = email.trim().toLowerCase();
     if (!cleanName || !cleanEmail || password.length < 6) throw new Error("Name, email, and a password of at least 6 characters are required.");
-    if (!ORTHO_SUPABASE_CONFIGURED) throw new Error("Email verification requires the connected Supabase project. This build is not configured for cloud authentication.");
+    if (!ORTHO_SUPABASE_CONFIGURED) throw new Error("Administrator approval requires the connected Supabase project.");
     initializeDatabase();
     ensureFullAppAccessColumn();
-    if (db.getFirstSync<any>("SELECT id FROM users WHERE role='admin' AND disabled=0 LIMIT 1")) throw new Error("An administrator already exists. Ask your administrator for an account.");
-    const { data, error } = await supabase.auth.signUp({ email: cleanEmail, password, options: { data: { display_name: cleanName } } });
-    if (error) throw error;
-    if (!data.user) throw new Error("Supabase did not create the account. Please try again.");
-    if (data.session || data.user.email_confirmed_at) {
-      await supabase.auth.signOut();
-      throw new Error("Supabase email confirmation is disabled. Enable Confirm email in Authentication settings before creating the admin account.");
+    if (db.getFirstSync<any>("SELECT id FROM users WHERE role='admin' AND disabled=0 LIMIT 1")) throw new Error("An administrator already exists. Ask the clinic owner for an account.");
+    // Do not create an Auth identity or send an OTP yet. The workspace owner
+    // must approve the request before the email verification step can begin.
+    const { data, error } = await supabase.rpc("request_admin_account", {
+      p_display_name: cleanName,
+      p_email: cleanEmail,
+    });
+    if (error) throw new Error(error.message);
+    const requestId = String(data || "").trim();
+    if (!/^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(requestId)) {
+      throw new Error("Supabase did not return an administrator approval request ID.");
     }
-    // Do not create a local admin or enter the app until the email OTP is verified.
+    return requestId;
   };
 
-  const resendSignupOtp = async (email: string) => {
+  const checkAdminSignupApproval = async (requestId: string, email: string): Promise<string> => {
+    if (!ORTHO_SUPABASE_CONFIGURED) throw new Error("Supabase is not configured in this build.");
+    const { data, error } = await supabase.rpc("get_admin_account_request", {
+      p_request_id: requestId,
+      p_email: email.trim().toLowerCase(),
+    });
+    if (error) throw new Error(error.message);
+    if (!data || typeof data.status !== "string") throw new Error("Administrator approval request was not found.");
+    return String(data.status);
+  };
+
+  const sendSignupOtp = async (name: string, email: string, password: string, requestId: string) => {
     if (!ORTHO_SUPABASE_CONFIGURED) throw new Error("Supabase email verification is not configured in this build.");
+    const cleanEmail = email.trim().toLowerCase();
+    const approval = await checkAdminSignupApproval(requestId, cleanEmail);
+    if (approval !== "approved") throw new Error("The clinic workspace owner must approve this request before Supabase sends the email OTP.");
+    const { data, error } = await supabase.auth.signUp({
+      email: cleanEmail,
+      password,
+      options: { data: { display_name: name.trim() } },
+    });
+    if (error) throw error;
+    if (!data.user) throw new Error("Supabase did not create the signup identity. Please try again.");
+    if (data.session || data.user.email_confirmed_at) {
+      await supabase.auth.signOut();
+      throw new Error("Email confirmation must remain enabled in Supabase. No administrator account was created.");
+    }
+  };
+
+  const resendSignupOtp = async (email: string, requestId: string) => {
+    if (!ORTHO_SUPABASE_CONFIGURED) throw new Error("Supabase email verification is not configured in this build.");
+    const approval = await checkAdminSignupApproval(requestId, email);
+    if (approval !== "approved") throw new Error("The clinic workspace owner must approve this request before an OTP can be resent.");
     const { error } = await supabase.auth.resend({ type: "signup", email: email.trim().toLowerCase() });
     if (error) throw error;
   };
 
-  const verifySignupOtp = async (name: string, email: string, password: string, token: string) => {
+  const verifySignupOtp = async (name: string, email: string, password: string, token: string, requestId: string) => {
     const cleanEmail = email.trim().toLowerCase();
     const cleanName = name.trim();
     const code = token.replace(/\s/g, "");
     if (!/^\d{6}$/.test(code)) throw new Error("Enter the six-digit code sent to your email.");
+    const approval = await checkAdminSignupApproval(requestId, cleanEmail);
+    if (approval !== "approved") throw new Error("The clinic workspace owner has not approved this administrator account.");
     const { data, error } = await supabase.auth.verifyOtp({ email: cleanEmail, token: code, type: "signup" });
     if (error) throw error;
     if (!data.user || !data.session) throw new Error("Email verification did not return a signed-in account. Request a new code and try again.");
+    // The database independently verifies the approved request, verified
+    // Supabase email, and exact email match before granting admin membership.
+    const { error: activationError } = await supabase.rpc("activate_approved_admin_account", {
+      p_request_id: requestId,
+    });
+    if (activationError) {
+      await supabase.auth.signOut();
+      throw new Error(activationError.message);
+    }
     initializeDatabase();
     ensureFullAppAccessColumn();
     if (db.getFirstSync<any>("SELECT id FROM users WHERE role='admin' AND disabled=0 LIMIT 1")) {
@@ -280,6 +328,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   const logout = async () => { await logoutOrthoCloudSession(); await storage.secureRemove(CURRENT_USER_KEY); setUser(null); queryClient.clear(); };
-  return <AuthContext.Provider value={{user,initializing,login,signup,resendSignupOtp,verifySignupOtp,sendPasswordResetOtp,resetPasswordWithOtp,logout}}>{children}</AuthContext.Provider>;
+  return <AuthContext.Provider value={{user,initializing,login,signup,checkAdminSignupApproval,sendSignupOtp,resendSignupOtp,verifySignupOtp,sendPasswordResetOtp,resetPasswordWithOtp,logout}}>{children}</AuthContext.Provider>;
 }
 export function useAuth(){ const ctx=useContext(AuthContext); if(!ctx) throw new Error("useAuth must be used within AuthProvider"); return ctx; }
