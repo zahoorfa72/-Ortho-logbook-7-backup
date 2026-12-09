@@ -319,15 +319,24 @@ function clearUntouchedHoldInventoryTemplate(): void {
 
 async function seedExistingLocalData(workspaceId: string, userId: string, role: OrthoRole, permissions: SyncPermissions) {
   const seedKey = "seeded:" + workspaceId + ":" + userId;
+  // Existing admin devices may already have the original seed marker from an
+  // older build. Keep a separate marker so those devices still run the
+  // one-time recovery of patient rows that never reached the cloud.
+  const adminPatientRecoveryKey = "admin_patient_recovery_v1:" + workspaceId + ":" + userId;
+  const adminPatientRecovery = db.getFirstSync<any>(
+    "SELECT value FROM ortho_sync_state WHERE key=?",
+    [adminPatientRecoveryKey],
+  );
+  const adminRecoveryPending = role === "admin" && adminPatientRecovery?.value !== "done";
   const marker = db.getFirstSync<any>("SELECT value FROM ortho_sync_state WHERE key=?", [seedKey]);
-  if (marker?.value === "done") return;
+  if (marker?.value === "done" && !adminRecoveryPending) return;
   const prior = db.getFirstSync<any>(
     "SELECT key FROM ortho_sync_state WHERE key LIKE ? AND value='done' LIMIT 1",
     ["seeded:" + workspaceId + ":" + userId + "%"],
   );
   if (prior?.key) {
     db.runSync("INSERT OR REPLACE INTO ortho_sync_state(key,value) VALUES(?,?)", [seedKey, "done"]);
-    return;
+    if (!adminRecoveryPending) return;
   }
 
   const seedRetryKey = "seed_retry_at:" + workspaceId + ":" + userId;
@@ -435,6 +444,9 @@ async function seedExistingLocalData(workspaceId: string, userId: string, role: 
       clearUntouchedHoldInventoryTemplate();
       await applyWorkspaceRecordsSnapshot(workspaceId, remoteRecords);
       db.runSync("INSERT OR REPLACE INTO ortho_sync_state(key,value) VALUES(?,?)", [seedKey, "done"]);
+      if (role === "admin") {
+        db.runSync("INSERT OR REPLACE INTO ortho_sync_state(key,value) VALUES(?,?)", [adminPatientRecoveryKey, "done"]);
+      }
     } else {
       // A zero-row response for a non-admin is ambiguous: RLS can hide the
       // workspace rows while an invitation/permission change is propagating,
@@ -499,6 +511,9 @@ async function seedExistingLocalData(workspaceId: string, userId: string, role: 
       }
     }
     db.runSync("INSERT OR REPLACE INTO ortho_sync_state(key,value) VALUES(?,?)", [seedKey, "done"]);
+    if (role === "admin") {
+      db.runSync("INSERT OR REPLACE INTO ortho_sync_state(key,value) VALUES(?,?)", [adminPatientRecoveryKey, "done"]);
+    }
   });
 }
 
