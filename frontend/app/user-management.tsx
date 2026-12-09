@@ -15,7 +15,6 @@ import {
   resetOrthoCloudMemberPassword, deleteOrthoCloudMember, resolveOrthoWorkspaceId,
   isClinicWorkspaceOwner, listAdminAccountSignupRequests, reviewAdminAccountSignupRequest,
 } from "@/src/auth/supabase-auth";
-import { storage } from "@/src/utils/storage";
 import { approveOrthoWorkspaceInvitation, listOrthoPendingInvitations, listOrthoWorkspaceMembers } from "@/src/utils/sync/supabase-sync";
 import { api } from "@/src/api/client";
 import { fontFamily, fontSize, makeStyles, radius, spacing, useTheme } from "@/src/theme";

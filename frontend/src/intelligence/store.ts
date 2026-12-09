@@ -34,7 +34,7 @@ export type PatientOption = {
 };
 export type PatientContext = PatientOption & {
   photoUris: string[];
-  implants: Array<{ id: string; name: string; category: string; size: string; quantity: number; createdAt: string }>;
+  implants: { id: string; name: string; category: string; size: string; quantity: number; createdAt: string }[];
 };
 export type PatientJourneyItem = {
   id: string;

@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { router, useFocusEffect } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -8,7 +8,6 @@ import { extractLabReportDate, isLikelyLabReportText, parseLabReportRows, recogn
 import {
   ActivityIndicator,
   InteractionManager,
-  Linking,
   Alert,
   DeviceEventEmitter,
   FlatList,
@@ -48,7 +47,7 @@ import {
   type ReminderState,
 } from "@/src/utils/backup-reminder";
 import { buildPatientListHtml, generateAndSharePdf } from "@/src/utils/pdf";
-import { deletePatientImagePdfFromDrive } from "@/src/utils/storage/google-drive";
+import { deletePatientImagePdfFromDrive, getPatientPdfUploadStatus, type PatientPdfUploadStatus } from "@/src/utils/storage/google-drive";
 
 type LabScanStatus = {
   status: "not-scanned" | "queued" | "scanning" | "success" | "failed" | "stopped";
@@ -305,7 +304,7 @@ function abnormalLabLabels(patient: Patient, automaticFlags?: string[], includeW
   }
   return labels.slice(0, 20);
 }
-function labTestBranch(label: string, definitions: Array<{ name: string; aliases?: string; category?: string }>): string {
+function labTestBranch(label: string, definitions: { name: string; aliases?: string; category?: string }[]): string {
   const core = String(label || "").replace(/^(?:WARNING|ALERT|HIGH|LOW)\s*:\s*/i, "").replace(/^\[MANUAL\]\s*/i, "");
   const resultMatch = core.match(/[-+]?\d+(?:[.,]\d+)?/);
   const testName = (resultMatch && resultMatch.index !== undefined ? core.slice(0, resultMatch.index) : core).replace(/[\s:|•-]+$/g, "").trim();
@@ -370,12 +369,17 @@ export default function Logbook() {
     }
   }, [user?.id]);
   const [reminder, setReminder] = useState<ReminderState>({ show: false, lastBackupIso: null, reason: null });
+  // Patient PDFs stuck because this phone has no Google account connected, or
+  // the clinic-shared folder is not shared with the connected account. The
+  // retry queue used to fail silently in both cases, so the banner below is
+  // the only place the staff user is told why the PDFs are not uploading.
+  const [pdfUploadStatus, setPdfUploadStatus] = useState<PatientPdfUploadStatus | null>(null);
   const [labOcrEnabled, setLabOcrEnabled] = useState(false);
   const labOcrEnabledRef = useRef(false);
   const [labWarningsEnabled, setLabWarningsEnabled] = useState(true);
   const [labResultsHiddenByPatient, setLabResultsHiddenByPatient] = useState<Record<string, boolean>>({});
   const [labBranchesExpandedByPatient, setLabBranchesExpandedByPatient] = useState<Record<string, boolean>>({});
-  const [configuredLabTestDefinitions, setConfiguredLabTestDefinitions] = useState<Array<{ name: string; aliases?: string; category?: string }>>([]);
+  const [configuredLabTestDefinitions, setConfiguredLabTestDefinitions] = useState<{ name: string; aliases?: string; category?: string }[]>([]);
   const [oldLabResultDays, setOldLabResultDays] = useState(10);
   const [labDateEditorOpenByPatient, setLabDateEditorOpenByPatient] = useState<Record<string, boolean>>({});
   const [labDateInputsByPatient, setLabDateInputsByPatient] = useState<Record<string, string>>({});
@@ -469,6 +473,25 @@ export default function Logbook() {
     }, [user?.role]),
   );
 
+  // Check whether patient PDFs are blocked whenever the Logbook tab regains
+  // focus. The check is cheap when nothing is pending (it only reads the
+  // local archive manifest); only a pending PDF triggers the Drive calls.
+  // After the user connects from the Google Drive screen, the next focus
+  // re-check clears the banner by itself.
+  useFocusEffect(
+    useCallback(() => {
+      let cancelled = false;
+      getPatientPdfUploadStatus().then((status) => {
+        if (!cancelled) setPdfUploadStatus(status);
+      }).catch(() => {
+        if (!cancelled) setPdfUploadStatus(null);
+      });
+      return () => {
+        cancelled = true;
+      };
+    }, []),
+  );
+
   const dismissReminder = useCallback(async () => {
     await dismissReminderForToday();
     setReminder({ show: false, lastBackupIso: reminder.lastBackupIso, reason: null });
@@ -486,19 +509,43 @@ export default function Logbook() {
     queryFn: () => api.get("/patient-custom-fields"),
   });
 
+  // Paged Logbook list: the old query loaded ALL 600+ patients and parsed
+  // every custom_data_json on every invalidation. SQLite now does the
+  // search, the sort and the operation counts, and only 100 rows per page
+  // reach JS. The full list is fetched on demand only for PDF export.
+  type PatientListPageResponse = { rows: Patient[]; total: number; missingFirstProcedure: number; years: string[] };
   const {
-    data,
+    data: patientsPages,
     isLoading,
     isError,
     refetch,
     isRefetching,
-  } = useQuery<Patient[]>({
-    queryKey: ["patients"],
-    queryFn: () => api.get("/patients"),
+    fetchNextPage,
+    hasNextPage,
+    isFetchingNextPage,
+  } = useInfiniteQuery<PatientListPageResponse>({
+    queryKey: ["patients-paged", query, patientSort, procedureFilter],
+    queryFn: ({ pageParam }) =>
+      api.get(`/patients?paged=1&limit=100&offset=${pageParam}&search=${encodeURIComponent(query.trim())}&sort=${patientSort}&procedure=${procedureFilter}`),
+    initialPageParam: 0,
+    getNextPageParam: (lastPage, allPages) => {
+      const loaded = allPages.reduce((n, p) => n + (Array.isArray(p.rows) ? p.rows.length : 0), 0);
+      return loaded < (lastPage?.total || 0) ? loaded : undefined;
+    },
     staleTime: 30_000,
   });
 
-  latestPatientsRef.current = data || [];
+  const data = useMemo(
+    () => (patientsPages?.pages || []).flatMap((p) => (Array.isArray(p?.rows) ? p.rows : [])),
+    [patientsPages],
+  );
+  const totalRecords = patientsPages?.pages?.[0]?.total ?? 0;
+  const missingFirstProcedureCount = patientsPages?.pages?.[0]?.missingFirstProcedure ?? 0;
+  const availableYears = patientsPages?.pages?.[0]?.years ?? [];
+
+  useEffect(() => {
+    latestPatientsRef.current = data || [];
+  }, [data]);
 
   const saveLabScanState = useCallback((patientId: string, nextState: LabScanStatus) => {
     const next = { ...labScanStatesRef.current, [patientId]: nextState };
@@ -652,7 +699,7 @@ export default function Logbook() {
       }
       if (stopLabScansRef.current.has(patientId) || !labOcrEnabledRef.current) return;
 
-      const reportPages: Array<{ text: string; reportDate: string }> = [];
+      const reportPages: { text: string; reportDate: string }[] = [];
       for (const uri of photos) {
         const entry = photoCache[labPhotoCacheKey(uri)];
         if (!entry?.isReport) continue;
@@ -673,7 +720,7 @@ export default function Logbook() {
             ...patient,
             customData: { ...(patient.customData || {}), labOcrPossibleFlags: "", labOcrDetectedResults: "[]", labOcrDetectedAt: new Date().toISOString(), labOcrReportDate: "", labOcrPhotoSignature: photos.join("|"), labOcrPipelineVersion: LAB_OCR_PIPELINE_VERSION, labOcrDateNeedsAdmin: "false", labOcrDateManuallyConfirmed: "false" },
           });
-          queryClient.invalidateQueries({ queryKey: ["patients"] });
+          queryClient.invalidateQueries({ queryKey: ["patients-paged"] });
         } catch {}
         try {
           let snapshot: Record<string, any> = {};
@@ -706,7 +753,7 @@ export default function Logbook() {
         : distinctReportDates.length > 1 ? "Multiple report dates — see each result"
         : distinctReportDates[0];
       const flags: string[] = [];
-      const detectedResults: Array<{ test: string; result: string; unit: string; reference: string; severity: string; date: string }> = [];
+      const detectedResults: { test: string; result: string; unit: string; reference: string; severity: string; date: string }[] = [];
       for (let pageIndex = 0; pageIndex < reportPages.length; pageIndex++) {
         const page = reportPages[pageIndex];
         const reportDate = effectivePageDates[pageIndex] || "";
@@ -749,15 +796,14 @@ export default function Logbook() {
             labOcrDateNeedsAdmin: reportDateNeedsAdmin ? "true" : "false",
           },
         });
-        // Update the in-memory list with the saved patient instead of forcing a
-        // full 554-record SQLite reload after every OCR scan. Repeated invalidation
-        // made the whole list show a loading spinner while queued scans ran.
-        const cachedPatients = queryClient.getQueryData<Patient[]>(["patients"]) || latestPatientsRef.current;
-        const nextPatients = cachedPatients.map(value =>
+        // Update the in-memory ref with the saved patient and refresh only
+        // the first page instead of forcing a full SQLite reload after every
+        // OCR scan. Repeated full-list reloads made the whole list show a
+        // loading spinner while queued scans ran.
+        latestPatientsRef.current = latestPatientsRef.current.map(value =>
           value.id === patientId ? (updated as Patient) : value
         );
-        latestPatientsRef.current = nextPatients;
-        queryClient.setQueryData<Patient[]>(["patients"], nextPatients);
+        queryClient.invalidateQueries({ queryKey: ["patients-paged"] });
       } catch (error: any) {
         saveLabScanState(patientId, { status: "failed", message: "OCR read the report, but results could not be saved automatically. Retry or save the results from Patient Form.", reportDate: reportDateSummary, resultCount: uniqueFlags.length, updatedAt: new Date().toISOString() });
         await removeNewPatientQueueEntry(patientId);
@@ -831,7 +877,11 @@ export default function Logbook() {
     saveLabScanState(patientId, { status: "queued", message: autoForNewPatient ? "Automatic scan: waiting to read saved lab photos…" : "Retry requested — waiting to scan this patient's photos…", updatedAt: new Date().toISOString() });
     if (logbookFocusedRef.current) void drainLabScanQueue();
   }, [drainLabScanQueue, saveLabScanState]);
-  requestLabScanRef.current = requestLabScan;
+  // Keep the latest callback in the ref from an effect, not during render:
+  // the ref is read by the lab-scan queue, which only runs after render.
+  useEffect(() => {
+    requestLabScanRef.current = requestLabScan;
+  }, [requestLabScan]);
 
   const stopLabScan = useCallback((patientId: string) => {
     stopLabScansRef.current.add(patientId);
@@ -1008,7 +1058,7 @@ export default function Logbook() {
       setLabDateInputsByPatient(previous => ({ ...previous, [patientId]: confirmedDate }));
       setLabDateEditorOpenByPatient(previous => ({ ...previous, [patientId]: false }));
       setLabDateTargetsByPatient(previous => ({ ...previous, [patientId]: confirmedDate }));
-      queryClient.invalidateQueries({ queryKey: ["patients"] });
+      queryClient.invalidateQueries({ queryKey: ["patients-paged"] });
       toast("Lab report date confirmed: " + confirmedDate + ".", "success");
     } catch (error: any) {
       toast(error?.message || "Could not save the confirmed report date.", "error");
@@ -1051,7 +1101,7 @@ export default function Logbook() {
               // Refresh directly from SQLite after the transaction has committed.
               setSelectedIds([]);
               setSelectMode(false);
-              queryClient.invalidateQueries({ queryKey: ["patients"] });
+              queryClient.invalidateQueries({ queryKey: ["patients-paged"] });
               await refetch();
             } catch (e:any) {
               Alert.alert("Delete failed", e?.message || "Could not delete selected patients.");
@@ -1062,81 +1112,16 @@ export default function Logbook() {
     );
   };
 
-  const patientsWithOperationCounts = useMemo(() => {
-    // Treat API/legacy-backup payloads as untrusted: null or malformed rows must
-    // not crash the Logbook list while deriving operation counts.
-    const source = (Array.isArray(data) ? data : []).filter((value): value is Patient => !!value && typeof value === "object");
-    const groups = new Map<string, Patient[]>();
-
-    const keyOf = (p: Patient) =>
-      String(p.name || "").trim().toLowerCase() +
-      "|" +
-      String(p.mrNo || "").trim().toLowerCase();
-
-    for (const p of source) {
-      if (!String(p.name || "").trim() || !String(p.mrNo || "").trim()) continue;
-      const key = keyOf(p);
-      const list = groups.get(key) || [];
-      list.push(p);
-      groups.set(key, list);
-    }
-
-    const counts = new Map<string, { operationCount: number; totalOperations: number }>();
-
-    for (const list of groups.values()) {
-      const sorted = [...list].sort(
-        (a, b) =>
-          String(a.date || "").localeCompare(String(b.date || "")) ||
-          String(a.id || "").localeCompare(String(b.id || "")),
-      );
-      sorted.forEach((p, i) => {
-        if (!p.id) return;
-        counts.set(String(p.id), {
-          operationCount: i + 1,
-          totalOperations: sorted.length,
-        });
-      });
-    }
-
-    return source.map((p) => {
-      const implants = Array.isArray((p as any).implants) ? (p as any).implants : [];
-      const searchIndex = [
-        p.mrNo, p.name, p.diagnosis, p.procedure, p.procedureII,
-        p.implant, p.implantII,
-        ...implants.flatMap((item: any) => [item?.category, item?.name, item?.size]),
-      ].map(value => String(value || "")).join(" ").toLowerCase();
-      return { ...p, ...(p.id ? counts.get(p.id) || {} : {}), searchIndex };
-    });
-  }, [data]);
-
-  const missingFirstProcedureCount = useMemo(
-    () => patientsWithOperationCounts.filter((p) => !String(p.procedure || "").trim()).length,
-    [patientsWithOperationCounts],
-  );
-
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    let list = patientsWithOperationCounts.filter((p) => {
-      if (procedureFilter === "missing" && String(p.procedure || "").trim()) return false;
-      if (!q) return true;
-      return String((p as any).searchIndex || "").includes(q);
-    });
-    // SQLite already returns the default date-desc order. Avoid copying and
-    // sorting the complete patient list on every search keystroke.
-    if (patientSort !== "date-desc") {
-      list = [...list].sort((a, b) => {
-        if (patientSort === "name-asc") return (a.name || "").localeCompare(b.name || "", undefined, { numeric: true, sensitivity: "base" });
-        if (patientSort === "name-desc") return (b.name || "").localeCompare(a.name || "", undefined, { numeric: true, sensitivity: "base" });
-        if (patientSort === "mr-asc") return (a.mrNo || "").localeCompare(b.mrNo || "", undefined, { numeric: true, sensitivity: "base" });
-        if (patientSort === "mr-desc") return (b.mrNo || "").localeCompare(a.mrNo || "", undefined, { numeric: true, sensitivity: "base" });
-        return (a.date || "").localeCompare(b.date || "");
-      });
-    }
-    return list;
-  }, [patientsWithOperationCounts, query, patientSort, procedureFilter]);
-
-  const availableYears = useMemo(() => [...new Set((Array.isArray(data) ? data : []).filter((p): p is Patient => !!p && typeof p === "object").map(p => String(p.date || "").slice(0,4)).filter(Boolean))].sort().reverse(), [data]);
-  const filteredForPdf = useCallback(() => {
+  // Rows already carry operationCount/totalOperations from the SQLite
+  // window functions, and the search, sort and "missing first procedure"
+  // filter already ran in SQLite, so the visible list is the loaded pages
+  // as returned — no JS regrouping, search-index building or re-sorting
+  // over 600+ rows on every keystroke.
+  const filtered = data;
+  // PDF export needs the full list, not just the loaded pages, so it fetches
+  // it on demand (the unpaged endpoint is unchanged for other callers).
+  // This is a user-initiated export, not the every-render list load.
+  const filteredForPdf = useCallback(async () => {
     const dateKey = (v:string) => {
       const raw=String(v||"").trim();
       const iso=raw.match(/^(\\d{4})[-\\/](\\d{1,2})[-\\/](\\d{1,2})$/);
@@ -1145,7 +1130,8 @@ export default function Logbook() {
       if(dmy) return dmy[3]+dmy[2].padStart(2,"0")+dmy[1].padStart(2,"0");
       return raw;
     };
-    let list = [...(data || [])];
+    const full = await api.get<Patient[]>("/patients");
+    let list = [...(Array.isArray(full) ? full : [])];
     const year = Number(pdfYear); const month = Number(pdfMonth);
     if (year) list = list.filter(p => dateKey(String(p.date||"")).startsWith(String(year)));
     if (month >= 1 && month <= 12 && year) list = list.filter(p => dateKey(String(p.date||"")).startsWith(String(year)+String(month).padStart(2,"0")));
@@ -1153,11 +1139,11 @@ export default function Logbook() {
     if (fromKey) list = list.filter(p => { const d=dateKey(String(p.date||"")); return d && d>=fromKey; });
     if (toKey) list = list.filter(p => { const d=dateKey(String(p.date||"")); return d && d<=toKey; });
     return list;
-  }, [data,pdfFromDate,pdfToDate,pdfMonth,pdfYear]);
+  }, [pdfFromDate,pdfToDate,pdfMonth,pdfYear]);
   const openPdfFilter = useCallback(() => { setPdfFromDate(""); setPdfToDate(""); setPdfMonth(""); setPdfYear(""); setPdfFilterOpen(true); }, []);
   const doExport = useCallback(async () => {
     if (pdfFromDate && pdfToDate && pdfFromDate > pdfToDate) { toast("From date cannot be after To date.", "error"); return; }
-    const list = filteredForPdf();
+    const list = await filteredForPdf();
     if (!list.length) { toast("No patients match the selected PDF dates.", "info"); return; }
     setExporting(true);
     try {
@@ -1258,6 +1244,21 @@ export default function Logbook() {
             </Pressable>
           </View>
         </View>
+
+        {pdfUploadStatus && (pdfUploadStatus.blocked === "no-account" || pdfUploadStatus.blocked === "folder-not-shared") ? (
+          <Pressable
+            testID="patient-pdf-drive-blocked-banner"
+            accessibilityRole="button"
+            onPress={() => router.push("/google-drive")}
+            style={{ flexDirection: "row", alignItems: "center", gap: spacing.sm, backgroundColor: "#FEF3C7", borderWidth: 1, borderColor: "#F59E0B", borderRadius: 12, paddingHorizontal: 12, paddingVertical: 10, marginBottom: spacing.sm }}
+          >
+            <Ionicons name="cloud-offline-outline" size={20} color="#92400E" />
+            <Text style={{ flex: 1, color: "#92400E", fontFamily: fontFamily.semibold, fontSize: fontSize.sm, lineHeight: 19 }}>
+              {pdfUploadStatus.pending} patient PDF{pdfUploadStatus.pending === 1 ? "" : "s"} waiting for Google Drive. {pdfUploadStatus.message} Tap to connect.
+            </Text>
+            <Ionicons name="chevron-forward" size={18} color="#92400E" />
+          </Pressable>
+        ) : null}
 
         <View style={styles.searchWrap}>
           <Ionicons name="search" size={18} color={colors.muted} />
@@ -1389,6 +1390,15 @@ export default function Logbook() {
           updateCellsBatchingPeriod={40}
           windowSize={7}
           removeClippedSubviews={true}
+          onEndReached={() => {
+            if (hasNextPage && !isFetchingNextPage) void fetchNextPage();
+          }}
+          onEndReachedThreshold={0.5}
+          ListFooterComponent={
+            isFetchingNextPage ? (
+              <ActivityIndicator style={{ marginVertical: spacing.md }} color={colors.brandPrimary} />
+            ) : null
+          }
           contentContainerStyle={{
             padding: spacing.lg,
             paddingBottom: bottomChrome + 96,
@@ -1398,9 +1408,9 @@ export default function Logbook() {
             <RefreshControl refreshing={isRefetching} onRefresh={refetch} tintColor={colors.brandPrimary} />
           }
           ListHeaderComponent={
-            filtered.length > 0 ? (
+            totalRecords > 0 ? (
               <Text style={styles.count}>
-                {filtered.length} record{filtered.length === 1 ? "" : "s"}
+                {totalRecords} record{totalRecords === 1 ? "" : "s"}
               </Text>
             ) : null
           }

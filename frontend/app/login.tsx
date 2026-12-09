@@ -286,7 +286,7 @@ export default function Login() {
           style={styles.joinBtn}
         >
           <Ionicons name="people-outline" size={18} color={colors.brandPrimary} />
-          <Text style={styles.joinText}>Joining a clinic? Load admin's backup</Text>
+          <Text style={styles.joinText}>Joining a clinic? Load admin&apos;s backup</Text>
         </Pressable>
       </KeyboardAwareScrollView>
     </View>

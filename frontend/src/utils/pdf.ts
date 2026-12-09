@@ -671,7 +671,7 @@ export async function generateAndSharePdf(html: string, fileNameHint: string): P
   const { uri } = await Print.printToFileAsync({ html, base64: false });
   if (Platform.OS === "web") {
     // Open in a new tab on web
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+     
     (globalThis as any).window?.open?.(uri, "_blank");
     return;
   }

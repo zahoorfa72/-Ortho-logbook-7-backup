@@ -267,7 +267,7 @@ function extractReferenceInterval(text: string, gender: string): ReferenceInterv
   const sex = genderKind(gender);
   const matches = [...text.matchAll(new RegExp(NUMBER_PATTERN + "\\s*(?:-|–|—|\\bto\\b)\\s*" + NUMBER_PATTERN, "gi"))];
   if (matches.length > 1) {
-    const labelledIntervals: Array<ReferenceInterval & { sex: "male" | "female" }> = [];
+    const labelledIntervals: (ReferenceInterval & { sex: "male" | "female" })[] = [];
     let previousEnd = 0;
     for (const match of matches) {
       const start = match.index ?? 0;
@@ -358,7 +358,7 @@ function resultNumber(text: string): string | null {
 
 function defaultUnitForTest(name: string): string {
   const key = canonicalTestName(name);
-  const units: Array<[string[], string]> = [
+  const units: [string[], string][] = [
     [["hemoglobin", "haemoglobin", "hgb", "hb"], "g/dL"],
     [["hematocrit", "haematocrit", "hct", "pcv"], "%"],
     [["red blood cell count", "rbc", "erythrocyte count"], "x10^6 cells/uL"],
@@ -497,7 +497,7 @@ export function extractLabReportDate(text: string): string {
   const monthToken = "(?:[A-Za-z0-9|!]{3,9})";
   const dateToken = "(?:\\d{4}[-/. ]\\d{1,2}[-/. ]\\d{1,2}|[0-9OoIl|!]{1,2}[-/. ]" + monthToken + "[-/. ][0-9OoIl|!]{2,4}|\\d{1,2}[-/. ]\\d{1,2}[-/. ]\\d{4}|" + monthToken + "\\s+[0-9OoIl|!]{1,2},?\\s+\\d{4})";
   const tokenPattern = new RegExp(dateToken, "gi");
-  const candidates: Array<{ date: string; rank: number; index: number }> = [];
+  const candidates: { date: string; rank: number; index: number }[] = [];
   let match: RegExpExecArray | null;
   while ((match = tokenPattern.exec(source)) !== null) {
     const normalized = normalize(match[0]);
@@ -776,7 +776,7 @@ function structureLabColumns(blocks: any[], imageWidth: number, imageHeight: num
     // rows rather than comparing numeric coordinates against undefined.
     const rowLabelY = row.labelY;
     if (rowLabelY === undefined || !Number.isFinite(rowLabelY)) return [];
-    const candidates: Array<{ item: OcrPositionedLine; text: string; center: number; verticalDistance: number }> = [];
+    const candidates: { item: OcrPositionedLine; text: string; center: number; verticalDistance: number }[] = [];
     for (let index = 0; index < row.ordered.length; index++) {
       const item = row.ordered[index];
       const center = xCenter(item);

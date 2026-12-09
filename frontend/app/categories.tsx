@@ -1,7 +1,6 @@
 import { useCallback, useMemo, useState } from "react";
-import { useFocusEffect } from "expo-router";
+import { useFocusEffect , router } from "expo-router";
 import { ActivityIndicator, Alert, BackHandler, FlatList, Modal, Pressable, RefreshControl, Text, TextInput, View } from "react-native";
-import { router } from "expo-router";
 import Ionicons from "@react-native-vector-icons/ionicons";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -58,9 +57,9 @@ export default function InventoryCategories() {
     queryKey: ["inventory-categories"],
     queryFn: () => api.get<Category[]>("/inventory-categories"),
   });
-  const inventoryQuery = useQuery<Array<{ id: string; categoryId?: string; category?: string }>>({
+  const inventoryQuery = useQuery<{ id: string; categoryId?: string; category?: string }[]>({
     queryKey: ["inventory"],
-    queryFn: () => api.get<Array<{ id: string; categoryId?: string; category?: string }>>("/inventory"),
+    queryFn: () => api.get<{ id: string; categoryId?: string; category?: string }[]>("/inventory"),
   });
 
   const add = useMutation({

@@ -10,14 +10,13 @@ import * as FileSystem from "expo-file-system/legacy";
 import { convert as convertPdfPagesToImages } from "@uzimandias/react-native-pdf-to-image";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { recognizeText } from "expo-ocr-kit";
-import { extractLabReportDate, hasKnownLabTestName, isLabMetadataLine, isLikelyLabReportText, parseLabReportRows, recognizeLabText } from "@/src/utils/lab-ocr";
+import { extractLabReportDate, hasKnownLabTestName, isLikelyLabReportText, parseLabReportRows, recognizeLabText } from "@/src/utils/lab-ocr";
 import { detectScreeningStatuses } from "@/src/utils/screening-status";
 import { scanPatientDocuments } from "@/src/utils/document-scanner";
 import { buildPerspectiveWarpHtml } from "@/src/utils/perspective-warp";
 import { recordDiagnosticError } from "@/src/utils/problem-report";
-import { Dimensions } from "react-native";
+import { Dimensions , Alert, Animated, AppState, Image, InteractionManager, Modal, Pressable, ScrollView, Text, View } from "react-native";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Alert, Animated, AppState, Image, InteractionManager, Linking, Modal, Pressable, ScrollView, Text, View } from "react-native";
 import { Gesture, GestureDetector, GestureHandlerRootView } from "react-native-gesture-handler";
 import Reanimated, { useAnimatedStyle, useSharedValue } from "react-native-reanimated";
 import { runOnJS } from "react-native-worklets";
@@ -36,9 +35,10 @@ import { Field } from "@/src/components/Field";
 import { PrimaryButton } from "@/src/components/PrimaryButton";
 import { Segmented } from "@/src/components/Segmented";
 import { useToast } from "@/src/components/toast";
+import { uniqueTempName } from "@/src/utils/unique-temp-name";
 import { formatInventoryLabel } from "@/src/utils/inventory-label";
 import { removeDuplicateProcedureAliases } from "@/src/utils/procedure-names";
-import { createPatientImagePdfFile, getPatientImageArchive, openPatientImageArchivePdf } from "@/src/utils/storage/patient-image-archive";
+import { createPatientImagePdfFile, getPatientImageArchive } from "@/src/utils/storage/patient-image-archive";
 import { deletePatientImagePdfFromDrive, downloadPatientImageArchiveForPatient, ensurePatientImagePdfOnDrive } from "@/src/utils/storage/google-drive";
 import { fontFamily, fontSize, makeStyles, radius, spacing, useTheme } from "@/src/theme";
 const LAB_OCR_PIPELINE_VERSION = "row-safe-2026-11-04-v16-qualitative-screening-results";
@@ -154,7 +154,7 @@ export default function PatientForm() {
   const [labOcrBusy, setLabOcrBusy] = useState(false);
   const [labOcrText, setLabOcrText] = useState("");
   const [labOcrFindings, setLabOcrFindings] = useState<string[]>([]);
-  const [labManualReviews, setLabManualReviews] = useState<Array<{ test: string; unit: string; result: string; reference: string; photoUri: string; reportDate?: string; min?: number; max?: number; source?: string; confidence?: number }>>([]);
+  const [labManualReviews, setLabManualReviews] = useState<{ test: string; unit: string; result: string; reference: string; photoUri: string; reportDate?: string; min?: number; max?: number; source?: string; confidence?: number }[]>([]);
   const [labTestTemplates, setLabTestTemplates] = useState<import("@/src/utils/lab-ocr").LabTestDefinition[]>([]);
   const [labDetailsExpanded, setLabDetailsExpanded] = useState(false);
   const [labFindingsExpanded, setLabFindingsExpanded] = useState(false);
@@ -196,7 +196,7 @@ export default function PatientForm() {
     photoPinchActive.value = false; setPhotoZoomed(false);
   }, []);
   useEffect(() => { resetPhotoZoom(); }, [selectedPhoto, resetPhotoZoom]);
-  const [labAddedResults, setLabAddedResults] = useState<Array<{ test: string; unit: string; result: string; reference: string; photoUri: string; reportDate?: string; min?: number; max?: number }>>([]);
+  const [labAddedResults, setLabAddedResults] = useState<{ test: string; unit: string; result: string; reference: string; photoUri: string; reportDate?: string; min?: number; max?: number }[]>([]);
   const [manualTestName, setManualTestName] = useState("");
   const [manualTestUnit, setManualTestUnit] = useState("");
   const [manualTestResult, setManualTestResult] = useState("");
@@ -467,7 +467,7 @@ export default function PatientForm() {
         { name: "Creatinine", unit: "mg/dL" }, { name: "Glucose", unit: "mg/dL" }
       ].map(item => ({ ...item, min: "", max: "" }));
       const genderIsMale = genderKind === "male";
-      const observedCandidates: Array<{ name: string; unit: string; min: string; max: string }> = [];
+      const observedCandidates: { name: string; unit: string; min: string; max: string }[] = [];
       // OCR may identify test names, but it must never teach or overwrite saved
       // reference ranges. The patient's saved sex-specific range and saved unit
       // are the only sources used for classification.
@@ -623,7 +623,7 @@ export default function PatientForm() {
         !alreadyVerifiedNames.has(normalizeReviewTestName(item.test))
       );
       const screeningStatuses = detectScreeningStatuses(extracted);
-      const screeningLabels: Array<[keyof typeof screeningStatuses, string]> = [
+      const screeningLabels: [keyof typeof screeningStatuses, string][] = [
         ["hcvPlus", "HCV+"],
         ["hbaSg", "HBsAg"],
         ["hiv", "HIV"],
@@ -729,7 +729,7 @@ export default function PatientForm() {
       }
       // Fallback: inspect Trash titles so the suggestion still works on older APIs.
       try {
-        const entries = await api.get<Array<{ id: string; kind: string; title: string; deleted_at: string; expires_at: string }>>("/trash");
+        const entries = await api.get<{ id: string; kind: string; title: string; deleted_at: string; expires_at: string }[]>("/trash");
         const norm = (value: unknown) => String(value || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim().replace(/\s+/g, " ");
         const wantedName = norm(name);
         const wantedMr = norm(mrNo);
@@ -1002,7 +1002,7 @@ export default function PatientForm() {
       if (!cacheRoot) throw new Error("Temporary phone storage is unavailable for image compression.");
       const tempDir = cacheRoot + "ortho-photo-compression/";
       await FileSystem.makeDirectoryAsync(tempDir, { intermediates: true }).catch(() => {});
-      sourceTempUri = tempDir + "source-" + Date.now() + "-" + Math.random().toString(36).slice(2, 8) + "." + (match[1].toLowerCase().includes("png") ? "png" : "jpg");
+      sourceTempUri = tempDir + uniqueTempName("source-", match[1].toLowerCase().includes("png") ? "png" : "jpg");
       await FileSystem.writeAsStringAsync(sourceTempUri, match[2], { encoding: FileSystem.EncodingType.Base64 });
       sourceUri = sourceTempUri;
     }
@@ -1048,7 +1048,7 @@ export default function PatientForm() {
     // appear frozen and increasing memory pressure. Keep a few full-detail quality
     // attempts, then use a small number of progressively smaller document images.
     const candidateEdges = [3200, 2800, 2400, 2100, 1800].filter(edge => edge < longest);
-    const attempts: Array<{ edge: number; quality: number }> = [
+    const attempts: { edge: number; quality: number }[] = [
       ...[0.92, 0.88, 0.84].map(quality => ({ edge: longest, quality })),
       ...candidateEdges.map((edge, index) => ({
         edge,
@@ -1349,7 +1349,7 @@ export default function PatientForm() {
         if (!match?.[1]) throw new Error("Invalid patient photo.");
         const directory = `${FileSystem.cacheDirectory}patient-photo-export/`;
         await FileSystem.makeDirectoryAsync(directory, { intermediates: true }).catch(() => {});
-        localUri = `${directory}patient-photo-${Date.now()}.jpg`;
+        localUri = `${directory}${uniqueTempName("patient-photo-", "jpg")}`;
         await FileSystem.writeAsStringAsync(localUri, match[1], { encoding: FileSystem.EncodingType.Base64 });
       }
       const permission = await requestPermissionsAsync(true, ["photo"]);
@@ -1421,6 +1421,7 @@ export default function PatientForm() {
       await api.put("/patients/" + encodeURIComponent(patientId), payload);
       setP(previous => ({ ...previous, photos: mergedPhotos, photoUri: mergedPhotos[0] || "", customData }));
       qc.invalidateQueries({ queryKey: ["patients"] });
+      qc.invalidateQueries({ queryKey: ["patients-paged"] });
       qc.invalidateQueries({ queryKey: ["patient-detail", patientId] });
       toast("Downloaded " + importedUris.length + " image page(s) from this patient's Drive PDF and saved them into this patient record.", "success");
     } catch (e: any) {
@@ -1528,6 +1529,7 @@ export default function PatientForm() {
         await Promise.all([
           qc.invalidateQueries({ queryKey: ["patient-detail", id] }),
           qc.invalidateQueries({ queryKey: ["patients"] }),
+          qc.invalidateQueries({ queryKey: ["patients-paged"] }),
         ]);
         toast("Image removed from this patient record.", "success");
         triggerAutomaticDriveBackup("patients");
@@ -1593,7 +1595,7 @@ export default function PatientForm() {
     const directory = String(FileSystem.cacheDirectory || FileSystem.documentDirectory || "");
     if (!directory) throw new Error("Photo storage is not available.");
     const extension = match[1].toLowerCase().replace(/[^a-z0-9]/g, "") || "jpg";
-    const destination = directory + "patient-photo-open-" + Date.now() + "." + extension;
+    const destination = directory + uniqueTempName("patient-photo-open-", extension);
     await FileSystem.writeAsStringAsync(destination, match[2], { encoding: FileSystem.EncodingType.Base64 });
     return destination;
   };
@@ -1640,7 +1642,7 @@ export default function PatientForm() {
       if (!match?.[1]) throw new Error("The corrected image data was empty.");
       const directory = String(FileSystem.cacheDirectory || FileSystem.documentDirectory || "");
       if (!directory) throw new Error("Photo storage is not available.");
-      const destination = directory + "patient-perspective-" + Date.now() + ".jpg";
+      const destination = directory + uniqueTempName("patient-perspective-", "jpg");
       await FileSystem.writeAsStringAsync(destination, match[1], { encoding: FileSystem.EncodingType.Base64 });
       setEditingPhotoUri(destination);
       loadEditingPhotoDimensions(destination);
@@ -1948,6 +1950,7 @@ export default function PatientForm() {
         else if (/FAILED/i.test(result)) toast("Low-stock alert saved locally and will retry automatically.", "info");
       }).catch(() => toast("Low-stock alert saved locally and will retry automatically.", "info"));
       qc.invalidateQueries({ queryKey: ["patients"] });
+      qc.invalidateQueries({ queryKey: ["patients-paged"] });
       qc.invalidateQueries({ queryKey: ["inventory"] });
       qc.invalidateQueries({ queryKey: ["stats"] });
       toast(isEdit ? "Record updated." : "Patient saved.", "success");
@@ -1963,6 +1966,7 @@ export default function PatientForm() {
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["patients"] });
+      qc.invalidateQueries({ queryKey: ["patients-paged"] });
       qc.invalidateQueries({ queryKey: ["trash"] });
       qc.invalidateQueries({ queryKey: ["inventory"] });
       qc.invalidateQueries({ queryKey: ["stats"] });
@@ -1982,6 +1986,7 @@ export default function PatientForm() {
       // the user on a now-deleted patient screen.
       qc.setQueryData<Patient[]>(["patients"], current => (current || []).filter(patient => String(patient.id) !== String(id)));
       void qc.invalidateQueries({ queryKey: ["patients"] });
+      qc.invalidateQueries({ queryKey: ["patients-paged"] });
       void qc.invalidateQueries({ queryKey: ["inventory"] });
       if (router.canGoBack()) router.back();
       else router.replace("/(tabs)/index" as any);

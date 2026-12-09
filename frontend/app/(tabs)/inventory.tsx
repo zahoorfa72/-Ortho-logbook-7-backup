@@ -99,9 +99,9 @@ export default function Inventory() {
     queryKey: ["inventory"],
     queryFn: async () => await api.get<InventoryItem[]>("/inventory"),
   });
-  const { data: categories = [] } = useQuery<Array<{ id: string; name: string; itemCount?: number }>>({
+  const { data: categories = [] } = useQuery<{ id: string; name: string; itemCount?: number }[]>({
     queryKey: ["inventory-categories"],
-    queryFn: () => api.get<Array<{ id: string; name: string; itemCount?: number }>>("/inventory-categories"),
+    queryFn: () => api.get<{ id: string; name: string; itemCount?: number }[]>("/inventory-categories"),
   });
 
   const invalidate = () => {

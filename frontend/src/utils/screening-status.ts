@@ -10,7 +10,7 @@ export type ScreeningStatusResults = {
 type ScreeningKey = keyof ScreeningStatusResults;
 type DetectedLabel = { key: ScreeningKey; remainder: string };
 
-const SCREENING_LABELS: Array<{ key: ScreeningKey; pattern: RegExp }> = [
+const SCREENING_LABELS: { key: ScreeningKey; pattern: RegExp }[] = [
   {
     key: "hbaSg",
     pattern: /^(?:h\s*b\s*s\s*a\s*g|hbs\s*ag|hbsag|hepatitis\s*b\s*(?:surface\s*)?antigen)\b/i,
@@ -77,7 +77,7 @@ function screeningLabelsInLine(value: string): LocatedScreeningLabel[] {
   return result.sort((a, b) => a.start - b.start);
 }
 
-function statusesOnlyOnLine(value: string): Array<"positive" | "negative"> {
+function statusesOnlyOnLine(value: string): ("positive" | "negative")[] {
   const source = String(value || "").trim();
   if (!source) return [];
   const token = /presumptive[\s-]+positive|non[\s-]?reactive|non[\s-]?detected|not[\s-]?detected|not[\s-]?reactive|negative|non[\s-]?positive|positive|reactive|undetected|absent|present|pos\.?|react\.?|\+{1,3}/gi;
@@ -110,7 +110,7 @@ function beforeReference(value: string): string {
   return match ? text.slice(0, match.index) : text;
 }
 
-function resolveStatuses(values: Array<"positive" | "negative">): ScreeningStatus {
+function resolveStatuses(values: ("positive" | "negative")[]): ScreeningStatus {
   const unique = [...new Set(values)];
   if (!unique.length) return "unknown";
   if (unique.length > 1) return "conflict";
@@ -124,14 +124,14 @@ function resolveStatuses(values: Array<"positive" | "negative">): ScreeningStatu
  * contradictory evidence never changes a checkbox automatically.
  */
 export function detectScreeningStatuses(text: string): ScreeningStatusResults {
-  const table: Record<ScreeningKey, Array<"positive" | "negative">> = {
+  const table: Record<ScreeningKey, ("positive" | "negative")[]> = {
     hcvPlus: [],
     hbaSg: [],
     hiv: [],
     mp: [],
     dengue: [],
   };
-  const raw: Record<ScreeningKey, Array<"positive" | "negative">> = {
+  const raw: Record<ScreeningKey, ("positive" | "negative")[]> = {
     hcvPlus: [],
     hbaSg: [],
     hiv: [],

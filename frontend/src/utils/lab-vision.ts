@@ -54,7 +54,7 @@ export async function loadLabVisionSettings(): Promise<{ endpoint: string; conse
 
 export async function requestLabVisionCandidates(args: {
   uri: string; endpoint: string; clientToken: string;
-  configuredTests: Array<{ name?: string; aliases?: string; unit?: string; category?: string }>;
+  configuredTests: { name?: string; aliases?: string; unit?: string; category?: string }[];
   templates: LabVisionTemplate[]; offlineText: string;
 }): Promise<{ candidates: LabVisionCandidate[]; template: LabVisionTemplate | null; error?: string }> {
   const endpoint = validateLabVisionEndpoint(args.endpoint);
@@ -93,7 +93,7 @@ export async function requestLabVisionCandidates(args: {
   }
 }
 
-export function matchCandidateToConfiguredTest(candidateName: string, configuredTests: Array<{ name?: string; aliases?: string; unit?: string; category?: string }>) {
+export function matchCandidateToConfiguredTest(candidateName: string, configuredTests: { name?: string; aliases?: string; unit?: string; category?: string }[]) {
   const wanted = normalise(candidateName);
   if (!wanted) return null;
   const exact = configuredTests.find(test => [clean(test.name), ...clean(test.aliases).split(/[,;\n]+/)].some(alias => normalise(alias) === wanted));

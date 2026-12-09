@@ -11,11 +11,11 @@ import { launchImageLibraryAsync } from "expo-image-picker";
 import * as FileSystem from "expo-file-system/legacy";
 import * as Sharing from "expo-sharing";
 
-import { db } from "@/src/db/database";
 import { useAuth } from "@/src/auth/AuthContext";
 import { useToast } from "@/src/components/toast";
 import { EmptyState } from "@/src/components/EmptyState";
 import { fontFamily, fontSize, makeStyles, radius, spacing, useTheme } from "@/src/theme";
+import { runFractureScreenForPatient } from "@/src/intelligence/fracture-screen-run";
 import {
   deleteKnowledgeArticle, getIntelligencePatientContext, getIntelligenceRecordsForResearch, getPatientJourney, initializeIntelligenceStore,
   INTELLIGENCE_MODULES, listIntelligenceModuleSettings, listIntelligencePatients,
@@ -182,6 +182,12 @@ export default function IntelligenceHubScreen() {
   const [scannerOpen, setScannerOpen] = useState(false);
   const [compareOpen, setCompareOpen] = useState(false);
   const [moduleSettingsOpen, setModuleSettingsOpen] = useState(false);
+  // Automatic fracture screen: status line shown while/after the on-device
+  // screen runs on the selected patient's images. The ref stops the same
+  // patient+module combination from re-running on every refresh; the image
+  // hash dedup in the runner stops duplicate reports across sessions.
+  const [fractureScreenStatus, setFractureScreenStatus] = useState<string | null>(null);
+  const fractureScreenAttemptedRef = useRef<Set<string>>(new Set());
   const [articleEditorOpen, setArticleEditorOpen] = useState(false);
   const [articleEditing, setArticleEditing] = useState<KnowledgeArticle | null>(null);
   const [articleTitle, setArticleTitle] = useState("");
@@ -247,6 +253,42 @@ export default function IntelligenceHubScreen() {
     }, 180);
     return () => { cancelled = true; clearTimeout(timer); task?.cancel(); };
   }, [userId, moduleId, knowledgeSearch, toast]);
+
+  // Automatic fracture screen: when a patient is selected in the X-ray
+  // timeline or X-ray review, screen their images on this phone and save
+  // the report as an X-ray review record. No manual step, nothing leaves
+  // the phone. Runs once per patient+module in this session; the runner
+  // skips images it has already screened (by image hash).
+  useEffect(() => {
+    if (!userId || !selectedPatientId || (moduleId !== "xray" && moduleId !== "xray_review")) return;
+    const key = moduleId + ":" + selectedPatientId;
+    if (fractureScreenAttemptedRef.current.has(key)) return;
+    fractureScreenAttemptedRef.current.add(key);
+    let cancelled = false;
+    setFractureScreenStatus("Running automatic fracture screen on this patient's images…");
+    const task = InteractionManager.runAfterInteractions(() => {
+      runFractureScreenForPatient(selectedPatientId, userId, isAdmin).then((outcome) => {
+        if (cancelled) return;
+        if (outcome.status === "screened") {
+          setFractureScreenStatus(
+            outcome.verdict === "no_line_detected"
+              ? "Automatic screen finished: no fracture line detected in " + outcome.imageCount + " image(s). Aid only — not a diagnosis."
+              : "Automatic screen finished: " + (outcome.verdict === "line_detected" ? "fracture line pattern detected" : "possible fracture line") + " — see the report below. A clinician must review the X-ray.",
+          );
+          refresh();
+        } else if (outcome.status === "unsupported") {
+          setFractureScreenStatus("Automatic screen could not read this patient's images (they may not be JPEG X-rays). Add a JPEG X-ray image to screen it.");
+        } else if (outcome.status === "failed") {
+          setFractureScreenStatus("Automatic screen failed: " + outcome.message);
+        } else {
+          setFractureScreenStatus(null);
+        }
+      }).catch((error: any) => {
+        if (!cancelled) setFractureScreenStatus("Automatic screen failed: " + (error?.message || "Could not read the images."));
+      });
+    });
+    return () => { cancelled = true; task.cancel(); };
+  }, [userId, selectedPatientId, moduleId, isAdmin, refresh, toast]);
 
   const visibleModules = INTELLIGENCE_MODULES.filter((module) => moduleSettings[module.id] !== false);
   const activeModule = INTELLIGENCE_MODULES.find((module) => module.id === moduleId) || INTELLIGENCE_MODULES[0];
@@ -702,7 +744,12 @@ export default function IntelligenceHubScreen() {
     const payload = safePayload(record);
     const patient = record.patient_id ? patientById.get(record.patient_id) : null;
     const status = record.kind === "follow_up" ? followUpStatus(record) : "";
-    const details = Object.entries(payload).filter(([, value]) => value).slice(0, 4);
+    const isFractureScreen = payload.fractureScreenAid === "true";
+    // The raw image hash and the full report JSON are stored in the payload
+    // for verification, but they are not readable card details.
+    const details = Object.entries(payload)
+      .filter(([key, value]) => value && key !== "fractureScreenReport" && key !== "fractureScreenImageSha256")
+      .slice(0, 4);
     return (
       <View key={record.id} style={styles.recordCard}>
         <View style={styles.rowBetween}>
@@ -710,6 +757,7 @@ export default function IntelligenceHubScreen() {
             <Text style={styles.recordTitle}>{record.title}</Text>
             <Text style={styles.meta}>{record.event_date}{patient ? " · " + patient.mrNo + " " + patient.name : " · Not linked to a patient"}</Text>
           </View>
+          {isFractureScreen ? <View style={[styles.statusPill, styles.statusWarning]}><Text style={styles.statusText}>Automatic screen · aid only</Text></View> : null}
           {status ? <View style={[styles.statusPill, status === "Overdue" ? styles.statusDanger : status === "Due soon" ? styles.statusWarning : styles.statusNormal]}><Text style={styles.statusText}>{status}</Text></View> : null}
         </View>
         {record.summary ? <Text style={styles.summaryText}>{record.summary}</Text> : null}
@@ -726,12 +774,12 @@ export default function IntelligenceHubScreen() {
 
   const renderModuleDescription = () => {
     if (moduleId === "body_map") return <Text style={styles.description}>Choose a body region and record side, bone and classification. This is a structured anatomical locator, not a rotatable 3D skeleton.</Text>;
-    if (moduleId === "xray") return <Text style={styles.description}>Load the patient context and saved images, select an existing X-ray or capture a new image, then record the clinician-reviewed study. Image diagnosis is not automatic.</Text>;
+    if (moduleId === "xray") return <Text style={styles.description}>Load the patient context and saved images, select an existing X-ray or capture a new image, then record the clinician-reviewed study. When a patient has X-ray images, the automatic on-device fracture screen runs in X-ray review and saves its report there — it is an aid, not a diagnosis.</Text>;
     if (moduleId === "implant_passport") return <Text style={styles.description}>Record manufacturer, batch, serial and expiry data. Scan a package barcode/QR code or type it manually. This records traceability; it does not decide clinical compatibility.</Text>;
     if (moduleId === "digital_twin") return <Text style={styles.description}>Select a patient to view the combined chronological history of their injuries, images, implants, surgery notes, rehabilitation and follow-ups.</Text>;
-    if (moduleId === "xray_review") return <Text style={styles.warningText}>Clinician-led image review only. No AI diagnostic model is connected. Measurements and findings must be entered and verified by a qualified clinician.</Text>;
+    if (moduleId === "xray_review") return <Text style={styles.warningText}>Clinician-led image review. The automatic on-device fracture screen runs on the selected patient&apos;s X-ray images and saves a report here — it is an aid only, not a diagnosis. Measurements and findings must be entered and verified by a qualified clinician.</Text>;
     if (moduleId === "rehab") return <Text style={styles.description}>Track pain, range of motion, mobility and rehabilitation activities against clinician-defined goals.</Text>;
-    if (moduleId === "surgery_checklist") return <Text style={styles.description}>Use the editable checklist for local sign-off. It does not replace your hospital's approved surgical safety checklist.</Text>;
+    if (moduleId === "surgery_checklist") return <Text style={styles.description}>Use the editable checklist for local sign-off. It does not replace your hospital&apos;s approved surgical safety checklist.</Text>;
     if (moduleId === "clinical_note") return <Text style={styles.description}>Use the microphone on your phone keyboard to dictate into the structured fields, then review and correct every field before saving.</Text>;
     if (moduleId === "follow_up") return <Text style={styles.description}>The radar flags overdue and upcoming appointments from saved due dates and statuses. It is a reminder list, not a clinical risk prediction.</Text>;
     return null;
@@ -764,6 +812,12 @@ export default function IntelligenceHubScreen() {
             {moduleId === "xray" && !!selectedPatientId && compareRecords.length >= 2 ? <Pressable onPress={() => setCompareOpen(true)} style={styles.smallAction}><Ionicons name="swap-horizontal-outline" size={17} color={colors.brandPrimary}/><Text style={styles.smallActionText}>Compare</Text></Pressable> : null}
           </View>
           {renderModuleDescription()}
+          {(moduleId === "xray" || moduleId === "xray_review") && fractureScreenStatus ? (
+            <View style={styles.notice}>
+              <Text style={styles.noticeTitle}>Automatic fracture screen</Text>
+              <Text style={styles.description}>{fractureScreenStatus}</Text>
+            </View>
+          ) : null}
         </View>
 
         {moduleId !== "research" && moduleId !== "knowledge" && moduleId !== "recovery" ? (
@@ -802,7 +856,7 @@ export default function IntelligenceHubScreen() {
             ) : null}
             {moduleId === "digital_twin" ? journeyItems.map(renderJourneyItem) : visibleRecords.map(renderRecordCard)}
             {(moduleId === "digital_twin" ? journeyItems.length === 0 && !!selectedPatientId : visibleRecords.length === 0) ? <EmptyState icon="file-tray-outline" title="No entries yet" subtitle={moduleId === "digital_twin" ? "This patient has no dated clinical history or intelligence entries." : "Add the first entry. Your data stays on this device until backed up."}/> : null}
-            {moduleId === "xray_review" ? <View style={styles.notice}><Text style={styles.noticeTitle}>AI and diagnosis limitations</Text><Text style={styles.description}>This screen stores clinician-entered observations and measurements only. It does not detect fractures, measure radiographs automatically, diagnose or recommend treatment. A validated medical imaging model and clinical governance are required for those functions.</Text></View> : null}
+            {moduleId === "xray_review" ? <View style={styles.notice}><Text style={styles.noticeTitle}>Automatic screen and diagnosis limitations</Text><Text style={styles.description}>The automatic fracture screen runs on this phone over the selected patient&apos;s X-ray images. It looks for long, thin, dark, high-contrast lines only — it cannot see hairline, undisplaced or hidden fractures, and bone edges, implants, wires, labels and image artefacts can look like lines. Its score is a heuristic pattern score, not a diagnostic probability, and no accuracy has been measured on real X-rays. A negative screen does not prove there is no fracture. This screen stores an aid report only; it does not diagnose or recommend treatment. A validated medical imaging model and clinical governance are required for those functions.</Text></View> : null}
           </>
         ) : null}
 
@@ -812,7 +866,7 @@ export default function IntelligenceHubScreen() {
 
         <View style={styles.offlineNotice}>
           <Ionicons name="shield-checkmark-outline" size={18} color={colors.brandPrimary}/>
-          <Text style={styles.caption}>Records are saved in the device's local SQLite database. Use Sync & Backup to move them to another device. Version history helps recover overwritten entries; keep routine encrypted backups as well.</Text>
+          <Text style={styles.caption}>Records are saved in the device&apos;s local SQLite database. Use Sync & Backup to move them to another device. Version history helps recover overwritten entries; keep routine encrypted backups as well.</Text>
         </View>
       </ScrollView>
 
@@ -847,7 +901,7 @@ export default function IntelligenceHubScreen() {
                 {[formPatientContext.procedure, formPatientContext.procedureII].filter(Boolean).length ? <Text style={styles.summaryText}>Recorded procedure: {[formPatientContext.procedure, formPatientContext.procedureII].filter(Boolean).join(" · ")}</Text> : null}
                 {(moduleId === "xray" || moduleId === "xray_review") ? (
                   <>
-                    <Text style={styles.inputLabel}>Images already saved in this patient's file</Text>
+                    <Text style={styles.inputLabel}>Images already saved in this patient&apos;s file</Text>
                     <Text style={styles.caption}>Choose the image that is actually an X-ray. Patient photos may also contain documents or other images, so the app will not classify them automatically.</Text>
                     {formPatientContext.photoUris.length ? (
                       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: spacing.sm, paddingVertical: spacing.xs }}>
@@ -947,7 +1001,7 @@ export default function IntelligenceHubScreen() {
                 <Text style={styles.caption}>Images are saved at original capture/import quality. Automatic fracture interpretation is not enabled; a clinician must review the image.</Text>
               </View>
             ) : null}
-            {moduleId === "clinical_note" ? <Text style={styles.caption}>Dictation tip: tap a field, then use the microphone button on your phone's keyboard. Speech recognition is provided by the device keyboard, not processed by this app.</Text> : null}
+            {moduleId === "clinical_note" ? <Text style={styles.caption}>Dictation tip: tap a field, then use the microphone button on your phone&apos;s keyboard. Speech recognition is provided by the device keyboard, not processed by this app.</Text> : null}
             <Pressable disabled={saving} onPress={saveRecord} style={[styles.primaryButton,saving && styles.disabledButton]}>{saving ? <ActivityIndicator color="#FFFFFF"/> : <Ionicons name="save-outline" size={18} color="#FFFFFF"/>}<Text style={styles.primaryButtonText}>{saving ? "Saving…" : "Save entry"}</Text></Pressable>
           </ScrollView>
         </View>

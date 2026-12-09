@@ -64,7 +64,7 @@ export default function AdminPinScreen() {
     try {
       await setAdminPin(pin);
       toast(existing ? "Admin PIN updated." : "Admin PIN set.", "success");
-      router.canGoBack() ? router.back() : router.replace("/settings" as any);
+      if (router.canGoBack()) router.back(); else router.replace("/settings" as any);
     } catch (e: any) {
       toast(e?.message || "Could not save PIN.", "error");
     } finally {
@@ -79,7 +79,7 @@ export default function AdminPinScreen() {
     }
     await clearAdminPin();
     toast("Admin PIN removed.", "success");
-    router.canGoBack() ? router.back() : router.replace("/settings" as any);
+    if (router.canGoBack()) router.back(); else router.replace("/settings" as any);
   };
 
   return (

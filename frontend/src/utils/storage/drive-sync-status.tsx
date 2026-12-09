@@ -1,5 +1,5 @@
-import React, { useEffect, useRef, useState } from "react";
-import { ActivityIndicator, Animated, PanResponder, Text, View, useWindowDimensions } from "react-native";
+import React, { useEffect, useState } from "react";
+import { ActivityIndicator, Animated, PanResponder, Text, useWindowDimensions } from "react-native";
 
 export type DriveSyncState =
   | { phase: "idle"; updates: number; message: string }
@@ -32,8 +32,10 @@ export function subscribeDriveSync(listener: (state: DriveSyncState) => void) {
 export function DriveSyncIndicator() {
   const [state, setState] = useState<DriveSyncState>(current);
   const { width, height } = useWindowDimensions();
-  const position = useRef(new Animated.ValueXY({ x: Math.max(8, width - 260), y: 48 })).current;
-  const panResponder = useRef(PanResponder.create({
+  // Created once via state initializers (not ref reads during render) so
+  // the pill can be dragged; the values never change after first render.
+  const [position] = useState(() => new Animated.ValueXY({ x: Math.max(8, width - 260), y: 48 }));
+  const [panResponder] = useState(() => PanResponder.create({
     onStartShouldSetPanResponder: () => true,
     onMoveShouldSetPanResponder: (_, gesture) => Math.abs(gesture.dx) > 3 || Math.abs(gesture.dy) > 3,
     onPanResponderGrant: () => {
@@ -49,7 +51,7 @@ export function DriveSyncIndicator() {
       if (Math.abs(gesture.dx) < 8 && Math.abs(gesture.dy) < 8) refreshHandler?.();
     },
     onPanResponderTerminate: () => position.flattenOffset(),
-  })).current;
+  }));
   useEffect(() => subscribeDriveSync(setState), []);
 
   // Keep the confirmed upload visible long enough to notice; a new sync state replaces it.

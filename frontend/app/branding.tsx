@@ -1,9 +1,8 @@
-import { router } from "expo-router";
+import { router , useFocusEffect } from "expo-router";
 import * as ImagePicker from "expo-image-picker";
 import * as FileSystem from "expo-file-system";
 import { Image } from "expo-image";
 import { useCallback, useEffect, useState } from "react";
-import { useFocusEffect } from "expo-router";
 import { useQuery } from "@tanstack/react-query";
 import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import Ionicons from "@react-native-vector-icons/ionicons";
@@ -202,7 +201,7 @@ export default function BrandingScreen() {
       await setBranding(nextDraft);
       triggerAutomaticDriveBackup("branding");
       toast("Branding updated.", "success");
-      router.canGoBack() ? router.back() : router.replace("/settings" as any);
+      if (router.canGoBack()) router.back(); else router.replace("/settings" as any);
     } finally {
       setSaving(false);
     }

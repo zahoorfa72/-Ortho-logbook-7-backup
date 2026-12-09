@@ -9,7 +9,7 @@ import { useAuth } from "@/src/auth/AuthContext";
 import { useToast } from "@/src/components/toast";
 import { fontFamily, fontSize, makeStyles, radius, spacing, useTheme } from "@/src/theme";
 
-type TrashEntry = { id: string; kind: string; title: string; deleted_at: string; expires_at: string; deleted_by?: string | null };
+type TrashEntry = { id: string; kind: string; title: string; deleted_at: string; expires_at: string; deleted_by?: string | null; daysLeft?: number };
 
 export default function TrashScreen() {
   const styles = useStyles();
@@ -22,6 +22,15 @@ export default function TrashScreen() {
     queryKey: ["trash"],
     queryFn: () => api.get("/trash"),
     enabled: user?.role === "admin",
+    // Days-left is derived when the data arrives, not during render: the
+    // value only changes at day boundaries, and render must stay pure.
+    select: (rows) => {
+      const nowMs = Date.now();
+      return (Array.isArray(rows) ? rows : []).map((item) => ({
+        ...item,
+        daysLeft: Math.max(0, Math.ceil((Date.parse(item.expires_at) - nowMs) / 86400000)),
+      }));
+    },
   });
   const restore = useMutation({
     mutationFn: (id: string) => api.post("/trash/restore", { id }),
@@ -66,7 +75,7 @@ export default function TrashScreen() {
       {isLoading ? <Text style={styles.muted}>Loading Trash…</Text> : data.length === 0 ? (
         <View style={styles.empty}><Ionicons name="trash-outline" size={42} color={colors.muted}/><Text style={styles.title}>Trash is empty</Text><Text style={styles.muted}>Deleted records and settings will appear here.</Text></View>
       ) : data.map((item) => {
-        const days = Math.max(0, Math.ceil((Date.parse(item.expires_at) - Date.now()) / 86400000));
+        const days = item.daysLeft ?? 0;
         return <View key={item.id} style={styles.card}>
           <View style={styles.itemIcon}><Ionicons name="document-outline" size={22} color={colors.brandPrimary}/></View>
           <View style={{ flex: 1 }}>
