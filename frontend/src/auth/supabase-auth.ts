@@ -445,7 +445,14 @@ export async function signInOrthoCloudUser(email: string, password: string): Pro
     throw new Error("Cloud sign-in is not configured. Build this app with your Supabase project URL and publishable key.");
   }
   const cleanEmail = email.trim().toLowerCase();
-  const cloudUser = await ensureCloudUser(cleanEmail, password);
+  // A first-time login must always verify the password with Supabase; do not
+  // accept an already-persisted session as a substitute for the credentials
+  // entered on this login screen.
+  const signedIn = await supabase.auth.signInWithPassword({ email: cleanEmail, password });
+  if (signedIn.error || !signedIn.data.user) {
+    throw new Error(signedIn.error?.message || "Cloud sign-in failed. Ask your administrator to invite and provision this account.");
+  }
+  const cloudUser = signedIn.data.user;
   // Use the same deterministic workspace selection as cloud resume/sync.
   // An unordered LIMIT 1 could authenticate a member against an empty duplicate
   // workspace while the clinic's patient and inventory records live elsewhere.
@@ -545,7 +552,13 @@ export async function logoutOrthoCloudSession(): Promise<void> {
 export async function connectOrthoCloudAdminAccount(emailInput: string, password: string, localAdminName: string): Promise<{ workspaceId: string }> {
   const email = emailInput.trim().toLowerCase();
   if (!email || password.length < 6) throw new Error("Enter the cloud account email and password.");
-  const cloudUser = await ensureCloudUser(email, password);
+  // This is an explicit account-connection screen, so verify the password
+  // entered here even if another session is currently saved on the device.
+  const signedIn = await supabase.auth.signInWithPassword({ email, password });
+  if (signedIn.error || !signedIn.data.user) {
+    throw new Error(signedIn.error?.message || "Could not sign in to the cloud account.");
+  }
+  const cloudUser = signedIn.data.user;
   // This screen is specifically for the clinic administrator bootstrap.
   // Invitation acceptance is handled by member sign-in flows; the first
   // administrator has no invitation and must not be blocked by that RPC.
