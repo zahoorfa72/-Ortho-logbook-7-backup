@@ -62,17 +62,15 @@ test("fast path compacts an old master or large journal without losing the journ
     "the rebuild button should be wired to compactDriveMaster");
 });
 
-// 3. RULE CHANGE (user's direct commits on main, 2026-12-09 14:21-14:43 PKT):
-// patient images are now INCLUDED in the Drive master backup by design,
-// reversing the PR #23/#24 "images only in the PDF, never in any backup
-// file" rule for the master. The merged master must RETAIN the current
-// local snapshot's patient images; only legacy-only photo blobs are
-// stripped before the merge, and only unreferenced photo assets are
-// pruned. The stripper must still not touch bill images or the logo.
-// The journal (Changes) upload still strips photos before upload (see
-// test 3b below) — images reach the master through the one-time
-// migration + this merge retention, not through the journal.
-test("merge retains local patient images in the master; journal uploads still strip first", () => {
+// 3. RULE RESTORED (user correction, 2026-12-09 18:48 PKT): patient pictures
+// go ONLY in the per-patient PDF, never in any backup file. The merged
+// master must be stripped of patient photos at every full merge, and the
+// journal is pruned before upload in both paths. The stripper must not
+// touch bill images or the branding logo. The stripper mutates in place:
+// an earlier pure version built a new object that the merge/journal call
+// sites discarded, so the strip silently did nothing and photo bytes kept
+// reaching the Drive files.
+test("merge strips patient photos and journal uploads are pruned first", () => {
   assert.ok(backup.includes("export function stripPatientPhotosDeep"),
     "stripPatientPhotosDeep should be exported for the merge code");
   // Bound the slice to the stripper function body itself (its closing brace
@@ -85,20 +83,33 @@ test("merge retains local patient images in the master; journal uploads still st
     "the stripper should not strip bill images");
   assert.ok(!stripper.includes("logoBase64"),
     "the stripper should not strip the branding logo");
+  assert.ok(stripper.includes("delete value[childKey]"),
+    "the stripper must mutate in place (delete the photo fields) so bare calls in the merge/journal paths actually strip");
+  assert.ok(!stripper.includes("const output"),
+    "the stripper must not build a fresh object that callers can discard");
   const merge = googleDrive.slice(
     googleDrive.indexOf("function mergeFullBackupSnapshots"),
     googleDrive.indexOf("function mergeRowPreservingStockAttachments"));
-  assert.ok(merge.includes("const legacyWithoutPatientPhotos = stripPatientPhotosDeep(legacy);"),
-    "mergeFullBackupSnapshots should strip legacy-only photo blobs before merging");
-  assert.ok(!merge.includes("stripPatientPhotosDeep(merged);"),
-    "mergeFullBackupSnapshots must NOT strip the merged master: the current local snapshot's patient images stay in the master by design (user decision 2026-12-09)");
+  assert.ok(merge.includes("stripPatientPhotosDeep(merged);"),
+    "mergeFullBackupSnapshots should strip patient photos from the merged master");
   assert.ok(merge.includes("pruneBackupPhotoAssets(merged);"),
-    "mergeFullBackupSnapshots should prune unreferenced photo assets after merging");
-  assert.ok(merge.includes("Keep current local patient"),
-    "the merge should document that local patient images are kept");
+    "mergeFullBackupSnapshots should prune photo assets after stripping");
+  assert.ok(merge.indexOf("stripPatientPhotosDeep(merged);") < merge.indexOf("return merged;"),
+    "the strip must happen before the merged master is returned");
+  assert.ok(!merge.includes("legacyWithoutPatientPhotos"),
+    "the merge must not retain local patient images in the master");
+  assert.ok(!merge.includes("mergePatientImagePayload"),
+    "no image-payload merge may carry patient photo bytes into the master");
   const prunedJournals = googleDrive.match(/stripPatientPhotosDeep\(allChanges\);\s*\n\s*pruneBackupPhotoAssets\(allChanges\);\s*\n\s*const journalText = JSON\.stringify\(allChanges\);/g) || [];
   assert.equal(prunedJournals.length, 2,
-    "both the fast and slow journal paths should still strip + prune the merged journal before stringifying it for upload");
+    "both the fast and slow journal paths should strip + prune the merged journal before stringifying it for upload");
+  const applyIncremental = googleDrive.slice(
+    googleDrive.indexOf("function applyIncrementalToMaster"),
+    googleDrive.indexOf("async function cleanupLegacyNonMonthlyBackups"));
+  assert.ok(applyIncremental.includes("stripPatientPhotosDeep(local);"),
+    "journal composition must strip patient photos from the composed snapshot so bad-era bytes cannot ride into a new journal or master");
+  assert.ok(!applyIncremental.includes("mergePatientImagePayload"),
+    "journal composition must not merge patient image payloads back in");
 });
 
 // 4. Restoring a Changes file on its own through the phone-file path must

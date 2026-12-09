@@ -2265,10 +2265,9 @@ async function backupContentHash(backupText: string, onProgress?: (stage: string
 
 
 function mergeFullBackupSnapshots(legacy: any, local: any): any {
-  // Keep legacy metadata/history, but do not duplicate legacy photo blobs.
-  // The current local snapshot is built with image bytes and must retain them.
-  const legacyWithoutPatientPhotos = stripPatientPhotosDeep(legacy);
-  const merged: any = { ...legacyWithoutPatientPhotos, ...local };
+  // Preserve every old master row when establishing the first six-month master,
+  // while preferring newer records from this phone.
+  const merged: any = { ...legacy, ...local };
   const tables = [
     "patients", "procedures", "inventoryCategories", "inventory", "patientImplants",
     "patientCustomFields", "implantRecords", "expenses", "users", "patientHistory",
@@ -2276,7 +2275,7 @@ function mergeFullBackupSnapshots(legacy: any, local: any): any {
     "intelligenceRecords", "intelligenceRevisions", "knowledgeArticles", "intelligenceSettings", "trash",
   ];
   for (const table of tables) {
-    const oldRows = Array.isArray(legacyWithoutPatientPhotos?.[table]) ? legacyWithoutPatientPhotos[table] : [];
+    const oldRows = Array.isArray(legacy?.[table]) ? legacy[table] : [];
     const newRows = Array.isArray(local?.[table]) ? local[table] : [];
     if (table === "users") {
       // Account records are keyed by email as well as ID: a restored admin must
@@ -2295,23 +2294,27 @@ function mergeFullBackupSnapshots(legacy: any, local: any): any {
       merged[table] = mergeRowsByRecency(oldRows, newRows, table);
     }
   }
-  merged.photoAssets = { ...(legacyWithoutPatientPhotos?.photoAssets || {}), ...(local?.photoAssets || {}) };
+  merged.photoAssets = { ...(legacy?.photoAssets || {}), ...(local?.photoAssets || {}) };
   const archives = new Map<string, any>();
-  for (const item of [...(Array.isArray(legacyWithoutPatientPhotos?.patientImageArchives) ? legacyWithoutPatientPhotos.patientImageArchives : []),
+  for (const item of [...(Array.isArray(legacy?.patientImageArchives) ? legacy.patientImageArchives : []),
     ...(Array.isArray(local?.patientImageArchives) ? local.patientImageArchives : [])]) {
     if (item?.patientId != null) archives.set(String(item.patientId), { ...archives.get(String(item.patientId)), ...item });
   }
   merged.patientImageArchives = Array.from(archives.values());
-  merged.branding = { ...(legacyWithoutPatientPhotos?.branding || {}), ...(local?.branding || {}) };
-  merged.appSettings = { ...(legacyWithoutPatientPhotos?.appSettings || {}), ...(local?.appSettings || {}) };
+  merged.branding = { ...(legacy?.branding || {}), ...(local?.branding || {}) };
+  merged.appSettings = { ...(legacy?.appSettings || {}), ...(local?.appSettings || {}) };
   merged.app = "Ortho Logbook";
-  merged.version = Math.max(Number(legacyWithoutPatientPhotos?.version || 0), Number(local?.version || 0), 8);
+  merged.version = Math.max(Number(legacy?.version || 0), Number(local?.version || 0), 8);
   merged.createdAt = new Date().toISOString();
   merged.filter = { type: "all" };
   delete merged.incremental; delete merged.changedTables; delete merged._rowDelta;
   delete merged.deletedIds; delete merged.fullTables; delete merged._baselineKey; delete merged._updateCount;
-  // Legacy photo blobs were stripped before merge. Keep current local patient
-  // images and remove only unreferenced assets from the merged restore snapshot.
+  // A legacy master (pre-PR #23) can carry patient photo bytes in Trash,
+  // history snapshots and patient rows. Merge must never copy those bytes
+  // into a new master: strip them first, then prune the photo-asset map so
+  // assets referenced only by stripped fields are dropped. Bill images and
+  // the branding logo are untouched by the stripper and survive the prune.
+  stripPatientPhotosDeep(merged);
   pruneBackupPhotoAssets(merged);
   return merged;
 }
@@ -2356,52 +2359,6 @@ function syncDeletedRowKey(table: string, id: unknown): string {
   return "id:" + String(id);
 }
 
-function hasPatientImagePayload(row: any): boolean {
-  if (typeof row?.photo_uri === "string" && row.photo_uri.trim()) return true;
-  const value = row?.photos_json;
-  if (Array.isArray(value)) return value.some((item) => typeof item === "string" && item.length > 0);
-  if (typeof value !== "string" || !value.trim()) return false;
-  try {
-    const parsed = JSON.parse(value);
-    return Array.isArray(parsed) && parsed.some((item) => typeof item === "string" && item.length > 0);
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Merge patient metadata while retaining image bytes from the incoming backup
- * when their archive source stamp is new. This is used during master migration
- * and journal composition so newer local image payloads are not lost merely
- * because an older master has a later metadata timestamp.
- */
-function mergePatientImagePayload(existing: any, incoming: any): any {
-  const merged = { ...existing, ...incoming };
-  const hasExistingImages = hasPatientImagePayload(existing);
-  const hasIncomingImages = hasPatientImagePayload(incoming);
-  const existingStamp = String(existing?.photo_archive_source_stamp || "");
-  const incomingStamp = String(incoming?.photo_archive_source_stamp || "");
-  const sourceChanged = !!incomingStamp && incomingStamp !== existingStamp;
-  const explicitImageDelete = sourceChanged && Number(incoming?.photo_archive_image_count ?? -1) === 0;
-  const incomingRevisionChangedWithoutStamp =
-    hasIncomingImages && !incomingStamp &&
-    String(incoming?.updated_at || "") !== String(existing?.updated_at || "");
-
-  if (hasIncomingImages && (!hasExistingImages || sourceChanged || incomingRevisionChangedWithoutStamp)) {
-    merged.photo_uri = incoming.photo_uri ?? "";
-    merged.photos_json = incoming.photos_json ?? "";
-  } else if (explicitImageDelete) {
-    merged.photo_uri = "";
-    merged.photos_json = "";
-  } else if (hasExistingImages) {
-    // A metadata-only journal row intentionally has blank photo fields because
-    // the image payload is already in the master. Preserve its existing bytes.
-    merged.photo_uri = existing.photo_uri ?? "";
-    merged.photos_json = existing.photos_json ?? "";
-  }
-  return merged;
-}
-
 function mergeRowsByRecency(currentRows: any[], incomingRows: any[], table: string): any[] {
   const rows = new Map<string, any>();
   const keyFor = (row: any) => syncRowKey(table, row);
@@ -2424,14 +2381,11 @@ function mergeRowsByRecency(currentRows: any[], incomingRows: any[], table: stri
     // the old value win forever, hiding approved quantity and receipt changes.
     // Preserve a demonstrably newer current row; otherwise accept the incoming
     // approved snapshot, including equal timestamps where content may have changed.
-    const incomingIsNewer =
+    if (
       (currentHasTime && incomingHasTime && incomingTime >= currentTime) ||
       (incomingHasTime && !currentHasTime) ||
-      (!incomingHasTime && !currentHasTime);
-    if (table === "patients") {
-      const selected = incomingIsNewer ? row : current;
-      rows.set(key, mergePatientImagePayload(selected, row));
-    } else if (incomingIsNewer) {
+      (!incomingHasTime && !currentHasTime)
+    ) {
       rows.set(key, row);
     }
   }
@@ -2488,8 +2442,10 @@ function applyIncrementalToMaster(local: any, incoming: any, preserveCurrent = f
         const oldTime = Date.parse(String(old.updated_at || old.created_at || old.deleted_at || old.date || ""));
         const newTime = Date.parse(String(row.updated_at || row.created_at || row.deleted_at || row.date || ""));
         if (Number.isFinite(newTime) && (!Number.isFinite(oldTime) || newTime > oldTime)) {
-          if (table === "patients") {
-            rows.set(key, mergePatientImagePayload(old, row));
+          if (table === "patients" &&
+              !Object.prototype.hasOwnProperty.call(row, "photo_uri") &&
+              !Object.prototype.hasOwnProperty.call(row, "photos_json")) {
+            rows.set(key, { ...old, ...row });
           } else if (table === "stockReceipts" &&
               (!Object.prototype.hasOwnProperty.call(row, "bill_image") ||
                !Object.prototype.hasOwnProperty.call(row, "attachments_json"))) {
@@ -2500,8 +2456,10 @@ function applyIncrementalToMaster(local: any, incoming: any, preserveCurrent = f
         }
         continue;
       }
-      if (table === "patients" && old) {
-        rows.set(key, mergePatientImagePayload(old, row));
+      if (table === "patients" && old &&
+          !Object.prototype.hasOwnProperty.call(row, "photo_uri") &&
+          !Object.prototype.hasOwnProperty.call(row, "photos_json")) {
+        rows.set(key, { ...old, ...row });
       } else if (table === "stockReceipts" && old &&
           (!Object.prototype.hasOwnProperty.call(row, "bill_image") ||
            !Object.prototype.hasOwnProperty.call(row, "attachments_json"))) {
@@ -2540,6 +2498,14 @@ function applyIncrementalToMaster(local: any, incoming: any, preserveCurrent = f
       (archive: any) => archive?.patientId != null && activePatientIds.has(String(archive.patientId)),
     );
   }
+  // Patient pictures live only in the per-patient PDFs, never in a backup
+  // file. A master or journal from the pictures-in-backup builds can still
+  // carry photo bytes; drop them from the composed snapshot here so they
+  // can never ride into a new journal or master. The PDF archive metadata
+  // (photo_archive_*) is kept, and bill images and the branding logo are
+  // untouched by the stripper.
+  stripPatientPhotosDeep(local);
+  pruneBackupPhotoAssets(local);
 }
 
 async function cleanupLegacyNonMonthlyBackups(_keepFileId: string): Promise<string[]> {
