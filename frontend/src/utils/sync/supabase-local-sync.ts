@@ -439,9 +439,9 @@ async function seedExistingLocalData(workspaceId: string, userId: string, role: 
     // in the outbox so those can still be submitted through normal approval.
     if (remoteRecords.length) {
       // Older app builds inserted a fixed demo implant catalogue on first
-      // install. Remove it only when the entire untouched template is present
-      // on an otherwise empty, unmodified member device.
-      clearUntouchedHoldInventoryTemplate();
+      // install. Remove it only on a non-admin member phone; never risk
+      // deleting the administrator's real inventory during recovery.
+      if (role !== "admin") clearUntouchedHoldInventoryTemplate();
       await applyWorkspaceRecordsSnapshot(workspaceId, remoteRecords);
       db.runSync("INSERT OR REPLACE INTO ortho_sync_state(key,value) VALUES(?,?)", [seedKey, "done"]);
       if (role === "admin") {
