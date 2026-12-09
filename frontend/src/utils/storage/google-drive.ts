@@ -2200,9 +2200,10 @@ async function backupContentHash(backupText: string, onProgress?: (stage: string
 
 
 function mergeFullBackupSnapshots(legacy: any, local: any): any {
-  // Preserve every old master row when establishing the first six-month master,
-  // while preferring newer records from this phone.
-  const merged: any = { ...legacy, ...local };
+  // Keep legacy metadata/history, but do not duplicate legacy photo blobs.
+  // The current local snapshot is built with image bytes and must retain them.
+  const legacyWithoutPatientPhotos = stripPatientPhotosDeep(legacy);
+  const merged: any = { ...legacyWithoutPatientPhotos, ...local };
   const tables = [
     "patients", "procedures", "inventoryCategories", "inventory", "patientImplants",
     "patientCustomFields", "implantRecords", "expenses", "users", "patientHistory",
@@ -2210,7 +2211,7 @@ function mergeFullBackupSnapshots(legacy: any, local: any): any {
     "intelligenceRecords", "intelligenceRevisions", "knowledgeArticles", "intelligenceSettings", "trash",
   ];
   for (const table of tables) {
-    const oldRows = Array.isArray(legacy?.[table]) ? legacy[table] : [];
+    const oldRows = Array.isArray(legacyWithoutPatientPhotos?.[table]) ? legacyWithoutPatientPhotos[table] : [];
     const newRows = Array.isArray(local?.[table]) ? local[table] : [];
     if (table === "users") {
       // Account records are keyed by email as well as ID: a restored admin must
@@ -2229,27 +2230,23 @@ function mergeFullBackupSnapshots(legacy: any, local: any): any {
       merged[table] = mergeRowsByRecency(oldRows, newRows, table);
     }
   }
-  merged.photoAssets = { ...(legacy?.photoAssets || {}), ...(local?.photoAssets || {}) };
+  merged.photoAssets = { ...(legacyWithoutPatientPhotos?.photoAssets || {}), ...(local?.photoAssets || {}) };
   const archives = new Map<string, any>();
-  for (const item of [...(Array.isArray(legacy?.patientImageArchives) ? legacy.patientImageArchives : []),
+  for (const item of [...(Array.isArray(legacyWithoutPatientPhotos?.patientImageArchives) ? legacyWithoutPatientPhotos.patientImageArchives : []),
     ...(Array.isArray(local?.patientImageArchives) ? local.patientImageArchives : [])]) {
     if (item?.patientId != null) archives.set(String(item.patientId), { ...archives.get(String(item.patientId)), ...item });
   }
   merged.patientImageArchives = Array.from(archives.values());
-  merged.branding = { ...(legacy?.branding || {}), ...(local?.branding || {}) };
-  merged.appSettings = { ...(legacy?.appSettings || {}), ...(local?.appSettings || {}) };
+  merged.branding = { ...(legacyWithoutPatientPhotos?.branding || {}), ...(local?.branding || {}) };
+  merged.appSettings = { ...(legacyWithoutPatientPhotos?.appSettings || {}), ...(local?.appSettings || {}) };
   merged.app = "Ortho Logbook";
-  merged.version = Math.max(Number(legacy?.version || 0), Number(local?.version || 0), 8);
+  merged.version = Math.max(Number(legacyWithoutPatientPhotos?.version || 0), Number(local?.version || 0), 8);
   merged.createdAt = new Date().toISOString();
   merged.filter = { type: "all" };
   delete merged.incremental; delete merged.changedTables; delete merged._rowDelta;
   delete merged.deletedIds; delete merged.fullTables; delete merged._baselineKey; delete merged._updateCount;
-  // A legacy master (pre-PR #23) can carry patient photo bytes in Trash,
-  // history snapshots and patient rows. Merge must never copy those bytes
-  // into a new master: strip them first, then prune the photo-asset map so
-  // assets referenced only by stripped fields are dropped. Bill images and
-  // the branding logo are untouched by the stripper and survive the prune.
-  stripPatientPhotosDeep(merged);
+  // Legacy photo blobs were stripped before merge. Keep current local patient
+  // images and remove only unreferenced assets from the merged restore snapshot.
   pruneBackupPhotoAssets(merged);
   return merged;
 }
