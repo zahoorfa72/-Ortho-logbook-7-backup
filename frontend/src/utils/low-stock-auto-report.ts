@@ -119,7 +119,14 @@ export async function loadLowStockReportConfig(): Promise<LowStockReportConfig |
   } catch { return null; }
 }
 export async function saveLowStockReportConfig(config: LowStockReportConfig): Promise<void> {
-  await SecureStore.setItemAsync(CONFIG_KEY, JSON.stringify(config));
+  // Only write — and only trigger a Drive backup — when the config actually
+  // changed. Saving an identical config (e.g. re-opening settings and
+  // pressing save with nothing changed) used to queue another backup run
+  // with no user change, the same repeat loop as saveState below.
+  const serialized = JSON.stringify(config);
+  const previous = await SecureStore.getItemAsync(CONFIG_KEY);
+  if (previous === serialized) return;
+  await SecureStore.setItemAsync(CONFIG_KEY, serialized);
   void import("@/src/utils/storage/drive-auto-backup").then((m) => m.triggerAutomaticDriveBackup("appSettings")).catch(() => undefined);
 }
 
@@ -167,7 +174,17 @@ export async function getLowStockReportState(): Promise<ReportState> {
 async function saveState(state: ReportState) {
   // Queue/history may grow while offline; AsyncStorage handles larger local
   // JSON state better than the small-value secure credential store.
-  await AsyncStorage.setItem(STATE_KEY, JSON.stringify(state));
+  // The immediate-alert check runs on mount, every 60 s, and on every
+  // foreground return, and it calls saveState even when nothing changed.
+  // Writing and triggering a Drive backup on every one of those ticks made
+  // the backup repeat with no user change: only write — and only trigger a
+  // backup — when the serialised state actually differs from what is
+  // already stored. A genuinely new alert still changes the serialised
+  // state, so it still writes and still triggers exactly one backup.
+  const serialized = JSON.stringify(state);
+  const previous = await AsyncStorage.getItem(STATE_KEY);
+  if (previous === serialized) return;
+  await AsyncStorage.setItem(STATE_KEY, serialized);
   void import("@/src/utils/storage/drive-auto-backup").then((m) => m.triggerAutomaticDriveBackup("appSettings")).catch(() => undefined);
 }
 
