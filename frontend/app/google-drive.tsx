@@ -55,25 +55,19 @@ export default function GoogleDriveConnectionScreen() {
     try {
       const email = await connectGoogleAccount();
       setConnectedEmail(email);
-      if (email.trim().toLowerCase() !== String(user?.email || "").trim().toLowerCase()) {
-        setMessage("Connected account does not match your clinic login. The clinic folder may not be shared with this address.");
-        Alert.alert(
-          "Google account does not match",
-          "This clinic shares its Patient Image PDFs folder with your invited clinic email (" + String(user?.email || "") + "). You connected " + email + ". Connect the matching Google account, or ask the clinic administrator to share the folder with " + email + ".",
-        );
-        return;
-      }
-
-      setMessage("Checking pending patient PDFs…");
-      triggerAutomaticDriveBackup("patients");
+      setMessage("Checking whether the clinic-shared patient PDF folder is available…");
+      // Archive/upload first so the backup worker does not race the local PDF
+      // generation. The folder lookup itself verifies the Google account has
+      // access; an alternate Google address is valid when the owner shared it.
       const remaining = await retryPendingPatientImagePdfUploads();
       setPendingPdfs(remaining);
+      triggerAutomaticDriveBackup("patients");
       refreshAutomaticDriveBackup();
       if (remaining > 0) {
         setMessage(remaining + " patient PDF(s) still need Drive confirmation.");
         Alert.alert(
           "Google Drive connected",
-          "Your account is connected. " + remaining + " patient PDF(s) are still waiting for access or upload. Confirm the clinic administrator shared the Patient Image PDFs folder with your login email.",
+          "Google account " + email + " is connected. " + remaining + " patient PDF(s) are still waiting for access or upload. Ask the clinic administrator to share the Patient Image PDFs folder with this Google address if it is different from your invited clinic email.",
         );
       } else {
         setMessage("Google Drive connected. No patient PDFs are waiting to upload.");
@@ -160,7 +154,7 @@ export default function GoogleDriveConnectionScreen() {
         <View style={styles.info}>
           <Text style={styles.infoTitle}>Important for patient PDFs</Text>
           <Text style={styles.infoText}>
-            Connect the Google account that matches your invited clinic email. The administrator shares the clinic PDF folder with that address. If you use a different Google address, ask the administrator to share the folder with that Google address before retrying uploads.
+            By default, the administrator shares the clinic PDF folder with your invited clinic email. You may connect another Google account, but the administrator must share the Patient Image PDFs folder with that exact Google address before uploads can complete.
           </Text>
           <Text style={styles.infoText}>
             If Drive is not connected or the shared folder is unavailable, patient data and images remain on this phone and the backup queue retries after access is restored.
