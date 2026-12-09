@@ -43,7 +43,7 @@ export default function SettingsScreen() {
           <View style={styles.center}>
             <Ionicons name="cloud-outline" size={44} color={colors.brandPrimary} />
             <Text style={styles.blockedTitle}>Google Drive connection</Text>
-            <Text style={styles.blockedSub}>Connect the Google account that matches your invited clinic email so patient-image PDFs can be uploaded to the clinic's shared Patient Image PDFs folder.</Text>
+            <Text style={styles.blockedSub}>Connect the Google account that matches your invited clinic email so patient-image PDFs can be uploaded to the clinic&apos;s shared Patient Image PDFs folder.</Text>
           </View>
           <Pressable
             onPress={() => router.push("/google-drive" as any)}
