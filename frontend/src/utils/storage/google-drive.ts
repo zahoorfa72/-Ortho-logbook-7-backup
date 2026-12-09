@@ -100,28 +100,9 @@ export async function connectGoogleAccount() {
     await storage.secureSet("ortho_drive_account_email", current.user.email);
     await storage.secureSet(DRIVE_SCOPE_VERSION_KEY, DRIVE_SCOPE_VERSION);
 
-    // When the clinic owner connects Drive, retry folder sharing for existing
-    // local members as well as new invitations. Earlier attempts may have
-    // been deferred because the owner had not connected Google Drive yet.
-    if ((await currentLocalDriveRole()) === "admin") {
-      try {
-        const members = db.getAllSync<any>(
-          "SELECT email,role,can_edit_patients FROM users WHERE disabled=0 AND lower(role)<>'admin' AND email IS NOT NULL AND trim(email)<>''",
-        );
-        for (const member of members) {
-          try {
-            await sharePatientImagePdfFolderWithEmail(
-              String(member.email),
-              Number(member.can_edit_patients ?? 0) === 1,
-            );
-          } catch (shareError) {
-            console.warn("[drive-patient-pdf] existing member folder share will need retry:", member.email, shareError);
-          }
-        }
-      } catch (shareError) {
-        console.warn("[drive-patient-pdf] existing member folder sharing pass deferred:", shareError);
-      }
-    }
+    // The clinic uses one shared Google identity on all staff devices.
+    // Do not create per-user Drive permissions: every device connects the
+    // clinic account and accesses its existing Patient Image PDFs folder.
     return current.user.email;
   } catch (error: any) {
     if (error?.code === statusCodes.PLAY_SERVICES_NOT_AVAILABLE) {
@@ -1296,9 +1277,12 @@ async function findPatientImagePdfFolder(): Promise<any | null> {
   // Patient PDFs stay separate from backup snapshots. Staff must use the
   // clinic-owned folder shared by the administrator; searching root first
   // could accidentally select a private folder made on a member's Google Drive.
-  const isAdmin = (await currentLocalDriveRole()) === "admin";
   const base = "name = '" + escapeDriveQuery(PATIENT_IMAGE_PDF_FOLDER) + "' and mimeType = '" + DRIVE_FOLDER_MIME + "' and trashed = false";
-  const scopes = isAdmin ? ["'root' in parents", "sharedWithMe"] : ["sharedWithMe"];
+  // All staff connect the same clinic Google account. Its clinic-owned
+  // folder is in that account's Drive root, not necessarily sharedWithMe.
+  // Search root first for every role; sharedWithMe remains a compatibility
+  // fallback for clinics that previously shared the folder to another account.
+  const scopes = ["'root' in parents", "sharedWithMe"];
   for (const scope of scopes) {
     const q = encodeURIComponent(base + " and " + scope);
     const response = await driveRequest(DRIVE_API + "?q=" + q + "&spaces=drive&pageSize=50&includeItemsFromAllDrives=true&supportsAllDrives=true&fields=files(id,name,mimeType,parents)");
@@ -1365,7 +1349,7 @@ async function getOrCreatePatientImagePdfFolder(): Promise<any> {
   const existing = await findPatientImagePdfFolder();
   if (existing?.id) return existing;
   if ((await currentLocalDriveRole()) !== "admin") {
-    throw new Error("The clinic's Patient Image PDFs folder is not shared with this Google account. Connect the Google account that matches your invited clinic email, then ask the administrator to share the folder with it.");
+    throw new Error("The clinic's Patient Image PDFs folder was not found in the connected clinic Google account. Connect the same Google account used by the administrator, then tap Refresh connection status. The app will not create a private staff folder.");
   }
   const response = await driveRequest(DRIVE_API + "?fields=id,name,mimeType,parents", {
     method: "POST", headers: { "Content-Type": "application/json" },

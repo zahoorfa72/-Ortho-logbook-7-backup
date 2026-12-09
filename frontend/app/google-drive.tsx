@@ -67,7 +67,7 @@ export default function GoogleDriveConnectionScreen() {
         setMessage(remaining + " patient PDF(s) still need Drive confirmation.");
         Alert.alert(
           "Google Drive connected",
-          "Google account " + email + " is connected. " + remaining + " patient PDF(s) are still waiting for access or upload. Ask the clinic administrator to share the Patient Image PDFs folder with this Google address if it is different from your invited clinic email.",
+          "Google account " + email + " is connected. " + remaining + " patient PDF(s) are still waiting for upload. All staff devices must connect the same Google account used by the clinic administrator. Check that the clinic's Patient Image PDFs folder exists in that account's Drive.",
         );
       } else {
         setMessage("Google Drive connected. No patient PDFs are waiting to upload.");
@@ -117,7 +117,7 @@ export default function GoogleDriveConnectionScreen() {
           <Ionicons name="logo-google" size={34} color={colors.brandPrimary} />
           <Text style={styles.title}>Connect this phone to Google Drive</Text>
           <Text style={styles.body}>
-            Patient images are saved as a PDF for each patient and uploaded to the clinic&apos;s shared Patient Image PDFs folder. The images are also included in changed-patient backup data so they can be restored if a PDF upload is delayed.
+            Patient images are saved as a PDF for each patient and uploaded to the clinic account's existing Patient Image PDFs folder. All staff phones connect the same clinic Google account. The images are also included in changed-patient backup data so they can be restored if a PDF upload is delayed.
           </Text>
         </View>
 
@@ -154,10 +154,10 @@ export default function GoogleDriveConnectionScreen() {
         <View style={styles.info}>
           <Text style={styles.infoTitle}>Important for patient PDFs</Text>
           <Text style={styles.infoText}>
-            By default, the administrator shares the clinic PDF folder with your invited clinic email. You may connect another Google account, but the administrator must share the Patient Image PDFs folder with that exact Google address before uploads can complete.
+            Ortho Logbook uses one clinic Google Drive account across all staff phones. Select the exact same Google account that the administrator connected. Staff do not need individual folder shares or separate Drive permissions.
           </Text>
           <Text style={styles.infoText}>
-            If Drive is not connected or the shared folder is unavailable, patient data and images remain on this phone and the backup queue retries after access is restored.
+            If Drive is disconnected, patient data and images remain on this phone. Reconnect the clinic Google account from this screen; pending PDFs will retry after connection is restored.
           </Text>
         </View>
 
