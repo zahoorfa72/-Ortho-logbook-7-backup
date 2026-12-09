@@ -317,38 +317,19 @@ function applyCloudMembershipToLocalUser(email: string, membership: any) {
 }
 
 async function inviteExistingLocalUsers(workspaceId: string) {
-  let pdfSharingPending = false;
   try {
     const [members, invitations] = await Promise.all([
       listOrthoWorkspaceMembers(workspaceId),
       listOrthoPendingInvitations(workspaceId),
     ]);
     const knownEmails = new Set<string>();
-    const drive = await import("@/src/utils/storage/google-drive");
-
     for (const member of members) {
       const email = String(member.email || "").trim().toLowerCase();
-      if (!email) continue;
-      knownEmails.add(email);
-      try {
-        if (member.active) await drive.sharePatientImagePdfFolderWithEmail(email, member.role === "admin" || Boolean(member.can_edit_patients));
-        else await drive.revokePatientImagePdfFolderAccess(email);
-      } catch (driveError) {
-        pdfSharingPending = true;
-        console.warn("[supabase-auth] existing member patient-PDF permission refresh deferred:", driveError);
-      }
+      if (email) knownEmails.add(email);
     }
     for (const invitation of invitations) {
       const email = String(invitation.email || "").trim().toLowerCase();
-      if (!email) continue;
-      knownEmails.add(email);
-      try {
-        if (invitation.active) await drive.sharePatientImagePdfFolderWithEmail(email, invitation.role === "admin" || Boolean(invitation.can_edit_patients));
-        else await drive.revokePatientImagePdfFolderAccess(email);
-      } catch (driveError) {
-        pdfSharingPending = true;
-        console.warn("[supabase-auth] pending invitation patient-PDF permission refresh deferred:", driveError);
-      }
+      if (email) knownEmails.add(email);
     }
 
     const localUsers = db.getAllSync<any>(
@@ -358,28 +339,22 @@ async function inviteExistingLocalUsers(workspaceId: string) {
       const email = String(localUser.email || "").trim().toLowerCase();
       if (!email || knownEmails.has(email)) continue;
       try {
-        const canEditPatients = Number(localUser.can_edit_patients ?? 1) === 1;
         await inviteOrthoWorkspaceMemberByEmail({
           workspaceId,
           email,
           role: (localUser.role || "doctor") as OrthoRole,
-          canEditPatients,
+          canEditPatients: Number(localUser.can_edit_patients ?? 1) === 1,
           fullAppAccess: Number(localUser.full_app_access ?? 0) === 1,
         });
         knownEmails.add(email);
-        try {
-          await drive.sharePatientImagePdfFolderWithEmail(email, localUser.role === "admin" || canEditPatients);
-        } catch (driveError) {
-          pdfSharingPending = true;
-          console.warn("[supabase-auth] new member patient-PDF sharing deferred:", driveError);
-        }
       } catch (error) {
         console.warn("[supabase-auth] existing local user invitation deferred:", error);
       }
     }
-    await storage.secureSet(PDF_SHARING_PENDING_KEY, pdfSharingPending);
+    // Google Drive is a single clinic account connected on each staff device.
+    // Supabase membership does not create/revoke individual Drive permissions.
+    await storage.secureSet(PDF_SHARING_PENDING_KEY, false);
   } catch (error) {
-    await storage.secureSet(PDF_SHARING_PENDING_KEY, true);
     console.warn("[supabase-auth] existing user reconciliation deferred:", error);
   }
 }
@@ -425,16 +400,10 @@ export async function inviteOrthoLocalUser(input: {
       throw new Error(String(data?.error || "Supabase did not confirm creation of the invited login account."));
     }
   }
-  let pdfShared = true;
-  try {
-    const drive = await import("@/src/utils/storage/google-drive");
-    await drive.sharePatientImagePdfFolderWithEmail(input.email, input.role === "admin" || Boolean(input.canEditPatients));
-  } catch (driveError) {
-    pdfShared = false;
-    await storage.secureSet(PDF_SHARING_PENDING_KEY, true);
-    console.warn("[supabase-auth] patient-PDF folder sharing deferred:", driveError);
-  }
-  return { pdfShared };
+  // Staff use the clinic's shared Google identity on their own devices;
+  // do not create per-email Drive folder permissions during a Supabase invite.
+  await storage.secureSet(PDF_SHARING_PENDING_KEY, false);
+  return { pdfShared: true };
 }
 
 export async function signInOrthoCloudUser(email: string, password: string): Promise<{
@@ -484,20 +453,10 @@ export async function updateOrthoLocalUserPermissions(input: {
     canEditPatients: input.canEditPatients,
     fullAppAccess: input.fullAppAccess,
   });
-  if (!active) {
-    const drive = await import("@/src/utils/storage/google-drive");
-    await drive.revokePatientImagePdfFolderAccess(input.email);
-    return { active: false, pdfShared: true };
-  }
-  try {
-    const drive = await import("@/src/utils/storage/google-drive");
-    await drive.sharePatientImagePdfFolderWithEmail(input.email, input.role === "admin" || input.canEditPatients);
-    return { active: true, pdfShared: true };
-  } catch (error) {
-    await storage.secureSet(PDF_SHARING_PENDING_KEY, true);
-    console.warn("[supabase-auth] member permissions updated but patient-PDF sharing is pending:", error);
-    return { active: true, pdfShared: false };
-  }
+  // Disabling or updating Supabase membership must not revoke or grant
+  // Drive folder permissions: every staff device uses the clinic Google account.
+  await storage.secureSet(PDF_SHARING_PENDING_KEY, false);
+  return { active, pdfShared: true };
 }
 
 export async function setOrthoLocalUserActive(email: string, active: boolean): Promise<void> {
