@@ -231,7 +231,10 @@ export async function resumeOrthoCloudSession(identity: LocalCloudIdentity): Pro
   let deviceId = "";
   try {
     const { data: savedSession } = await supabase.auth.getSession();
-    if (savedSession.session?.user) {
+    sessionUser = savedSession.session?.user || null;
+    if (sessionUser) {
+      // Keep the locally saved identity available to the catch path: a failed
+      // network verification must not stop an already-running offline sync.
       sessionUser = await ensureCloudUser(identity.email);
     }
     if (!sessionUser) {
