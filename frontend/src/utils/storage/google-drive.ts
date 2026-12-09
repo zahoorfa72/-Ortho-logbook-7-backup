@@ -3348,9 +3348,25 @@ async function backupIncrementalToGoogleDriveUnlocked(changedTables: string[], o
     } else {
       // Use the patient IDs actually present in the changed-row delta, even if
       // this platform serializes the delta without the _rowDelta optimization.
-      if (changedPatientIds.length) {
-        await archiveEligiblePatientImages(onProgress, changedPatientIds);
-        await uploadPatientImageArchivesToDrive(onProgress, changedPatientIds);
+      // Also include patients whose PDF was created but never confirmed on
+      // Drive (local archive exists, no Drive file yet or the source stamp
+      // changed). A staff-added patient whose row was already journaled is
+      // not in changedPatientIds, so the delta-only set never revisited its
+      // PDF: the backup finished while the PDF stayed pending, and the
+      // 5-minute retry is the only other trigger — it stops when the app is
+      // backgrounded. Every backup now drains pending PDFs as well.
+      let pendingPdfPatientIds: string[] = [];
+      try {
+        const archives = await getLocalPatientImageArchives();
+        pendingPdfPatientIds = archives
+          .filter((archive: any) => Number(archive.imageCount || 0) > 0 &&
+            (!archive.driveFileId || String(archive.driveSourceStamp || "") !== String(archive.sourceStamp || "")))
+          .map((archive: any) => String(archive.patientId || "")).filter((id: string) => Boolean(id));
+      } catch {}
+      const pdfPatientIds = Array.from(new Set([...changedPatientIds, ...pendingPdfPatientIds]));
+      if (pdfPatientIds.length) {
+        await archiveEligiblePatientImages(onProgress, pdfPatientIds);
+        await uploadPatientImageArchivesToDrive(onProgress, pdfPatientIds);
       }
       // Process queued deletes even when other patients changed in the same
       // transaction; previously this path could leave deleted PDFs in Drive.

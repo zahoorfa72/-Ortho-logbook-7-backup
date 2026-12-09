@@ -30,7 +30,7 @@ export type Patient = {
   id: string; mrNo: string; name: string; gender: string; age: string;
   diagnosis: string; procedure: string; procedureII?: string; implant: string; implantII: string; implantId?: string; implantIIId?: string;
   address: string; fileName: string; photoUri: string; photos: string[]; date: string;
-  createdAt?: string; createdBy?: string; updatedAt?: string; updatedBy?: string;
+  createdAt?: string; createdBy?: string; createdByName?: string; updatedAt?: string; updatedBy?: string;
   operationCount?: number; // Nth-time operated (1 = first, 2 = 2nd time, ...)
   totalOperations?: number; // total ops on this same identity
   customData?: Record<string, string>;
@@ -70,6 +70,7 @@ const fromPatient = (r: any): Patient => {
     address: safeText(r.address), fileName: safeText(r.file_name),
     photoUri: photos[0] || "", photos,
     date: safeText(r.date), createdAt: safeText(r.created_at), createdBy: safeText(r.created_by),
+    createdByName: safeText(r.created_by_name),
     updatedAt: safeText(r.updated_at), updatedBy: safeText(r.updated_by),
     customData,
     hcvPlus: String(customData.hcvPlus || "").toLowerCase() === "true",
@@ -605,6 +606,13 @@ async function savePatient(p: Patient, editing: boolean) {
   const patientId = p.id || id();
   const photosJson = serializePhotos(p);
   const primaryPhoto = (Array.isArray(p.photos) && p.photos[0]) || p.photoUri || "";
+  // The display name of who added the patient, stored with the row so every
+  // phone can show it. The card used to resolve created_by (a local app user
+  // id) against the local users table, which never holds a staff member's
+  // account row on the admin's phone, so a staff-added patient showed no
+  // added-by tag anywhere but the staff phone.
+  let creatorName = "";
+  try { creatorName = String(db.getFirstSync<any>("SELECT name FROM users WHERE id=? LIMIT 1", [uid])?.name || ""); } catch {}
 
   if (editing) {
     const result = db.withTransactionSync(() => {
@@ -614,7 +622,7 @@ async function savePatient(p: Patient, editing: boolean) {
       restoreStock(hydratePatientImplants(patientId, fromPatient(old)), uid);
       validateImplants(p);
       db.runSync(
-        "UPDATE patients SET mr_no=?,name=?,gender=?,age=?,diagnosis=?,procedure=?,procedure_ii=?,implant=?,implant_ii=?,implant_id=?,implant_ii_id=?,address=?,file_name=?,photo_uri=?,photos_json=?,custom_data_json=?,date=?,updated_at=?,updated_by=? WHERE id=?",
+        "UPDATE patients SET mr_no=?,name=?,gender=?,age=?,diagnosis=?,procedure=?,procedure_ii=?,implant=?,implant_ii=?,implant_id=?,implant_ii_id=?,address=?,file_name=?,photo_uri=?,photos_json=?,custom_data_json=?,date=?,updated_at=?,updated_by=?,created_by_name=COALESCE(created_by_name,(SELECT name FROM users WHERE id=created_by LIMIT 1)) WHERE id=?",
         [p.mrNo, p.name, p.gender, p.age, p.diagnosis, p.procedure, p.procedureII || "", p.implant, p.implantII, p.implantId || null, p.implantIIId || null, p.address, p.fileName, primaryPhoto, photosJson, JSON.stringify((p as any).customData || {}), p.date, now, uid, patientId],
       );
       db.runSync(
@@ -639,8 +647,8 @@ async function savePatient(p: Patient, editing: boolean) {
   const created = db.withTransactionSync(() => {
     validateImplants(p);
     db.runSync(
-      "INSERT INTO patients (id,mr_no,name,gender,age,diagnosis,procedure,procedure_ii,implant,implant_ii,implant_id,implant_ii_id,address,file_name,photo_uri,photos_json,custom_data_json,date,created_at,created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-      [patientId, p.mrNo, p.name, p.gender, p.age, p.diagnosis, p.procedure, p.procedureII || "", p.implant, p.implantII, p.implantId || null, p.implantIIId || null, p.address, p.fileName, primaryPhoto, photosJson, JSON.stringify((p as any).customData || {}), p.date, now, uid],
+      "INSERT INTO patients (id,mr_no,name,gender,age,diagnosis,procedure,procedure_ii,implant,implant_ii,implant_id,implant_ii_id,address,file_name,photo_uri,photos_json,custom_data_json,date,created_at,created_by,created_by_name) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+      [patientId, p.mrNo, p.name, p.gender, p.age, p.diagnosis, p.procedure, p.procedureII || "", p.implant, p.implantII, p.implantId || null, p.implantIIId || null, p.address, p.fileName, primaryPhoto, photosJson, JSON.stringify((p as any).customData || {}), p.date, now, uid, creatorName],
     );
     db.runSync(
       "INSERT INTO patient_history (id,patient_id,user_id,action,snapshot_json,created_at) VALUES (?,?,?,?,?,?)",
@@ -828,7 +836,7 @@ export const api = {
       const pid = decodeURIComponent(normalizedPath.slice("/patients/".length));
       const me = await currentUserRow();
       if (!me || !pid) return null as any;
-      const baseColumns = "id,mr_no,name,gender,age,diagnosis,procedure,procedure_ii,implant,implant_ii,implant_id,implant_ii_id,address,file_name,photo_uri,photos_json,date,created_at,created_by,updated_at,updated_by,custom_data_json";
+      const baseColumns = "id,mr_no,name,gender,age,diagnosis,procedure,procedure_ii,implant,implant_ii,implant_id,implant_ii_id,address,file_name,photo_uri,photos_json,date,created_at,created_by,created_by_name,updated_at,updated_by,custom_data_json";
       // All active users may open any patient; edit/delete routes still enforce ownership.
       const row = db.getFirstSync<any>(`SELECT ${baseColumns} FROM patients WHERE id=? LIMIT 1`, [pid]);
       if (!row) return null as any;

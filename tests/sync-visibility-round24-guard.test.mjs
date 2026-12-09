@@ -62,9 +62,12 @@ test("B0 migration fixes the actor_id insert with changed_by/approved_by", () =>
   // contain it.
   const newBlock = migration.slice(migration.indexOf("$new$"), migration.indexOf("$new$;", migration.indexOf("$new$")));
   assert.doesNotMatch(newBlock, /actor_id/);
-  // The fix must refuse to run against a live function that does not carry
-  // the expected bad insert, instead of silently doing nothing.
-  assert.match(migration, /RAISE EXCEPTION 'Expected actor_id insert was not found in submit_change_request/);
+  // The fix must refuse to run against a live function that carries neither
+  // the expected bad insert nor the already-fixed insert, instead of
+  // silently doing nothing. (Hotfix d5d8850 made the migration idempotent:
+  // if the production hotfix already repaired the function, it no-ops.)
+  assert.match(migration, /ELSIF position\(v_new in v_definition\) > 0 THEN/);
+  assert.match(migration, /RAISE EXCEPTION 'Unexpected submit_change_request audit insert; inspect the live function before applying\./);
 });
 
 // 1b. B0 — the old migrations are never edited: the bad insert is still in
