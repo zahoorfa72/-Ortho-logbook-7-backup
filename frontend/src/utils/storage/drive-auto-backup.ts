@@ -50,6 +50,13 @@ function readSyncSuppressed(): boolean {
 }
 const BACKGROUND_SYNC_TASK = "ortho-logbook-drive-backup";
 const inFlightTables = new Set<string>();
+// Tables (re-)queued while an upload is in flight. They arrived after the
+// batch was taken, so they are NOT in the exported delta and must not be
+// cleared by the success path below. Deleting them left the change with no
+// queue entry and no timer, so the banner sat on "Backup waiting to upload"
+// until the next edit — exactly what happened after an admin approved a
+// staff-added patient while a backup was running.
+const requeuedDuringUpload = new Set<string>();
 let backgroundTaskRegistered = false;
 // While the app is backgrounded, runBackupAfterInteractions re-arms a 5 s
 // retry timer so a queued backup is not stranded. Left unbounded, that
@@ -153,6 +160,12 @@ function scheduleBackup(tableName?: string) {
     }
     retryAttempt = 0;
   }
+  // Remember tables that arrive while an upload is in flight: they have not
+  // been uploaded yet, so the success path must keep them queued.
+  if (uploading && addedNew && tableName) {
+    requeuedDuringUpload.add(tableName);
+    if (INVENTORY_RELATED_TABLES.has(tableName)) for (const related of INVENTORY_RELATED_TABLES) requeuedDuringUpload.add(related);
+  }
   if (!addedNew && timer) return;
   void persistPendingTables();
   if (!pendingTables.size || uploading) return;
@@ -209,6 +222,11 @@ async function runBackup(options: { verifyPatientPdfs?: boolean } = {}): Promise
   if (!getConnectedGoogleAccount()) await restoreGoogleAccountSilently();
   if (!getConnectedGoogleAccount()) {
     setDriveSyncState({ phase: "waiting", updates: pendingTables.size, message: "Backup waiting for Google Drive sign-in · changes are safe on this phone" });
+    // Do not strand the queue: without a timer the banner stays on
+    // "waiting" until the next edit or app restart. Retry in 60 s so a
+    // lapsed sign-in recovers by itself once the account is restored.
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => { timer = null; runBackupAfterInteractions(); }, 60000);
     return false;
   }
   // Suppression is checked here, once per upload attempt — never in the
@@ -259,7 +277,15 @@ async function runBackup(options: { verifyPatientPdfs?: boolean } = {}): Promise
     retryAttempt = 0;
     batch.forEach((name) => inFlightTables.delete(name));
     if (result?.skipped || result?.journalOnly || result?.completedAt) {
-      for (const name of batch) pendingTables.delete(name);
+      // Only clear what this run actually uploaded. A table re-queued while
+      // this upload was in flight is not in the exported delta: the batch
+      // was taken before it arrived. The old code deleted every batch name
+      // here, which dropped the re-queued change even though the comment
+      // above the success branch said never to clear it — the change then
+      // had no queue entry and no timer, so the backup sat on "waiting"
+      // until the next edit. Keep re-queued tables so the finally block
+      // below re-arms the timer for them.
+      for (const name of batch) if (!requeuedDuringUpload.has(name)) pendingTables.delete(name);
     } else {
       // A result with no skipped/journalOnly/completedAt marker is not a
       // confirmed upload. Re-queue the batch instead of silently dropping
@@ -267,6 +293,7 @@ async function runBackup(options: { verifyPatientPdfs?: boolean } = {}): Promise
       // and report success for data that never reached Drive.
       batch.forEach((name) => pendingTables.add(name));
     }
+    requeuedDuringUpload.clear();
     await persistPendingTables();
     const completedAt = result.completedAt ? new Date(result.completedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
     const successMessage = (result.baselineCreated ? "Monthly full backup uploaded and confirmed" : result.skipped ? "Drive backup already current - no changed records" : "Changed data uploaded to Google Drive") + (completedAt ? " - " + completedAt : "");
@@ -283,6 +310,9 @@ async function runBackup(options: { verifyPatientPdfs?: boolean } = {}): Promise
     return true;
   } catch (error) {
     batch.forEach((name) => { inFlightTables.delete(name); pendingTables.add(name); });
+    // Re-queued tables are still in pendingTables (never deleted), so the
+    // set can be cleared: they are queued normally again.
+    requeuedDuringUpload.clear();
     retryAttempt = Math.min(retryAttempt + 1, 6);
     await persistPendingTables();
     const details = error instanceof Error ? error.message : String(error || "Unknown error");

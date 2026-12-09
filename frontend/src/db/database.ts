@@ -54,7 +54,7 @@ export function initializeDatabase(options?: { skipInventoryReset?: boolean }) {
       gender TEXT, age TEXT, diagnosis TEXT, procedure TEXT, implant TEXT,
       implant_ii TEXT, implant_id TEXT, implant_ii_id TEXT, address TEXT, file_name TEXT, photo_uri TEXT,
       date TEXT NOT NULL, created_at TEXT NOT NULL, created_by TEXT,
-      updated_at TEXT, updated_by TEXT
+      created_by_name TEXT, updated_at TEXT, updated_by TEXT
     );
     CREATE TABLE IF NOT EXISTS procedures (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL UNIQUE);
     CREATE TABLE IF NOT EXISTS inventory_categories (
@@ -223,12 +223,24 @@ export function initializeDatabase(options?: { skipInventoryReset?: boolean }) {
     addColumn("patients", "photos_json", "TEXT");
     addColumn("patients", "custom_data_json", "TEXT");
     addColumn("patients", "created_by", "TEXT");
+    addColumn("patients", "created_by_name", "TEXT");
     addColumn("patients", "updated_at", "TEXT");
     addColumn("patients", "updated_by", "TEXT");
     addColumn("users", "recovery_code", "TEXT");
     addColumn("users", "role", "TEXT NOT NULL DEFAULT 'doctor'");
     addColumn("users", "can_edit_patients", "INTEGER NOT NULL DEFAULT 1");
     addColumn("users", "disabled", "INTEGER NOT NULL DEFAULT 0");
+    // Added-by name backfill: the patient card resolves the creator's name
+    // from the local users table, but a staff member's account row does not
+    // exist on the admin's phone (users never sync through Supabase), so a
+    // staff-added patient shows no added-by tag on any other phone. Store
+    // the display name with the patient row so it travels with the patient
+    // to every phone. Only rows with no name yet are filled, from whatever
+    // this phone can resolve; the name is a historical fact, so later
+    // renames deliberately do not rewrite it. Runs inside the suppressed
+    // migration pass, so it creates no approval requests; the next Drive
+    // journal carries the filled names to the other phones.
+    db.runSync("UPDATE patients SET created_by_name = (SELECT name FROM users WHERE users.id = patients.created_by LIMIT 1) WHERE (created_by_name IS NULL OR created_by_name = '') AND created_by IS NOT NULL AND created_by != ''");
     // One-time permission migration: existing staff accounts receive patient
     // add/edit permission, while later administrator permission changes remain intact.
     const staffPatientPermissionMigration = db.getFirstSync<any>(
@@ -735,7 +747,8 @@ function initializeOrthoSyncOutbox() {
       .map((name) => `NEW."${name}" IS NOT OLD."${name}"`)
       .join(" OR ");
     db.execSync(`
-      CREATE TRIGGER IF NOT EXISTS "ortho_sync_${safeName}_insert"
+      DROP TRIGGER IF EXISTS "ortho_sync_${safeName}_insert";
+      CREATE TRIGGER "ortho_sync_${safeName}_insert"
       AFTER INSERT ON "${table.name}" WHEN ${suppress}
       BEGIN
         INSERT INTO ortho_sync_outbox(entity_type,entity_id,operation,payload_json,created_at)
@@ -748,7 +761,8 @@ function initializeOrthoSyncOutbox() {
         INSERT INTO ortho_sync_outbox(entity_type,entity_id,operation,payload_json,created_at)
         VALUES('${table.name}',${keyExpression},'upsert',json_object(${newObject}),strftime('%Y-%m-%dT%H:%M:%fZ','now'));
       END;
-      CREATE TRIGGER IF NOT EXISTS "ortho_sync_${safeName}_delete"
+      DROP TRIGGER IF EXISTS "ortho_sync_${safeName}_delete";
+      CREATE TRIGGER "ortho_sync_${safeName}_delete"
       AFTER DELETE ON "${table.name}" WHEN ${suppress}
       BEGIN
         INSERT INTO ortho_sync_outbox(entity_type,entity_id,operation,payload_json,created_at)

@@ -76,6 +76,7 @@ type Patient = {
   date: string;
   createdAt?: string;
   createdBy?: string;
+  createdByName?: string;
   address: string;
   fileName: string;
   photos: string[];
@@ -1438,10 +1439,10 @@ export default function Logbook() {
                 ) : null}
                 <Text style={styles.mrNo}>{item.mrNo || "—"}</Text>
                 <Text style={styles.date}>{item.date}</Text>
-                {item.createdBy && (workspaceMemberNames[item.createdBy] || (item.createdBy === user?.id ? user?.name : "")) ? (
+                {item.createdBy && (item.createdByName || workspaceMemberNames[item.createdBy] || (item.createdBy === user?.id ? user?.name : "")) ? (
                   <View style={{ marginLeft: spacing.xs, maxWidth: 112, paddingHorizontal: spacing.sm, paddingVertical: 3, borderRadius: radius.pill, backgroundColor: colors.surfaceTertiary }}>
                     <Text numberOfLines={1} style={{ fontFamily: fontFamily.medium, fontSize: fontSize.xs, color: colors.onSurfaceSecondary }}>
-                      {workspaceMemberNames[item.createdBy] || user?.name}
+                      {item.createdByName || workspaceMemberNames[item.createdBy] || user?.name}
                     </Text>
                   </View>
                 ) : null}
