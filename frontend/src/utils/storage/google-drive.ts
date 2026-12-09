@@ -1277,7 +1277,6 @@ async function findPatientImagePdfFolder(): Promise<any | null> {
   // Patient PDFs stay separate from backup snapshots. Staff must use the
   // clinic-owned folder shared by the administrator; searching root first
   // could accidentally select a private folder made on a member's Google Drive.
-  const isAdmin = (await currentLocalDriveRole()) === "admin";
   const base = "name = '" + escapeDriveQuery(PATIENT_IMAGE_PDF_FOLDER) + "' and mimeType = '" + DRIVE_FOLDER_MIME + "' and trashed = false";
   // All staff connect the same clinic Google account. Its clinic-owned
   // folder is in that account's Drive root, not necessarily sharedWithMe.
