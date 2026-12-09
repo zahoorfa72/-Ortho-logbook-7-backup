@@ -1010,8 +1010,10 @@ async function createBackupData(filter: BackupFilter = { type: "all" }, onProgre
 }
 
 export async function exportBackup(password:string, filter: BackupFilter = { type: "all" }, options: { includePatientImages?: boolean } = {}):Promise<string>{
- // Phone/file backups omit patient report photos by default. Inventory bills remain included.
- const backup=await createBackupData(filter, undefined, undefined, undefined, undefined, options.includePatientImages === true, true, false, true);
+ // Patient report photos are included in encrypted phone/file backups by default,
+ // matching the Drive master. A caller may explicitly set includePatientImages:false
+ // only when a metadata-only export is intentionally required.
+ const backup=await createBackupData(filter, undefined, undefined, undefined, undefined, options.includePatientImages !== false, true, false, true);
  backup.filter = filter;
  const salt=await Crypto.getRandomBytesAsync(16);
  const nonce=await Crypto.getRandomBytesAsync(nacl.secretbox.nonceLength);
