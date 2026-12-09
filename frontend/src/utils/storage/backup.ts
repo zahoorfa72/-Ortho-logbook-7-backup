@@ -1319,28 +1319,20 @@ export async function exportIncrementalBackupData(changedTables: string[], onPro
  // Always diff against the local row cache when it exists. Mismatched baselineKey
  // must not force a full-table Changes upload on every open.
  const canDiff = !!previous && !!previous.tables;
- // Patient photos are maintained as separate per-patient PDFs. Legacy photo
- // signatures must never force the entire patient table into each incremental sync.
- // Do NOT force patientHistory into every incremental just because photo signatures exist.
- // That made every sync walk 1000+ history rows even when history did not change.
+ // Patient images are embedded into changed-patient backup payloads as well as
+ // uploaded as a browseable per-patient PDF. This protects a restore when a
+ // member device cannot yet reach the clinic-shared PDF folder.
+ // Do NOT force patientHistory into every incremental just because photo
+ // signatures exist; that would scan 1000+ history rows for unrelated edits.
  const tables = Array.from(new Set(requestedTables)).filter((name) => allowed.has(name));
  const backup = await createBackupData(
   { type: "all" }, onProgress, tables,
   canDiff ? previous!.tables.patients : undefined,
   canDiff && previous!.photoSources ? previous!.photoSources : undefined,
-  false,
   true,
-  // Patient images must never go into the Drive master/journal: they live
-  // in the separate per-patient PDFs uploaded by archiveEligiblePatientImages
-  // before this re-export. The old `true` here embedded local photo bytes
-  // for any patient whose PDF was not yet verified, which is exactly how
-  // patient images kept ending up in the Drive backup — and why it grew to
-  // 13+ MB. A patient whose PDF is still unverified now carries only its
-  // PDF reference (or empty photo fields); the photos stay on this phone
-  // and the next journal after the PDF verifies carries the reference.
+  true,
   false
- );
- // Sanitize before diff/cache generation too, so OCR text is not re-saved in the Drive baseline.
+ ); // Sanitize before diff/cache generation too, so OCR text is not re-saved in the Drive baseline.
  const sanitizedBackup = stripDriveOcrText(backup) as BackupData;
  Object.keys(backup).forEach((key) => delete (backup as any)[key]);
  Object.assign(backup, sanitizedBackup);
