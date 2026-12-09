@@ -11,7 +11,7 @@ import * as SecureStore from "expo-secure-store";
 import { queryClient } from "@/src/query-client";
 import { useAuth } from "@/src/auth/AuthContext";
 import { fontFamily, fontSize, makeStyles, radius, spacing, useTheme } from "@/src/theme";
-import { backupIncrementalToGoogleDrive, compactDriveMaster, connectGoogleAccount, disconnectGoogleAccount, getConnectedGoogleAccount, listGoogleDriveBackups, restoreGoogleDriveBackupById } from "@/src/utils/storage/google-drive";
+import { backupIncrementalToGoogleDrive, compactDriveMaster, connectGoogleAccount, disconnectGoogleAccount, getConnectedGoogleAccount, listGoogleDriveBackups, restoreGoogleDriveBackupById, restoreGoogleAccountSilently } from "@/src/utils/storage/google-drive";
 
  function filterBackupForPeriod(backup: any, type: "month" | "year", value: string) {
    const prefix = value.trim();
@@ -90,7 +90,12 @@ export default function BackupRestoreScreen() {
         if (clientId) setGoogleClientId(clientId);
         if (projectId) setGoogleCloudProjectId(projectId);
         setGoogleConfigSaved(Boolean(clientId));
-        setGoogleAccount(getConnectedGoogleAccount());
+        // Rehydrate the phone's saved Google session before showing "Not
+        // connected". getConnectedGoogleAccount() only reads the in-memory
+        // native user and can be null immediately after an app restart even
+        // when this phone has a valid previous Google sign-in.
+        const restoredEmail = await restoreGoogleAccountSilently();
+        setGoogleAccount(restoredEmail || getConnectedGoogleAccount());
         // Supabase owns all live multi-phone sync. Google Drive is used only
         // for backup snapshots and the separate patient-image PDF archive.
       } catch {}

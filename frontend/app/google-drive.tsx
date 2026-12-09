@@ -55,7 +55,7 @@ export default function GoogleDriveConnectionScreen() {
     try {
       const email = await connectGoogleAccount();
       setConnectedEmail(email);
-      setMessage("Checking whether the clinic-shared patient PDF folder is available…");
+      setMessage("Checking the clinic Google Drive account and patient PDF folder…");
       // Archive/upload first so the backup worker does not race the local PDF
       // generation. The folder lookup itself verifies the Google account has
       // access; an alternate Google address is valid when the owner shared it.
@@ -117,7 +117,7 @@ export default function GoogleDriveConnectionScreen() {
           <Ionicons name="logo-google" size={34} color={colors.brandPrimary} />
           <Text style={styles.title}>Connect this phone to Google Drive</Text>
           <Text style={styles.body}>
-            Patient images are saved as a PDF for each patient and uploaded to the clinic account's existing Patient Image PDFs folder. All staff phones connect the same clinic Google account. The images are also included in changed-patient backup data so they can be restored if a PDF upload is delayed.
+            Patient images are saved as a PDF for each patient and uploaded to the clinic account's existing Patient Image PDFs folder. Each staff phone must sign in once with the same clinic Google account the administrator uses; the administrator's phone authorization is not automatically copied to other phones. The images are also included in changed-patient backup data so they can be restored if a PDF upload is delayed.
           </Text>
         </View>
 
@@ -154,7 +154,7 @@ export default function GoogleDriveConnectionScreen() {
         <View style={styles.info}>
           <Text style={styles.infoTitle}>Important for patient PDFs</Text>
           <Text style={styles.infoText}>
-            Ortho Logbook uses one clinic Google Drive account across all staff phones. Select the exact same Google account that the administrator connected. Staff do not need individual folder shares or separate Drive permissions.
+            Ortho Logbook uses one clinic Google Drive account across all staff phones. On this phone, tap Connect Google account and select the exact same Google account that the administrator connected. This is a one-time authorization per phone; staff do not need individual folder shares or separate Drive permissions.
           </Text>
           <Text style={styles.infoText}>
             If Drive is disconnected, patient data and images remain on this phone. Reconnect the clinic Google account from this screen; pending PDFs will retry after connection is restored.

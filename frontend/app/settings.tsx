@@ -40,24 +40,10 @@ export default function SettingsScreen() {
           <View style={styles.headerBtn} />
         </View>
         <View style={{ padding: spacing.lg }}>
-          <Pressable
-            onPress={() => router.push("/google-drive" as any)}
-            style={styles.row}
-            testID="settings-connect-google-drive"
-          >
-            <View style={styles.rowIcon}>
-              <Ionicons name="logo-google" size={20} color={colors.brandPrimary} />
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.rowLabel}>Google Drive account</Text>
-              <Text style={styles.rowSub}>Connect, change, or disconnect the Google account used for patient PDFs</Text>
-            </View>
-            <Ionicons name="chevron-forward" size={20} color={colors.muted} />
-          </Pressable>
           <View style={styles.center}>
             <Ionicons name="cloud-outline" size={44} color={colors.brandPrimary} />
-            <Text style={styles.blockedTitle}>Google Drive connection</Text>
-            <Text style={styles.blockedSub}>Connect the Google account that matches your invited clinic email so patient-image PDFs can be uploaded to the clinic&apos;s shared Patient Image PDFs folder.</Text>
+            <Text style={styles.blockedTitle}>Clinic Google Drive</Text>
+            <Text style={styles.blockedSub}>Each phone must be authorized once with the same clinic Google account used by the administrator. The administrator's Google sign-in is not automatically transferred to staff phones.</Text>
           </View>
           <Pressable
             onPress={() => router.push("/google-drive" as any)}
@@ -68,8 +54,8 @@ export default function SettingsScreen() {
               <Ionicons name="logo-google" size={20} color={colors.brandPrimary} />
             </View>
             <View style={{ flex: 1 }}>
-              <Text style={styles.rowLabel}>Connect Google Drive</Text>
-              <Text style={styles.rowSub}>Authorize this phone to upload patient image PDFs and backup changes</Text>
+              <Text style={styles.rowLabel}>Connect clinic Google Drive</Text>
+              <Text style={styles.rowSub}>Select the same clinic Google account on this phone, or reconnect it</Text>
             </View>
             <Ionicons name="chevron-forward" size={20} color={colors.muted} />
           </Pressable>
