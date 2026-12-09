@@ -39,10 +39,27 @@ export default function SettingsScreen() {
           <Text style={styles.headerTitle}>Settings</Text>
           <View style={styles.headerBtn} />
         </View>
-        <View style={styles.center}>
-          <Ionicons name="lock-closed-outline" size={48} color={colors.muted} />
-          <Text style={styles.blockedTitle}>Administrator only</Text>
-          <Text style={styles.blockedSub}>Only administrators can access settings.</Text>
+        <View style={{ padding: spacing.lg }}>
+          <View style={styles.center}>
+            <Ionicons name="cloud-outline" size={44} color={colors.brandPrimary} />
+            <Text style={styles.blockedTitle}>Google Drive connection</Text>
+            <Text style={styles.blockedSub}>Connect the Google account that matches your invited clinic email so patient-image PDFs can be uploaded to the clinic's shared Patient Image PDFs folder.</Text>
+          </View>
+          <Pressable
+            onPress={() => router.push("/google-drive" as any)}
+            style={styles.row}
+            testID="settings-connect-google-drive"
+          >
+            <View style={styles.rowIcon}>
+              <Ionicons name="logo-google" size={20} color={colors.brandPrimary} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.rowLabel}>Connect Google Drive</Text>
+              <Text style={styles.rowSub}>Authorize this phone to upload patient image PDFs and backup changes</Text>
+            </View>
+            <Ionicons name="chevron-forward" size={20} color={colors.muted} />
+          </Pressable>
+          <Text style={styles.blockedSub}>Other Settings remain restricted to administrators.</Text>
         </View>
       </View>
     );
