@@ -12,7 +12,6 @@ import {
 import { setDriveSyncState, setDriveSyncRefreshHandler } from "@/src/utils/storage/drive-sync-status";
 import { storage } from "@/src/utils/storage";
 import { db } from "@/src/db/database";
-import { needsPatientImageDriveBackupUpgrade } from "@/src/utils/storage/backup";
 
 const DEBOUNCE_MS = 1800;
 const INVENTORY_DEBOUNCE_MS = 1200;
@@ -382,16 +381,6 @@ export function startAutomaticDriveBackup() {
     }
   }, 5 * 60 * 1000);
   void loadPendingTables().then(async () => {
-    // Old app versions stored only a patient-PDF reference in the Drive master.
-    // Schedule one patient-table refresh so the upgraded master also contains
-    // the image bytes; the v2 cache marker prevents repeating this on every open.
-    try {
-      if (await needsPatientImageDriveBackupUpgrade()) {
-        scheduleBackup("patients");
-      }
-    } catch (error) {
-      console.warn("[drive-auto-backup] patient-image baseline check deferred:", error);
-    }
     await persistPendingTables();
     if (pendingTables.size) scheduleBackup();
   });

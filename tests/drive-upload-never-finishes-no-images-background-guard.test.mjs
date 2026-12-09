@@ -39,12 +39,6 @@
 //      in the separate per-patient PDFs; a patient whose PDF is still
 //      unverified carries empty photo fields in the journal and the photos
 //      stay on the phone until the PDF verifies.
-//      RULE CHANGE (2026-12-09, user's direct commits on main): the user
-//      reversed this for the Drive master — patient images are now embedded
-//      in the incremental export and retained in the merged master by
-//      design (see test 1 below). The journal upload still strips them
-//      before upload. Supabase still never receives images (see the
-//      round-27 no-Supabase-images guard).
 //   4. Background uploads: the native Android foreground service already
 //      owns the transfer and keeps sending while the app is backgrounded.
 //      What spun forever was the JS side — runBackupAfterInteractions
@@ -74,26 +68,29 @@ const drive = readFileSync(join(root, "frontend/src/utils/storage/google-drive.t
 const autoBackup = readFileSync(join(root, "frontend/src/utils/storage/drive-auto-backup.ts"), "utf8");
 const sync = readFileSync(join(root, "frontend/src/utils/sync/supabase-local-sync.ts"), "utf8");
 
-// 1. RULE CHANGE (user's direct commits on main, 2026-12-09 14:21-14:43 PKT):
-// the incremental export now EMBEDS patient images into changed-patient
-// payloads (includePatientImages=true), reversing the PR #23 rule for the
-// export. The stated reason in the code is to protect a restore when a
-// member device cannot yet reach the clinic-shared PDF folder. The Drive
-// journal upload itself still strips photos before upload (both fast and
-// slow paths in google-drive.ts) — see the master-compaction guard — so
-// the Changes file on Drive still carries no patient photo bytes; images
-// reach the master through the one-time migration + merge retention.
-test("incremental export embeds patient images; journal upload still strips them", () => {
+// 1. The incremental (journal) export must never embed patient photos as a
+//    fallback for an unverified PDF.
+test("incremental export never embeds patient photos for unverified PDFs", () => {
   const incremental = backup.slice(backup.indexOf("export async function exportIncrementalBackupData"));
-  assert.match(incremental, /Patient images are embedded into changed-patient backup payloads/);
-  // createBackupData's positional args are (filter, onProgress, tables,
-  // previousPatientRows, previousPhotoSources, includePatientImages,
-  // includeAttachedImages, includeDriveFallbackForUnverifiedPdfs, ...).
-  // The incremental call passes true for includePatientImages.
-  assert.match(incremental, /const backup = await createBackupData\(\n  \{ type: "all" \}, onProgress, tables,\n  canDiff \? previous!\.tables\.patients : undefined,\n  canDiff && previous!\.photoSources \? previous!\.photoSources : undefined,\n  true,\n  true,\n  false,/);
+  assert.match(incremental, /Patient images must never go into the Drive master\/journal/);
+  assert.match(incremental, /false,\n  true,\n(?:  \/\/[^\n]*\n)+  false\n \);/);
   // The Drive upload path must still strip before stringifying the journal.
   assert.equal((drive.match(/stripPatientPhotosDeep\(allChanges\);\s*\n\s*pruneBackupPhotoAssets\(allChanges\);/g) || []).length, 2,
     "both journal upload paths should strip + prune before upload");
+  // No one-time migration may re-pack image bytes into the master.
+  assert.ok(!backup.includes("needsPatientImageDriveBackupUpgrade"),
+    "the image-inclusive baseline migration must be gone");
+  assert.ok(!backup.includes("patientImagePayloadVersion"),
+    "no v2 image-payload cache marker may remain");
+  assert.ok(!autoBackup.includes("needsPatientImageDriveBackupUpgrade"),
+    "auto-backup must not schedule an image-inclusive patient refresh");
+  // The master export must pass includePatientImages=false and diff against
+  // the local row cache.
+  const master = backup.slice(backup.indexOf("export async function exportUnencryptedBackupData"));
+  assert.match(master, /const cache = filter\.type === "all" \? await readDeltaCache\(\) : null;/);
+  assert.match(master, /cache\?\.tables\?\.patients,\n\s*cache\?\.photoSources,\n\s*false,/);
+  // Encrypted phone/file backups omit patient photos by default.
+  assert.match(backup, /options\.includePatientImages === true/);
 });
 
 // 2. Trash must not re-embed patient photos when images are excluded from

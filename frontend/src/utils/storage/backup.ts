@@ -457,7 +457,7 @@ async function getAllSyncPaged<T = any>(sql: string, args: any[] = [], pageSize 
  return rows;
 }
 
-async function createBackupData(filter: BackupFilter = { type: "all" }, onProgress?: (stage: string) => void, changedTables?: string[], previousPatientRows?: any[], previousPhotoSources?: Record<string, string>, includePatientImages = true, includeAttachedImages = true, includeDriveFallbackForUnverifiedPdfs = false, includeSensitiveSettings = false, patientImagePayloadAlreadyInBackup = false):Promise<BackupData>{
+async function createBackupData(filter: BackupFilter = { type: "all" }, onProgress?: (stage: string) => void, changedTables?: string[], previousPatientRows?: any[], previousPhotoSources?: Record<string, string>, includePatientImages = true, includeAttachedImages = true, includeDriveFallbackForUnverifiedPdfs = false, includeSensitiveSettings = false):Promise<BackupData>{
  initializeDatabase();
  if (includePatientImages && filter.type === "all" && (!changedTables || changedTables.includes("patients"))) await archiveEligiblePatientImages(onProgress);
  const localPatientArchives = await getLocalPatientImageArchives(); // metadata only; image PDFs are separate
@@ -581,46 +581,43 @@ async function createBackupData(filter: BackupFilter = { type: "all" }, onProgre
     }
    const photoRow = db.getFirstSync<any>("SELECT photo_uri,photos_json FROM patients WHERE id=?", [patientId]) || {};
    const patientWithPhotos = { ...patient, ...photoRow };
+   const sourceSignature = photoSourceSignature(patientWithPhotos);
    const previous = previousPatientsById.get(patientId);
    const archivedImage = archiveByPatientId.get(patientId);
-   const archiveMetadata = archivedImage
-     ? {
+   // Only replace live patient photos with a PDF reference when that PDF was
+   // explicitly synchronized to this exact saved patient revision. If the
+   // patient has since changed, keep the current photos in the master backup
+   // until an admin approves updating the separate Drive PDF.
+   if (archivedImage && String(archivedImage.patientUpdatedAt || "") === String(patient.updated_at || "")) {
+     embeddedPatients.push({
+       ...patient, photo_uri: "", photos_json: "",
        photo_archive_file_name: archivedImage.fileName,
        photo_archive_source_stamp: archivedImage.sourceStamp,
        photo_archived_at: archivedImage.archivedAt,
        photo_archive_image_count: archivedImage.imageCount,
-       ...(archivedImage.driveFileId && String(archivedImage.driveSourceStamp || "") === String(archivedImage.sourceStamp || "")
-         ? { photo_archive_drive_file_id: archivedImage.driveFileId }
-         : {}),
-     }
-     : {};
-   const currentArchiveStamp = String(archivedImage?.sourceStamp || "");
-   const previousArchiveStamp = String(previous?.photo_archive_source_stamp || "");
-   // The separate PDF is a second copy, not a substitute for image bytes in
-   // the Drive master. After the one-time image-inclusive baseline is committed,
-   // unchanged images can be omitted from later deltas. A changed image gets a
-   // new source stamp during archiveEligiblePatientImages and is embedded again.
-   const photoPayloadAlreadyCurrent =
-     patientImagePayloadAlreadyInBackup &&
-     changedTables?.includes("patients") === true &&
-     !!previous &&
-     currentArchiveStamp !== "" &&
-     previousArchiveStamp === currentArchiveStamp;
-
-   if (photoPayloadAlreadyCurrent) {
-     embeddedPatients.push({
-       ...patient, ...archiveMetadata, photo_uri: "", photos_json: "",
      });
+     patient.photo_uri = ""; patient.photos_json = "";
+     patientWithPhotos.photo_uri = ""; patientWithPhotos.photos_json = "";
+     photoRow.photo_uri = ""; photoRow.photos_json = "";
+     continue;
+   }
+   if (changedTables?.includes("patients") && patientId && previous &&
+       previousPhotoSources?.[patientId] === sourceSignature) {
+     // For incremental sync, unchanged original photo bytes are already in the
+     // confirmed master. Keep row metadata for diff/deletion detection, but do
+     // not read or duplicate every unchanged image into the new delta.
+     embeddedPatients.push({...patient, photo_uri: "", photos_json: ""});
+   } else if (!changedTables?.includes("patients") && patientId && previous &&
+       previousPhotoSources?.[patientId] === sourceSignature &&
+       typeof previous.photos_json === "string") {
+     // A full export may reuse a confirmed portable copy when available.
+     embeddedPatients.push({...patient, photo_uri: previous.photo_uri || "", photos_json: previous.photos_json});
    } else {
      onProgress?.("Reading original patient photos… " + (i + 1) + "/" + patients.length);
-     const portable = await embedPatientPhotos(
-       patientWithPhotos,
-       compressedPhotoCache,
-       onProgress,
-       "patient " + (i + 1) + "/" + patients.length,
-     );
-     embeddedPatients.push({ ...portable, ...archiveMetadata });
+     embeddedPatients.push(await embedPatientPhotos(patientWithPhotos, compressedPhotoCache, onProgress, "patient " + (i + 1) + "/" + patients.length));
      onProgress?.("Patient photos prepared " + (i + 1) + "/" + patients.length);
+     // Yield after each patient so progress updates and Back remain responsive
+     // on phones with large reports.
      await new Promise<void>((resolve) => setTimeout(resolve, 0));
    }
    // Drop the raw base64/photo JSON from the source row immediately after the
@@ -1009,10 +1006,8 @@ async function createBackupData(filter: BackupFilter = { type: "all" }, onProgre
 }
 
 export async function exportBackup(password:string, filter: BackupFilter = { type: "all" }, options: { includePatientImages?: boolean } = {}):Promise<string>{
- // Patient report photos are included in encrypted phone/file backups by default,
- // matching the Drive master. A caller may explicitly set includePatientImages:false
- // only when a metadata-only export is intentionally required.
- const backup=await createBackupData(filter, undefined, undefined, undefined, undefined, options.includePatientImages !== false, true, false, true);
+ // Phone/file backups omit patient report photos by default. Inventory bills remain included.
+ const backup=await createBackupData(filter, undefined, undefined, undefined, undefined, options.includePatientImages === true, true, false, true);
  backup.filter = filter;
  const salt=await Crypto.getRandomBytesAsync(16);
  const nonce=await Crypto.getRandomBytesAsync(nacl.secretbox.nonceLength);
@@ -1026,15 +1021,14 @@ export async function exportBackup(password:string, filter: BackupFilter = { typ
 export async function exportUnencryptedBackupData(filter: BackupFilter = { type: "all" }, onProgress?: (stage: string) => void): Promise<BackupData> {
  // Keep the backup as structured data so Drive can serialize it in bounded
  // chunks instead of constructing one potentially oversized JSON string.
- // Full Drive master snapshots are the restore source for the clinic.
- // Include patient image bytes even when a separate per-patient PDF is verified.
+ const cache = filter.type === "all" ? await readDeltaCache() : null;
  const backup = await createBackupData(
    filter,
    onProgress,
    undefined,
-   undefined,
-   undefined,
-   true,
+   cache?.tables?.patients,
+   cache?.photoSources,
+   false,
    true,
    false,
  );
@@ -1053,7 +1047,7 @@ export async function exportUnencryptedBackup(filter: BackupFilter = { type: "al
 const DELTA_CACHE_PATH = (LegacyFileSystem.documentDirectory || LegacyFileSystem.cacheDirectory || "") + "ortho-drive-delta-cache-v1.json";
 let pendingDeltaCacheText: string | null = null;
 
-type DriveDeltaCache = { baselineKey: string; tables: Record<string, any>; photoSources?: Record<string, string>; patientImagePayloadVersion?: number };
+type DriveDeltaCache = { baselineKey: string; tables: Record<string, any>; photoSources?: Record<string, string> };
 
 async function readDeltaCache(): Promise<DriveDeltaCache | null> {
  try {
@@ -1064,12 +1058,6 @@ async function readDeltaCache(): Promise<DriveDeltaCache | null> {
   if (!parsed || typeof parsed.baselineKey !== "string" || !parsed.tables || typeof parsed.tables !== "object") return null;
   return parsed;
  } catch { return null; }
-}
-
-/** True until a confirmed Drive baseline contains patient image bytes. */
-export async function needsPatientImageDriveBackupUpgrade(): Promise<boolean> {
- const cache = await readDeltaCache();
- return !cache || Number(cache.patientImagePayloadVersion || 0) < 2;
 }
 
 export async function commitIncrementalSnapshotCache(baselineKey?: string): Promise<void> {
@@ -1144,24 +1132,36 @@ function stripPatientPhotoPayload(row: any): any {
 }
 
 // Strip patient photo fields recursively, but retain inventory bills/documents.
+// This MUTATES `value` in place and returns it, so bare calls in the Drive
+// merge and journal-upload paths actually strip. The previous pure version
+// built a new object that those call sites discarded, so the strip silently
+// did nothing and patient photo bytes kept reaching the Drive master and
+// journal — one reason the Changes file grew so large. Callers that assign
+// the return value keep working: the same (now stripped) object is returned.
 export function stripPatientPhotosDeep(value: any, key = ""): any {
- if (Array.isArray(value)) return value.map((item) => stripPatientPhotosDeep(item));
+ if (Array.isArray(value)) {
+  for (let i = 0; i < value.length; i++) value[i] = stripPatientPhotosDeep(value[i]);
+  return value;
+ }
  if (!value || typeof value !== "object") {
   if (BACKUP_NESTED_JSON_KEYS.has(key.toLowerCase()) && typeof value === "string") {
    try { return JSON.stringify(stripPatientPhotosDeep(JSON.parse(value))); } catch {}
   }
   return value;
  }
- const output: Record<string, any> = {};
- for (const [childKey, child] of Object.entries(value)) {
+ for (const childKey of Object.keys(value)) {
   const normalized = childKey.toLowerCase();
-  if (normalized === "photo_uri" || normalized === "photouri" || normalized === "photos_json" || normalized === "photos") continue;
-  if (BACKUP_NESTED_JSON_KEYS.has(normalized) && typeof child === "string") {
-   try { output[childKey] = JSON.stringify(stripPatientPhotosDeep(JSON.parse(child))); continue; } catch {}
+  if (normalized === "photo_uri" || normalized === "photouri" || normalized === "photos_json" || normalized === "photos") {
+   delete value[childKey];
+   continue;
   }
-  output[childKey] = stripPatientPhotosDeep(child, childKey);
+  const child = value[childKey];
+  if (BACKUP_NESTED_JSON_KEYS.has(normalized) && typeof child === "string") {
+   try { value[childKey] = JSON.stringify(stripPatientPhotosDeep(JSON.parse(child))); continue; } catch {}
+  }
+  value[childKey] = stripPatientPhotosDeep(child, childKey);
  }
- return output;
+ return value;
 }
 
 const BACKUP_IMAGE_KEYS = new Set(["photo_uri", "photouri", "photos_json", "photos", "bill_image", "bill_files_json", "media_uri"]);
@@ -1327,28 +1327,29 @@ export async function exportIncrementalBackupData(changedTables: string[], onPro
  }
  const requestedTables = Array.from(requestedSet);
  const previous = await readDeltaCache();
- // Previous backups may contain only per-patient PDF references. Re-pack the
- // complete patient table once so the main Drive backup also contains images.
- const patientImagePayloadAlreadyInBackup = Number(previous?.patientImagePayloadVersion || 0) >= 2;
  // Always diff against the local row cache when it exists. Mismatched baselineKey
  // must not force a full-table Changes upload on every open.
  const canDiff = !!previous && !!previous.tables;
- const forcePatientImageBaseline = !patientImagePayloadAlreadyInBackup;
- // Patient images are embedded into changed-patient backup payloads as well as
- // uploaded as a browseable per-patient PDF. This protects a restore when a
- // member device cannot yet reach the clinic-shared PDF folder.
- // Do NOT force patientHistory into every incremental just because photo
- // signatures exist; that would scan 1000+ history rows for unrelated edits.
+ // Patient photos are maintained as separate per-patient PDFs. Legacy photo
+ // signatures must never force the entire patient table into each incremental sync.
+ // Do NOT force patientHistory into every incremental just because photo signatures exist.
+ // That made every sync walk 1000+ history rows even when history did not change.
  const tables = Array.from(new Set(requestedTables)).filter((name) => allowed.has(name));
  const backup = await createBackupData(
   { type: "all" }, onProgress, tables,
   canDiff ? previous!.tables.patients : undefined,
   canDiff && previous!.photoSources ? previous!.photoSources : undefined,
-  true,
-  true,
   false,
-  false,
-  patientImagePayloadAlreadyInBackup
+  true,
+  // Patient images must never go into the Drive master/journal: they live
+  // in the separate per-patient PDFs uploaded by archiveEligiblePatientImages
+  // before this re-export. The old `true` here embedded local photo bytes
+  // for any patient whose PDF was not yet verified, which is exactly how
+  // patient images kept ending up in the Drive backup — and why it grew to
+  // 13+ MB. A patient whose PDF is still unverified now carries only its
+  // PDF reference (or empty photo fields); the photos stay on this phone
+  // and the next journal after the PDF verifies carries the reference.
+  false
  ); // Sanitize before diff/cache generation too, so OCR text is not re-saved in the Drive baseline.
  const sanitizedBackup = stripDriveOcrText(backup) as BackupData;
  Object.keys(backup).forEach((key) => delete (backup as any)[key]);
@@ -1409,14 +1410,6 @@ export async function exportIncrementalBackupData(changedTables: string[], onPro
    // complete table snapshot. This is slower once but remains restorable.
    nextTables[table] = currentRows.map((row) => stripBackupCacheRow(row));
    if (canDiff) fullTables.push(table);
-   continue;
-  }
-  if (table === "patients" && forcePatientImageBaseline) {
-   // Old master/journal files may contain only PDF references. Replace the
-   // patient table once with image-inclusive rows before storing the v2 cache.
-   (backup as any)[table] = currentRows;
-   nextTables[table] = currentRows.map((row) => stripBackupCacheRow(row));
-   fullTables.push(table);
    continue;
   }
   const oldById = new Map<string, any>();
@@ -1494,7 +1487,7 @@ export async function exportIncrementalBackupData(changedTables: string[], onPro
  // Changed rows can omit unchanged attached images. Keep only assets referenced by this delta.
  pruneBackupPhotoAssets(backup);
  // Do not persist the new baseline until the upload succeeds.
- pendingDeltaCacheText = JSON.stringify({ baselineKey, tables: nextTables, photoSources: nextPhotoSources, patientImagePayloadVersion: 2 });
+ pendingDeltaCacheText = JSON.stringify({ baselineKey, tables: nextTables, photoSources: nextPhotoSources });
  return backup;
 }
 
@@ -1527,7 +1520,7 @@ export async function prepareIncrementalSnapshotCacheFromBackupData(baselineKey:
  }
  tables.branding = (backup as any).branding ?? null;
  tables.appSettings = (backup as any).appSettings ?? null;
- pendingDeltaCacheText = JSON.stringify({ baselineKey, tables, photoSources, patientImagePayloadVersion: 2 });
+ pendingDeltaCacheText = JSON.stringify({ baselineKey, tables, photoSources });
 }
 
 function parseHeader(text:string):any{
