@@ -84,6 +84,28 @@ async function getPreferredWorkspaceMembership(userId: string, cachedWorkspaceId
 }
 
 /**
+ * Distinguish a temporary Supabase/network outage from a genuinely revoked
+ * refresh token. Supabase may return fetch errors, 429s or 5xx responses
+ * while the locally persisted session is still valid. Those must never cause
+ * the app to sign the user out or discard the cached workspace.
+ */
+function isTransientSupabaseFailure(error: any): boolean {
+  const status = Number(error?.status ?? error?.statusCode ?? error?.cause?.status ?? 0);
+  if (status === 0 || status === 408 || status === 425 || status === 429 || status >= 500) return true;
+  const message = String(error?.message || error || "");
+  return error instanceof TypeError ||
+    /network request failed|failed to fetch|fetch failed|load failed|network error|timed? ?out|timeout|temporarily unavailable|connection (?:lost|refused|reset)|socket hang up|econnreset|enotfound|eai_again/i.test(message);
+}
+
+function isInvalidSupabaseSession(error: any): boolean {
+  const status = Number(error?.status ?? error?.statusCode ?? 0);
+  const code = String(error?.code || error?.name || "").toLowerCase();
+  const message = String(error?.message || error || "").toLowerCase();
+  return status === 400 || status === 401 ||
+    /invalid_refresh_token|refresh_token_not_found|session_not_found|invalid_grant|authsessionmissingerror/.test(code + " " + message);
+}
+
+/**
  * Return a server-verified Supabase user for this device. getSession() only
  * reads the persisted local session; it does not prove that the access token
  * is still valid. Verify it, refresh expired tokens, and only then fall back
@@ -110,8 +132,8 @@ async function ensureCloudUser(emailInput: string, password?: string): Promise<a
       return verified.data.user;
     }
     const verifyError = verified.error;
-    if (verifyError && /network request failed|failed to fetch|network error|timed? ?out|connection (?:lost|refused|reset)/i.test(verifyError.message || "")) {
-      throw new Error("Supabase is temporarily unreachable. Your saved cloud session and local data were preserved. Reconnect to the internet and retry.");
+    if (verifyError && isTransientSupabaseFailure(verifyError)) {
+      throw new Error("Supabase is temporarily unavailable (HTTP " + String(verifyError.status || "network") + "). Your saved cloud session, workspace and local data were preserved. Automatic sync will retry.");
     }
 
     const refreshed = await supabase.auth.refreshSession();
@@ -119,9 +141,13 @@ async function ensureCloudUser(emailInput: string, password?: string): Promise<a
         String(refreshed.data.user.email || "").trim().toLowerCase() === email) {
       return refreshed.data.user;
     }
-    if (refreshed.error && /network request failed|failed to fetch|network error|timed? ?out|connection (?:lost|refused|reset)/i.test(refreshed.error.message || "")) {
-      throw new Error("Supabase token refresh is waiting for a network connection. Your local data was preserved; retry when online.");
+    if (refreshed.error && isTransientSupabaseFailure(refreshed.error)) {
+      throw new Error("Supabase token refresh is temporarily unavailable. Your saved cloud session, workspace and local data were preserved. Automatic sync will retry.");
     }
+    if (refreshed.error && !isInvalidSupabaseSession(refreshed.error)) {
+      throw new Error("Supabase could not verify the saved session: " + refreshed.error.message + ". The session and local data were preserved for retry.");
+    }
+    // Only an explicit invalid/expired refresh token should clear auth state.
     await supabase.auth.signOut();
     current = null;
   }
