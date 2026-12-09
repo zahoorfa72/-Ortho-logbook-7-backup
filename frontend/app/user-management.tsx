@@ -10,7 +10,11 @@ import { Field } from "@/src/components/Field";
 import { PrimaryButton } from "@/src/components/PrimaryButton";
 import { useToast } from "@/src/components/toast";
 import { useAuth } from "@/src/auth/AuthContext";
-import { inviteOrthoLocalUser, setOrthoLocalUserActive, updateOrthoLocalUserPermissions, resetOrthoCloudMemberPassword, deleteOrthoCloudMember, resolveOrthoWorkspaceId } from "@/src/auth/supabase-auth";
+import {
+  inviteOrthoLocalUser, setOrthoLocalUserActive, updateOrthoLocalUserPermissions,
+  resetOrthoCloudMemberPassword, deleteOrthoCloudMember, resolveOrthoWorkspaceId,
+  isClinicWorkspaceOwner, listAdminAccountSignupRequests, reviewAdminAccountSignupRequest,
+} from "@/src/auth/supabase-auth";
 import { storage } from "@/src/utils/storage";
 import { approveOrthoWorkspaceInvitation, listOrthoPendingInvitations, listOrthoWorkspaceMembers } from "@/src/utils/sync/supabase-sync";
 import { api } from "@/src/api/client";
@@ -72,6 +76,37 @@ export default function UserManagement() {
     queryFn: () => listOrthoPendingInvitations(cloudWorkspaceId),
     enabled: user?.role === "admin" && Boolean(cloudWorkspaceId),
     staleTime: 30_000,
+  });
+
+  // Only the original clinic-workspace creator can see or approve requests to
+  // create another admin account. The server repeats this ownership check.
+  const clinicOwnerQuery = useQuery({
+    queryKey: ["ortho-clinic-workspace-owner"],
+    queryFn: isClinicWorkspaceOwner,
+    enabled: user?.role === "admin",
+    staleTime: 30_000,
+  });
+  const adminSignupRequestsQuery = useQuery({
+    queryKey: ["ortho-admin-signup-requests"],
+    queryFn: listAdminAccountSignupRequests,
+    enabled: user?.role === "admin" && clinicOwnerQuery.data === true,
+    refetchInterval: 15_000,
+  });
+  const reviewAdminSignup = useMutation({
+    mutationFn: (input: { requestId: string; decision: "approve" | "reject" }) =>
+      reviewAdminAccountSignupRequest(input.requestId, input.decision),
+    onSuccess: (status, input) => {
+      qc.invalidateQueries({ queryKey: ["ortho-admin-signup-requests"] });
+      toast(
+        status === "approved"
+          ? "Administrator request approved. The applicant can now request their Supabase OTP."
+          : status === "expired"
+            ? "This administrator request had expired."
+            : "Administrator request declined. No OTP can be sent for it.",
+        status === "approved" ? "success" : "info",
+      );
+    },
+    onError: (error: any) => toast(error?.message || "Could not review administrator request.", "error"),
   });
 
   const { data = [], isLoading } = useQuery({
@@ -235,6 +270,51 @@ export default function UserManagement() {
       </View>
 
       <KeyboardAwareScrollView contentContainerStyle={{ padding: spacing.lg, paddingBottom: insets.bottom + spacing.xl }} keyboardShouldPersistTaps="handled">
+        {clinicOwnerQuery.data === true ? (
+          <>
+            <Text style={styles.section}>New administrator requests</Text>
+            <Text style={styles.meta}>Only the clinic workspace owner can approve these requests. The applicant cannot receive a Supabase OTP or become an administrator until approval is granted.</Text>
+            {adminSignupRequestsQuery.isLoading ? <Text style={styles.meta}>Checking administrator requests…</Text> : null}
+            {(adminSignupRequestsQuery.data || [])
+              .filter((request) => request.status === "pending" || request.status === "approved")
+              .map((request) => (
+                <View key={request.id} style={styles.card}>
+                  <Text style={styles.name}>{request.display_name || request.email}</Text>
+                  <Text style={styles.meta}>{request.email}</Text>
+                  <Text style={styles.meta}>
+                    {request.status === "approved" ? "Approved · OTP may now be requested" : "Waiting for your approval"} · Expires {new Date(request.expires_at).toLocaleString()}
+                  </Text>
+                  {request.status === "pending" ? (
+                    <View style={styles.actions}>
+                      <Pressable
+                        onPress={() => reviewAdminSignup.mutate({ requestId: request.id, decision: "approve" })}
+                        disabled={reviewAdminSignup.isPending}
+                        style={styles.actionBtn}
+                        testID={"approve-admin-signup-" + request.id}
+                      >
+                        <Ionicons name="checkmark-circle-outline" size={16} color={colors.brandPrimary} />
+                        <Text style={styles.actionText}>Approve & allow OTP</Text>
+                      </Pressable>
+                      <Pressable
+                        onPress={() => reviewAdminSignup.mutate({ requestId: request.id, decision: "reject" })}
+                        disabled={reviewAdminSignup.isPending}
+                        style={styles.actionBtn}
+                        testID={"reject-admin-signup-" + request.id}
+                      >
+                        <Ionicons name="close-circle-outline" size={16} color={colors.error} />
+                        <Text style={[styles.actionText, { color: colors.error }]}>Reject</Text>
+                      </Pressable>
+                    </View>
+                  ) : null}
+                </View>
+              ))}
+            {adminSignupRequestsQuery.isError ? <Text style={styles.meta}>Could not load owner approval requests. Reopen this screen or refresh the connection.</Text> : null}
+            {!adminSignupRequestsQuery.isLoading && !(adminSignupRequestsQuery.data || []).some((request) => request.status === "pending" || request.status === "approved") ? (
+              <Text style={styles.meta}>No pending administrator requests.</Text>
+            ) : null}
+          </>
+        ) : null}
+
         <Text style={styles.section}>Create user</Text>
         <Field label="Name" value={name} onChangeText={setName} placeholder="Dr. Name" testID="user-name" />
         <Field label="Email" value={email} onChangeText={setEmail} placeholder="staff@hospital.com" autoCapitalize="none" keyboardType="email-address" testID="user-email" />
