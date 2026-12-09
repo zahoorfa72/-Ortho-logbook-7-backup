@@ -20,10 +20,15 @@ BEGIN
   v_definition := pg_get_functiondef(
     'ortho_logbook.submit_change_request(uuid,uuid,text,text,text,jsonb,bigint,text)'::regprocedure
   );
-  IF position(v_old in v_definition) = 0 THEN
-    RAISE EXCEPTION 'Expected actor_id insert was not found in submit_change_request; inspect the live function before applying.';
+  IF position(v_old in v_definition) > 0 THEN
+    v_definition := replace(v_definition, v_old, v_new);
+    EXECUTE v_definition;
+  ELSIF position(v_new in v_definition) > 0 THEN
+    -- Already repaired by a direct production hotfix: make the migration
+    -- safe to apply later and keep local/remote migration history aligned.
+    NULL;
+  ELSE
+    RAISE EXCEPTION 'Unexpected submit_change_request audit insert; inspect the live function before applying.';
   END IF;
-  v_definition := replace(v_definition, v_old, v_new);
-  EXECUTE v_definition;
 END
 $fix$;
