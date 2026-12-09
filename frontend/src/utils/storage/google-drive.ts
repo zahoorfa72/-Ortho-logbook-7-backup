@@ -96,6 +96,29 @@ export async function connectGoogleAccount() {
     if (!current?.user?.email) throw new Error("Google account was not returned.");
     await storage.secureSet("ortho_drive_account_email", current.user.email);
     await storage.secureSet(DRIVE_SCOPE_VERSION_KEY, DRIVE_SCOPE_VERSION);
+
+    // When the clinic owner connects Drive, retry folder sharing for existing
+    // local members as well as new invitations. Earlier attempts may have
+    // been deferred because the owner had not connected Google Drive yet.
+    if ((await currentLocalDriveRole()) === "admin") {
+      try {
+        const members = db.getAllSync<any>(
+          "SELECT email,role,can_edit_patients FROM users WHERE disabled=0 AND lower(role)<>'admin' AND email IS NOT NULL AND trim(email)<>''",
+        );
+        for (const member of members) {
+          try {
+            await sharePatientImagePdfFolderWithEmail(
+              String(member.email),
+              Number(member.can_edit_patients ?? 0) === 1,
+            );
+          } catch (shareError) {
+            console.warn("[drive-patient-pdf] existing member folder share will need retry:", member.email, shareError);
+          }
+        }
+      } catch (shareError) {
+        console.warn("[drive-patient-pdf] existing member folder sharing pass deferred:", shareError);
+      }
+    }
     return current.user.email;
   } catch (error: any) {
     if (error?.code === statusCodes.PLAY_SERVICES_NOT_AVAILABLE) {
