@@ -240,7 +240,13 @@ export function initializeDatabase(options?: { skipInventoryReset?: boolean }) {
     // renames deliberately do not rewrite it. Runs inside the suppressed
     // migration pass, so it creates no approval requests; the next Drive
     // journal carries the filled names to the other phones.
-    db.runSync("UPDATE patients SET created_by_name = (SELECT name FROM users WHERE users.id = patients.created_by LIMIT 1) WHERE (created_by_name IS NULL OR created_by_name = '') AND created_by IS NOT NULL AND created_by != ''");
+    // Only touch rows whose creator name actually resolves in the local
+    // users table. Staff-added patients have no row there (user rows never
+    // sync), so the subquery returned NULL and the row matched this WHERE
+    // clause on every open — an init-time write that never completed, and
+    // (via the Drive change listener) a needless backup trigger on every
+    // launch. With the EXISTS clause the backfill finishes in one pass.
+    db.runSync("UPDATE patients SET created_by_name = (SELECT name FROM users WHERE users.id = patients.created_by LIMIT 1) WHERE (created_by_name IS NULL OR created_by_name = '') AND created_by IS NOT NULL AND created_by != '' AND EXISTS (SELECT 1 FROM users WHERE users.id = patients.created_by AND COALESCE(name, '') != '')");
     // One-time permission migration: existing staff accounts receive patient
     // add/edit permission, while later administrator permission changes remain intact.
     const staffPatientPermissionMigration = db.getFirstSync<any>(
