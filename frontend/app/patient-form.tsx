@@ -1446,7 +1446,15 @@ export default function PatientForm() {
     setPhotoBusy(true);
     try {
       const patientId = String(id || p.id || "unsaved-patient");
-      const uri = await createPatientImagePdfFile({ id: patientId, name: p.name, mrNo: p.mrNo }, p.photos);
+      // Photos imported from a downloaded Drive PDF already carry the
+      // name/MR header in their pixels; pass them so the share PDF does
+      // not stamp the header a second time on those pages.
+      let importedUris: string[] = [];
+      try {
+        const parsed = JSON.parse(p.customData?.drivePatientImportedImageUris || "[]");
+        if (Array.isArray(parsed)) importedUris = parsed.filter((x: any) => typeof x === "string");
+      } catch {}
+      const uri = await createPatientImagePdfFile({ id: patientId, name: p.name, mrNo: p.mrNo }, p.photos, importedUris);
       if (!(await Sharing.isAvailableAsync())) throw new Error("PDF sharing is not available on this device.");
       await Sharing.shareAsync(uri, { mimeType: "application/pdf", UTI: "com.adobe.pdf", dialogTitle: "Save " + String(p.name || "Patient") + " image PDF" });
       toast("Patient image PDF created and verified.", "success");
