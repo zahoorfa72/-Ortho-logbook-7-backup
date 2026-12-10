@@ -2064,6 +2064,10 @@ export async function downloadPatientImageArchiveForPatient(
       sourceStamp: String(remote.appProperties?.orthoSourceStamp || local?.sourceStamp || ""),
       archivedAt: String(remote.modifiedTime || local?.archivedAt || new Date().toISOString()),
       imageCount: Number(remote.appProperties?.orthoImageCount ?? (local ? local.imageCount : -1)), driveFileId: String(remote.id),
+      // The downloaded PDF is confirmed current on Drive: record its stamp
+      // so the uploader does not treat it as stale and re-upload it as a
+      // second PDF after the download.
+      driveSourceStamp: String(remote.appProperties?.orthoSourceStamp || local?.driveSourceStamp || ""),
     }, result.uri);
     const installed = await getPatientImageArchive(patientId);
     if (!installed?.localUri) throw new Error("The patient PDF was downloaded, but the verified phone copy could not be found.");
