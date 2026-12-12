@@ -1829,6 +1829,23 @@ export default function PatientForm() {
         index === editingPhotoIndex ? permanent : value
       );
       const updatedPhotoUri = updatedPhotos[0] || p.photoUri || "";
+      // If the edited photo was imported from a downloaded Drive PDF, it
+      // already carries the name/border in its pixels. Carry that marker to
+      // the new file URI, otherwise the next PDF edit would stamp the name
+      // and border a second time on this image.
+      let importedUris: string[] = [];
+      try {
+        const parsed = JSON.parse(p.customData?.drivePatientImportedImageUris || "[]");
+        if (Array.isArray(parsed)) importedUris = parsed.filter((x: any) => typeof x === "string");
+      } catch {}
+      const replacedUri = p.photos[editingPhotoIndex] || editingPhotoOriginal || "";
+      const updatedImportedUris = importedUris.map((uri) =>
+        uri === replacedUri || uri === editingPhotoOriginal ? permanent : uri
+      );
+      const customData = {
+        ...(p.customData || {}),
+        drivePatientImportedImageUris: JSON.stringify(updatedImportedUris),
+      };
 
       // For an existing patient, persist the photo change immediately. Previously
       // this only called setP(), so leaving the patient screen before tapping the
@@ -1839,6 +1856,7 @@ export default function PatientForm() {
           ...p,
           photos: updatedPhotos,
           photoUri: updatedPhotoUri,
+          customData,
         });
       }
 
@@ -1848,6 +1866,7 @@ export default function PatientForm() {
           index === editingPhotoIndex ? permanent : value
         ),
         photoUri: updatedPhotoUri,
+        customData,
       }));
       if (isEdit && id) {
         triggerAutomaticDriveBackup("patients");
