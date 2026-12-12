@@ -176,8 +176,15 @@ async function stampFor(id: string, name: string, mrNo: string, createdAt: strin
 // the header is SKIPPED for images that are themselves rendered PDF pages
 // (they already carry the header in their pixels). A v3 stamp can only come
 // from a build with the skip rule, so it also marks a healed PDF.
+// v4 goes one step further: an imported page image is embedded as a PLAIN
+// full page — no header, no border/frame, no padding — because the render
+// already contains all of those. v3 still wrapped it in the bordered frame,
+// so every download -> add image -> rebuild cycle added one more border
+// (frame inside a frame). Any set containing an imported image stamps v4,
+// so v2/v3-era PDFs rebuild exactly once into the plain-page layout.
 const PDF_LAYOUT_V2 = "patient-image-pdf-layout-v2";
 const PDF_LAYOUT_V3 = "patient-image-pdf-layout-v3";
+const PDF_LAYOUT_V4 = "patient-image-pdf-layout-v4";
 
 // The URIs the Drive-PDF download flow recorded in the patient's customData
 // (`drivePatientImportedImageUris`): photos that are rendered pages of a
@@ -190,6 +197,26 @@ function parseImportedImageUris(customDataJson: unknown): string[] {
     if (!Array.isArray(list)) return [];
     return list.filter((x: any) => typeof x === "string" && x.trim()).map((x: string) => x.trim());
   } catch { return []; }
+}
+
+// Is this photo one of the imported PDF-page renders? Exact URI match, or
+// the same file name in a different folder: the marker stores device-local
+// paths, so a restore, a phone change, or a folder move rewrites the
+// directory while the file name (patient-photo-<time>-<random>.jpg) stays.
+// Exact-match-only silently lost the marker in those cases and the next PDF
+// edit stamped the name and border a second time.
+function isImportedImageSource(source: string, importedUris: string[]): boolean {
+  const value = String(source || "").trim();
+  if (!value || !importedUris.length) return false;
+  if (importedUris.includes(value)) return true;
+  const baseName = (uri: string) => {
+    const clean = uri.split(/[?#]/)[0];
+    const name = clean.slice(clean.lastIndexOf("/") + 1);
+    return name.length >= 12 ? name : "";
+  };
+  const base = baseName(value);
+  if (!base || /^data:/i.test(value)) return false;
+  return importedUris.some((uri) => baseName(uri) === base);
 }
 
 export type DownloadedPdfReuse =
@@ -206,20 +233,27 @@ export function downloadedPdfReuseDecision(args: {
   importedUris: string[];
   existingSourceStamp: string | undefined;
   stampV2: string;
+  stampV3?: string;
   hasVerifiedLocalPdf: boolean;
 }): DownloadedPdfReuse {
-  const imported = new Set(args.importedUris);
-  const allImported = args.sources.length > 0 && args.sources.every((s) => imported.has(s));
+  const allImported = args.sources.length > 0 &&
+    args.sources.every((s) => isImportedImageSource(s, args.importedUris));
   if (!allImported || !args.hasVerifiedLocalPdf) return { action: "normal" };
-  // A v2 stamp for an all-imported set can only come from a pre-fix build:
-  // post-fix builds store the v3 stamp for these sets. Rebuild once, healed.
-  if (args.existingSourceStamp === args.stampV2) return { action: "heal" };
+  // A v2 or v3 stamp for an all-imported set can only come from an older
+  // build: v2 added a second header AND border, v3 skipped the header but
+  // still added a second border. Post-fix builds store the v4 stamp for
+  // these sets. Rebuild once, healed, as plain pages.
+  if (args.existingSourceStamp === args.stampV2 ||
+      (args.stampV3 && args.existingSourceStamp === args.stampV3)) return { action: "heal" };
   return { action: "reuse" };
 }
-// `noHeader[i]` skips the name/MR header on page i. Images that are
-// themselves rendered PDF pages already carry the header in their pixels; a
-// fresh header here would stamp the name/MR a second time (and once more on
-// every download -> rebuild cycle). Original photos always get the header.
+// `noHeader[i]` marks page i as an imported PDF-page render. Such an image
+// already carries the name/MR header AND the border/frame in its pixels, so
+// it is embedded as a plain full page: no header, no border, no padding.
+// Wrapping it in the normal framed page again would stamp the name a second
+// time and add one more border on every download -> edit -> rebuild cycle
+// (frame inside a frame). Original/new photos always get header + border,
+// exactly once.
 function makeHtml(name: string, mrNo: string, images: string[], noHeader?: boolean[]): string {
   const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   return "<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><style>" +
@@ -227,17 +261,19 @@ function makeHtml(name: string, mrNo: string, images: string[], noHeader?: boole
     "body{font-family:Arial,sans-serif;color:#18251D;background:#EEF2EE}" +
     ".photo{width:210mm;height:297mm;padding:7mm;display:flex;align-items:stretch;justify-content:stretch;page-break-after:always;break-after:page;overflow:hidden;background:#EEF2EE}" +
     ".photo:last-child{page-break-after:auto;break-after:auto}" +
+    ".photoPlain{padding:0;background:#FFFFFF}" +
     ".photoContent{width:100%;height:100%;min-height:0;display:flex;flex-direction:column;padding:6mm;background:#F7F9F7;border:1px solid #D8E2D9;border-radius:4mm;overflow:hidden}" +
     ".head{font-size:16px;font-weight:700;line-height:1.25;margin:0 0 2mm;color:#244C37}" +
     ".meta{font-size:10px;color:#647268;margin:0 0 4mm}" +
     ".imageFrame{flex:1;min-height:0;width:100%;display:flex;align-items:center;justify-content:center;overflow:hidden;padding:2mm;background:#FFFFFF;border:1px solid #E1E7E1;border-radius:3mm}" +
     "img{display:block;width:100%;height:100%;max-width:100%;max-height:100%;object-fit:contain;image-orientation:from-image}" +
     "</style></head><body>" + images.map((src, index) => {
-      const skipHeader = !!noHeader?.[index];
+      if (noHeader?.[index]) {
+        return "<section class='photo photoPlain'><img src='" + src.replace(/'/g, "%27") + "' /></section>";
+      }
       return "<section class='photo'><div class='photoContent'>" +
-        (skipHeader ? "" :
-          "<div class='head'>" + esc(name || "Patient") + "</div><div class='meta'>MR No: " + esc(mrNo || "—") +
-          " · Image " + (index + 1) + " of " + images.length + "</div>") +
+        "<div class='head'>" + esc(name || "Patient") + "</div><div class='meta'>MR No: " + esc(mrNo || "—") +
+        " · Image " + (index + 1) + " of " + images.length + "</div>" +
         "<div class='imageFrame'><img src='" + src.replace(/'/g, "%27") + "' /></div></div></section>";
     }).join("") + (images.length ? "" :
       "<section class='photo'><div class='photoContent'><div class='head'>" + esc(name || "Patient") +
@@ -399,9 +435,18 @@ export async function archivePatientImagesForPatient(patientId: string, onProgre
 
   const createdAt = String(patient.created_at || patient.date || "");
   // Photos imported by downloading the patient's Drive PDF are rendered PDF
-  // pages: they already carry the name/MR header in their pixels.
+  // pages: they already carry the name/MR header and border in their pixels.
   const importedUris = parseImportedImageUris(patient.custom_data_json);
+  const importedFlags = sources.map((s) => isImportedImageSource(s, importedUris));
+  const anyImported = importedFlags.some(Boolean);
   const stamp = await stampFor(id, name, mrNo, createdAt, sources);
+  // Any set containing an imported page uses the v4 plain-page layout stamp.
+  // An older mixed PDF stored the v2 stamp, so comparing against v2 would
+  // call that double-border PDF "up to date" and keep it forever; comparing
+  // against v4 rebuilds it exactly once, healed.
+  const targetStamp = anyImported
+    ? await stampFor(id, name, mrNo, createdAt, sources, PDF_LAYOUT_V4)
+    : stamp;
   const verifiedLocal = existing?.localUri
     ? await FileSystem.getInfoAsync(existing.localUri)
         .then((i: any) => i.exists && Number(i.size || 0) > 8)
@@ -412,6 +457,9 @@ export async function archivePatientImagesForPatient(patientId: string, onProgre
     importedUris,
     existingSourceStamp: existing?.sourceStamp,
     stampV2: stamp,
+    stampV3: anyImported
+      ? await stampFor(id, name, mrNo, createdAt, sources, PDF_LAYOUT_V3)
+      : undefined,
     hasVerifiedLocalPdf: verifiedLocal,
   });
   if (decision.action === "reuse" && existing) {
@@ -432,7 +480,7 @@ export async function archivePatientImagesForPatient(patientId: string, onProgre
     }
     return updated;
   }
-  if (decision.action === "normal" && existing?.sourceStamp === stamp && verifiedLocal) {
+  if (decision.action === "normal" && existing?.sourceStamp === targetStamp && verifiedLocal) {
     const updated = {
       ...existing,
       patientName: name,
@@ -446,26 +494,21 @@ export async function archivePatientImagesForPatient(patientId: string, onProgre
     }
     return updated;
   }
-  // "heal" (all-imported set with a pre-fix v2 stamp) and changed photo sets
-  // fall through to the rebuild below. The heal rebuild stores a v3 stamp,
+  // "heal" (all-imported set with a v2/v3 stamp) and changed photo sets
+  // fall through to the rebuild below. The heal rebuild stores a v4 stamp,
   // so the next pass takes the "reuse" branch instead of rebuilding again.
   onProgress?.("Creating this patient's image PDF…");
   await FileSystem.makeDirectoryAsync(ARCHIVE_DIR, { intermediates: true });
   const embedded: string[] = [];
   const noHeader: boolean[] = [];
-  for (const source of sources) {
-    embedded.push(await toEmbeddableImage(source));
-    // Keep the header flag aligned with the embedded image.
-    noHeader.push(importedUris.includes(source));
+  for (let i = 0; i < sources.length; i++) {
+    embedded.push(await toEmbeddableImage(sources[i]));
+    // Keep the plain-page flag aligned with the embedded image. Imported
+    // pages get no header and no border; new/original photos get both once.
+    noHeader.push(importedFlags[i]);
     await new Promise<void>(resolve => setTimeout(resolve, 0));
   }
-  // One-time heal for a pre-fix PDF built from downloaded page renders: use
-  // the v3 layout stamp so the next pass reuses this PDF instead of
-  // rebuilding again. Normal photo sets keep the v2 stamp (unchanged).
-  const allImported = sources.length > 0 && sources.every((s) => importedUris.includes(s));
-  const rebuildStamp = allImported
-    ? await stampFor(id, name, mrNo, createdAt, sources, PDF_LAYOUT_V3)
-    : stamp;
+  const rebuildStamp = targetStamp;
   const generated = await Print.printToFileAsync({ html: makeHtml(name, mrNo, embedded, noHeader), base64: false });
   const fileName = fileNameFor(name, mrNo, id);
   try {
@@ -632,14 +675,15 @@ export async function createPatientImagePdfFile(patient: { id?: string; name?: s
   const name = String(patient.name || "Patient");
   const mrNo = String(patient.mrNo || "");
   const embedded: string[] = [];
-  const noHeaderSet = new Set((noHeaderSources || []).filter((value) => typeof value === "string"));
+  const importedList = (noHeaderSources || []).filter((value) => typeof value === "string");
   for (let i = 0; i < uniqueSources.length; i++) {
     embedded.push(await toEmbeddableImage(uniqueSources[i]));
     await new Promise<void>(resolve => setTimeout(resolve, 0));
   }
   // Images imported from a downloaded Drive PDF already carry the name/MR
-  // header in their pixels; adding another here would double it.
-  const noHeader = uniqueSources.map((s) => noHeaderSet.has(s));
+  // header and border in their pixels; they go in as plain pages so neither
+  // is stamped a second time. New/original photos get header + border once.
+  const noHeader = uniqueSources.map((s) => isImportedImageSource(s, importedList));
   const generated = await Print.printToFileAsync({ html: makeHtml(name, mrNo, embedded, noHeader), base64: false });
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
   const patientPart = safePart(String(patient.id || "manual")).slice(-10);
