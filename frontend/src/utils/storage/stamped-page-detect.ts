@@ -12,7 +12,9 @@
 // tripled, 2026-12-13).
 //
 // The stamped page layout is deterministic (see makeHtml in
-// patient-image-archive.ts): A4 portrait, #EEF2EE page background band,
+// patient-image-archive.ts): an A4 layout printed by expo-print onto its
+// default US Letter page (white side bands around the green A4 content),
+// #EEF2EE page background band,
 // #F7F9F7 content box with a #D8E2D9 border inset by 7mm, dark name/MR
 // header text at the top-left of the content box, then a white image frame
 // with a #E1E7E1 border. Those features survive JPEG re-encoding and the
@@ -80,35 +82,85 @@ export function detectStampedPage(img: Gray): StampedPageVerdict {
   const none: StampedPageVerdict = { stamped: false, strong: false, crop: null, signals };
   if (!img || img.width < 120 || img.height < 160) return none;
   const ratio = img.width / img.height;
-  // Rendered PDF pages are A4 portrait (0.707). Cropping one layer off a
-  // nested page yields 180x254mm (0.709). Allow a little slack for the
-  // download render / recompression, but a normal photo rarely sits here
-  // AND passes every band test below.
-  signals.a4Portrait = ratio >= 0.66 && ratio <= 0.76;
-  if (!signals.a4Portrait) return none;
+  // Round 33 root cause: expo-print's default page is US Letter
+  // (612x792pt, ratio 0.773), NOT A4. makeHtml lays out an A4 page
+  // (210x297mm, ratio 0.707), so the print engine scales it to fit the
+  // Letter page height and leaves WHITE bands on the left/right. A
+  // downloaded page render is therefore Letter-ratio with the green A4
+  // stamp page inset inside it. The round-32 detector required ratio
+  // <= 0.76 and rejected every real downloaded page before checking any
+  // stamp signal, so existing patients were stamped again on every edit
+  // (Wahid MR 1269, Arz Mohd. MR 1586, Gh. Mustafa MR 30, 2026-12-13;
+  // full-page screenshot crops measure ratio 0.771-0.773).
+  // Accept page-like portrait ratios, then LOCATE the stamped A4 content
+  // rectangle inside any white print bands and run the layout signals on
+  // that rectangle only.
+  signals.pagePortrait = ratio >= 0.6 && ratio <= 0.84;
+  signals.a4Portrait = signals.pagePortrait;
+  if (!signals.pagePortrait) return none;
 
-  // Outer page-background band (#EEF2EE, luminance ~239) on all four sides.
-  const top = regionStats(img, 0.02, 0.001, 0.98, 0.02);
-  const bottom = regionStats(img, 0.02, 0.98, 0.98, 0.999);
-  const left = regionStats(img, 0.001, 0.02, 0.026, 0.98);
-  const right = regionStats(img, 0.974, 0.02, 0.999, 0.98);
+  // Locate the stamped content rectangle: the outer #EEF2EE background
+  // band (luminance ~240) forms a frame. Scan inward from each edge for
+  // the first column/row that is mostly band-coloured; white Letter
+  // bands (255) and viewer margins are skipped. For a true A4 render
+  // with no white bands the rectangle is the whole image.
+  const isBand = (v: number) => v >= 230 && v <= 247;
+  const colBandFrac = (x: number) => {
+    let band = 0;
+    for (let y = 0; y < img.height; y++) if (isBand(img.gray[y * img.width + x])) band++;
+    return band / img.height;
+  };
+  const rowBandFrac = (y: number) => {
+    let band = 0;
+    const row = y * img.width;
+    for (let x = 0; x < img.width; x++) if (isBand(img.gray[row + x])) band++;
+    return band / img.width;
+  };
+  let rx0 = 0;
+  while (rx0 < img.width * 0.2 && colBandFrac(rx0) < 0.5) rx0++;
+  let rx1 = img.width - 1;
+  while (rx1 > img.width * 0.8 && colBandFrac(rx1) < 0.5) rx1--;
+  let ry0 = 0;
+  while (ry0 < img.height * 0.2 && rowBandFrac(ry0) < 0.5) ry0++;
+  let ry1 = img.height - 1;
+  while (ry1 > img.height * 0.8 && rowBandFrac(ry1) < 0.5) ry1--;
+  const rectW = rx1 - rx0 + 1;
+  const rectH = ry1 - ry0 + 1;
+  signals.contentRect =
+    rectW >= img.width * 0.7 && rectH >= img.height * 0.7 &&
+    rectW / rectH >= 0.65 && rectW / rectH <= 0.77 &&
+    colBandFrac(rx0) >= 0.5 && colBandFrac(rx1) >= 0.5 &&
+    rowBandFrac(ry0) >= 0.5 && rowBandFrac(ry1) >= 0.5;
+  if (!signals.contentRect) return none;
+
+  // Run every layout signal on the content rectangle alone.
+  const page = { width: rectW, height: rectH, gray: new Uint8Array(rectW * rectH) };
+  for (let y = 0; y < rectH; y++) {
+    page.gray.set(img.gray.subarray((ry0 + y) * img.width + rx0, (ry0 + y) * img.width + rx0 + rectW), y * rectW);
+  }
+
+  // Outer page-background band (#EEF2EE, luminance ~240) on all four sides.
+  const top = regionStats(page, 0.02, 0.001, 0.98, 0.02);
+  const bottom = regionStats(page, 0.02, 0.98, 0.98, 0.999);
+  const left = regionStats(page, 0.001, 0.02, 0.026, 0.98);
+  const right = regionStats(page, 0.974, 0.02, 0.999, 0.98);
   const sideOk = (s: { mean: number; darkFrac: number; bandFrac: number }) =>
-    s.mean >= 228 && s.mean <= 250 && s.bandFrac >= 0.9 && s.darkFrac <= 0.01;
+    s.mean >= 226 && s.mean <= 252 && s.bandFrac >= 0.85 && s.darkFrac <= 0.02;
   const sides = [top, bottom, left, right].filter(sideOk).length;
   signals.backgroundBand = sides >= 3;
   signals.backgroundBandAll = sides === 4;
 
   // Content box fill (#F7F9F7, ~248) just inside the 7mm inset, sampled in
   // the top strip beside/above the header and in the bottom strip.
-  const contentTop = regionStats(img, 0.75, 0.028, 0.95, 0.04);
-  const contentBottom = regionStats(img, 0.1, 0.962, 0.9, 0.973);
+  const contentTop = regionStats(page, 0.75, 0.028, 0.95, 0.04);
+  const contentBottom = regionStats(page, 0.1, 0.962, 0.9, 0.973);
   signals.contentFill =
-    contentTop.mean >= 242 && contentTop.mean <= 254 &&
-    contentBottom.mean >= 242 && contentBottom.mean <= 254;
+    contentTop.mean >= 240 && contentTop.mean <= 255 &&
+    contentBottom.mean >= 240 && contentBottom.mean <= 255;
 
   // Dark name + "MR No" header text, top-left inside the content box.
-  const header = regionStats(img, 0.055, 0.04, 0.6, 0.078);
-  const headerRight = regionStats(img, 0.75, 0.04, 0.95, 0.078);
+  const header = regionStats(page, 0.055, 0.04, 0.6, 0.078);
+  const headerRight = regionStats(page, 0.75, 0.04, 0.95, 0.078);
   signals.headerText =
     header.darkFrac >= 0.0015 && header.darkFrac <= 0.3 &&
     headerRight.darkFrac <= 0.01;
@@ -117,16 +169,16 @@ export function detectStampedPage(img: Gray): StampedPageVerdict {
   // vertical line, so scan single columns near the expected position for
   // the darkest one and compare with the content fill to its left.
   const columnMean = (fx: number, fy0: number, fy1: number) => {
-    const x = Math.min(img.width - 1, Math.max(0, Math.floor(fx * img.width)));
-    const y0 = Math.floor(fy0 * img.height);
-    const y1 = Math.min(img.height, Math.ceil(fy1 * img.height));
+    const x = Math.min(page.width - 1, Math.max(0, Math.floor(fx * page.width)));
+    const y0 = Math.floor(fy0 * page.height);
+    const y1 = Math.min(page.height, Math.ceil(fy1 * page.height));
     let sum = 0;
-    for (let y = y0; y < y1; y++) sum += img.gray[y * img.width + x];
+    for (let y = y0; y < y1; y++) sum += page.gray[y * page.width + x];
     return sum / Math.max(1, y1 - y0);
   };
   const darkestColumn = (fx0: number, fx1: number, fy0: number, fy1: number) => {
     let best = Number.POSITIVE_INFINITY;
-    const steps = Math.max(4, Math.floor((fx1 - fx0) * img.width));
+    const steps = Math.max(4, Math.floor((fx1 - fx0) * page.width));
     for (let i = 0; i <= steps; i++) {
       best = Math.min(best, columnMean(fx0 + ((fx1 - fx0) * i) / steps, fy0, fy1));
     }
@@ -144,7 +196,22 @@ export function detectStampedPage(img: Gray): StampedPageVerdict {
 
   const stamped = signals.backgroundBand && signals.headerText &&
     (signals.contentFill || signals.frameBorder || signals.contentBorder);
+  // Strong = safe to crop. The 1px frame border line blurs away at
+  // analysis size on inner (already-nested) layers, so it is not
+  // required: content rectangle + background band on all sides +
+  // content fill + content border + header text already pin the exact
+  // geometry. Requiring the frame line stopped peeling at two layers
+  // on the real triple-stamped page (Gh. Mustafa MR 30).
   const strong = stamped && signals.backgroundBandAll && signals.contentFill &&
-    signals.frameBorder && signals.contentBorder;
-  return { stamped, strong, crop: strong ? { ...CROP } : null, signals };
+    signals.contentBorder;
+  // Map the one-layer crop from content-rectangle fractions back to
+  // fractions of the whole image (which may include white Letter bands),
+  // so peeling removes the white bands and the outer stamp layer together.
+  const crop = strong ? {
+    x0: (rx0 + CROP.x0 * rectW) / img.width,
+    y0: (ry0 + CROP.y0 * rectH) / img.height,
+    x1: (rx0 + CROP.x1 * rectW) / img.width,
+    y1: (ry0 + CROP.y1 * rectH) / img.height,
+  } : null;
+  return { stamped, strong, crop, signals };
 }

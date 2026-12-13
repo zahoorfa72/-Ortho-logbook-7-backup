@@ -159,10 +159,10 @@ test("round 31: imported marker survives folder changes and photo edits", () => 
     "editing an imported photo must carry the marker to the new URI");
 });
 
-test("round 31/32: stamped sets stamp v5 so old double-border PDFs heal once", () => {
-  assert.ok(pdfArchive.includes('const PDF_LAYOUT_V5 = "patient-image-pdf-layout-v5"'));
-  assert.ok(/anyImported[\s\S]{0,400}PDF_LAYOUT_V5/.test(pdfArchive),
-    "archiver should compare/store the v5 stamp when any stamped image is present");
+test("round 31/32/33: stamped sets stamp v6 so old double-border PDFs heal once", () => {
+  assert.ok(pdfArchive.includes('const PDF_LAYOUT_V6 = "patient-image-pdf-layout-v6"'));
+  assert.ok(/anyImported[\s\S]{0,400}PDF_LAYOUT_V6/.test(pdfArchive),
+    "archiver should compare/store the v6 stamp when any stamped image is present");
   assert.ok(pdfArchive.includes("existing?.sourceStamp === targetStamp"),
     "up-to-date check must use the layout-appropriate stamp, not always v2");
 });
@@ -181,12 +181,14 @@ const stripDetectTypes = (src) => stripTypes(src)
   .replace(/: Record<string, boolean>/g, "")
   .replace(/\(s: \{[^}]*\}\)/g, "(s)")
   .replace(/\(fx: number, fy0: number, fy1: number\)/g, "(fx, fy0, fy1)")
-  .replace(/\(fx0: number, fx1: number, fy0: number, fy1: number\)/g, "(fx0, fx1, fy0, fy1)");
+  .replace(/\(fx0: number, fx1: number, fy0: number, fy1: number\)/g, "(fx0, fx1, fy0, fy1)")
+  .replace(/\(v: number\)/g, "(v)")
+  .replace(/\(x: number\)/g, "(x)")
+  .replace(/\(y: number\)/g, "(y)");
 const { detectStampedPage } = new Function(
   `${stripDetectTypes(extractFunction(detectSrc, "regionStats"))}\n` +
-  `${stripDetectTypes(extractFunction(detectSrc, "detectStampedPage"))
-      .replace(/const CROP = \{[^}]*\};/, "")
-      .replace(/crop: strong \? \{ \.\.\.CROP \} : null/, "crop: strong ? { x0: 15.4/210, y0: 28.6/297, x1: 194.6/210, y1: 281.4/297 } : null")}\n` +
+  `const CROP = { x0: 15.4/210, y0: 28.6/297, x1: 194.6/210, y1: 281.4/297 };\n` +
+  `${stripDetectTypes(extractFunction(detectSrc, "detectStampedPage"))}\n` +
   `return { detectStampedPage };`
 )();
 
@@ -260,8 +262,63 @@ test("round 32: archiver, share PDF and download all use content detection", () 
     "archive rebuild must peel/plain/stamp per picture");
   assert.ok(pdfArchive.includes("preparePdfImage(uniqueSources[i]"),
     "manual share PDF must use the same rule");
-  assert.ok(pdfArchive.includes("Number(existing.layoutVersion || 0) >= 5"),
-    "pre-v5 patients must not be skipped by the unchanged-revision shortcut");
+  assert.ok(pdfArchive.includes("Number(existing.layoutVersion || 0) >= 6"),
+    "pre-v6 patients must not be skipped by the unchanged-revision shortcut");
   assert.ok(form.includes("isStronglyStampedPageImage(uri)"),
     "download must drop old page renders even when the marker is stale");
+});
+
+// Round 33 — still doubling with the PR #36 build installed (Wahid MR 1269,
+// 2026-12-13). Root cause: expo-print's default page is US Letter
+// (612x792pt, ratio 0.773), so the A4 HTML page is scaled to fit the
+// height with white bands left/right. Downloaded renders are Letter-ratio;
+// the round-32 detector rejected ratio > 0.76 before any signal check.
+// Full-page crops from the user's screenshots measure ratio 0.771-0.773.
+function letterPad(img) {
+  // Pad white side bands until the ratio matches a Letter page (0.773),
+  // exactly what expo-print + download render produces.
+  const targetW = Math.round(img.height * 612 / 792);
+  const pad = Math.max(0, Math.floor((targetW - img.width) / 2));
+  const W = img.width + pad * 2;
+  const gray = new Uint8Array(W * img.height).fill(255);
+  for (let y = 0; y < img.height; y++)
+    gray.set(img.gray.subarray(y * img.width, (y + 1) * img.width), y * W + pad);
+  return { width: W, height: img.height, gray };
+}
+
+test("round 33: Letter-ratio downloaded pages are recognised and peel to one", () => {
+  for (const layers of [1, 2, 3]) {
+    const letter = letterPad(syntheticStamped(layers));
+    assert.ok(Math.abs(letter.width / letter.height - 0.773) < 0.01,
+      "fixture must be Letter ratio like a real downloaded render");
+    let img = letter;
+    let v = detectStampedPage(img);
+    assert.ok(v.stamped && v.strong,
+      `${layers}-layer Letter page must be strongly stamped: ${JSON.stringify(v.signals)}`);
+    let peeled = 0;
+    while (v.strong && peeled < 5) { img = cropGray(img, v.crop); v = detectStampedPage(img); peeled++; }
+    assert.equal(peeled, layers, `${layers}-layer Letter page should peel ${layers} time(s)`);
+    assert.ok(!v.stamped, "inner picture must be clean after peeling Letter layers");
+  }
+  // A white Letter-ratio scan with text is still not a stamped page.
+  const whiteLetter = letterPad((() => {
+    const img = { width: 420, height: 594, gray: new Uint8Array(420 * 594).fill(252) };
+    for (let y = 60; y < 540; y += 16) for (let x = 40; x < 340; x++) img.gray[y * 420 + x] = 70;
+    return img;
+  })());
+  assert.ok(!detectStampedPage(whiteLetter).stamped,
+    "plain white Letter scan is not a stamped page");
+});
+
+test("round 33: cache, print size and safe failure mode", () => {
+  assert.ok(pdfArchive.includes('const DETECT_CACHE_KEY = "ortho_stamped_page_detect_v2"'),
+    "v1 detect cache stored clean for Letter renders and must be abandoned");
+  assert.ok(pdfArchive.includes("A4_PRINT_SIZE"),
+    "new PDFs must print on true A4, not expo-print default Letter");
+  assert.ok((pdfArchive.match(/\.\.\.A4_PRINT_SIZE/g) || []).length >= 3,
+    "archive, empty-archive and manual share PDFs all print A4");
+  assert.ok(pdfArchive.includes("ANALYSIS_FAILED"),
+    "analysis failure must be distinct from a clean verdict");
+  assert.ok(/analysis\.failed[\s\S]{0,600}plain: true/.test(pdfArchive),
+    "page-shaped image with failed analysis goes in plain, never re-stamped");
 });
