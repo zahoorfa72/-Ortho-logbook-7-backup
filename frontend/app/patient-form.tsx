@@ -38,7 +38,7 @@ import { useToast } from "@/src/components/toast";
 import { uniqueTempName } from "@/src/utils/unique-temp-name";
 import { formatInventoryLabel } from "@/src/utils/inventory-label";
 import { removeDuplicateProcedureAliases } from "@/src/utils/procedure-names";
-import { createPatientImagePdfFile, getPatientImageArchive } from "@/src/utils/storage/patient-image-archive";
+import { createPatientImagePdfFile, getPatientImageArchive, isStronglyStampedPageImage } from "@/src/utils/storage/patient-image-archive";
 import { deletePatientImagePdfFromDrive, downloadPatientImageArchiveForPatient, ensurePatientImagePdfOnDrive } from "@/src/utils/storage/google-drive";
 import { fontFamily, fontSize, makeStyles, radius, spacing, useTheme } from "@/src/theme";
 const LAB_OCR_PIPELINE_VERSION = "row-safe-2026-11-04-v16-qualitative-screening-results";
@@ -1410,7 +1410,17 @@ export default function PatientForm() {
       if (!Array.isArray(pages) || !pages.length) throw new Error("No readable image pages were found in this patient's Drive PDF.");
       const importedUris: string[] = [];
       for (const page of pages) importedUris.push(await persistPhoto(page.uri));
-      const preserved = p.photos.filter(uri => !oldImportedUris.includes(uri));
+      // Drop previous page renders even when the marker is missing/stale
+      // (existing patients): a strongly-stamped picture is an old render
+      // of this same PDF, and keeping it beside the fresh renders is how
+      // the count grew (6 -> 7) and stamps doubled. Original photos are
+      // never strongly stamped, so they are always preserved.
+      const preserved: string[] = [];
+      for (const uri of p.photos) {
+        if (oldImportedUris.includes(uri)) continue;
+        if (await isStronglyStampedPageImage(uri)) continue;
+        preserved.push(uri);
+      }
       const mergedPhotos = [...preserved, ...importedUris];
       const customData = {
         ...(p.customData || {}),
