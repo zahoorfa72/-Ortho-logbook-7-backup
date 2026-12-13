@@ -74,14 +74,6 @@ const { stampFor } = new Function(
 const { isImportedImageSource } = new Function(
   `${stripTypes(extractFunction(pdfArchive, "isImportedImageSource"))}\nreturn { isImportedImageSource };`
 )();
-const decisionSrc = stripTypes(extractFunction(pdfArchive, "downloadedPdfReuseDecision"))
-  .replace(/args:\s*\{[\s\S]*?\}\s*\)/, "args)")
-  .replace(/: DownloadedPdfReuse/g, "");
-const { downloadedPdfReuseDecision } = new Function(
-  "isImportedImageSource",
-  `${decisionSrc}\nreturn { downloadedPdfReuseDecision };`
-)(isImportedImageSource);
-
 const NAME = "Ab: Kabeer S/O M. Uris";
 const MR = "944";
 const ORIG1 = "data:image/jpeg;base64," + "O1".repeat(2000);
@@ -100,17 +92,6 @@ test("round 30: download install records the Drive stamp as confirmed current", 
   );
 });
 
-test("round 30: archiver reuses a downloaded PDF instead of rebuilding it", () => {
-  assert.ok(
-    pdfArchive.includes("downloadedPdfReuseDecision({"),
-    "archivePatientImagesForPatient should consult the downloaded-PDF reuse decision",
-  );
-  assert.ok(
-    pdfArchive.includes('decision.action === "reuse"'),
-    "the archiver should have a reuse branch for downloaded PDFs",
-  );
-});
-
 test("round 30: a rebuilt PDF shows the name/MR exactly once per page", () => {
   // Original photos: header added by the PDF (unchanged behaviour).
   assert.equal(countHeaders(makeHtml(NAME, MR, [ORIG1, ORIG2])), 2);
@@ -122,37 +103,6 @@ test("round 30: a rebuilt PDF shows the name/MR exactly once per page", () => {
   assert.equal(countHeaders(makeHtml(NAME, MR, [renderHtml1, ORIG2], [true, false])), 2);
   // Without the skip flag the old behaviour doubles (documents the bug).
   assert.equal(countHeaders(makeHtml(NAME, MR, [renderHtml1, renderHtml2])), 4);
-});
-
-test("round 30: archiver decision — reuse fresh downloads, heal pre-fix PDFs once", async () => {
-  const ID = "patient-uuid-1234567890";
-  const CREATED = "2026-12-10";
-  const staffStamp = await stampFor(ID, NAME, MR, CREATED, [ORIG1, ORIG2]);
-  const stampV2 = await stampFor(ID, NAME, MR, CREATED, [RENDER1, RENDER2]);
-  const stampV3 = await stampFor(ID, NAME, MR, CREATED, [RENDER1, RENDER2], "patient-image-pdf-layout-v3");
-  assert.notEqual(stampV2, staffStamp);
-  assert.notEqual(stampV3, stampV2);
-  const base = {
-    sources: [RENDER1, RENDER2],
-    importedUris: [RENDER1, RENDER2],
-    existingSourceStamp: staffStamp,
-    stampV2,
-    stampV3,
-    hasVerifiedLocalPdf: true,
-  };
-  // Fresh download: the stored stamp is the staff's original -> reuse, so
-  // downloading images creates zero new PDFs.
-  assert.equal(downloadedPdfReuseDecision(base).action, "reuse");
-  // Pre-fix regenerated PDF (v2 stamp over these renders) -> heal once.
-  assert.equal(downloadedPdfReuseDecision({ ...base, existingSourceStamp: stampV2 }).action, "heal");
-  // v3 skipped the header but still added a second border -> heal once more.
-  assert.equal(downloadedPdfReuseDecision({ ...base, existingSourceStamp: stampV3 }).action, "heal");
-  // Already healed (v4 plain-page stamp) -> reuse, never rebuild again.
-  const stampV4 = await stampFor(ID, NAME, MR, CREATED, [RENDER1, RENDER2], "patient-image-pdf-layout-v4");
-  assert.equal(downloadedPdfReuseDecision({ ...base, existingSourceStamp: stampV4 }).action, "reuse");
-  // Mixed set or no verified local PDF -> normal path.
-  assert.equal(downloadedPdfReuseDecision({ ...base, sources: [RENDER1, ORIG2] }).action, "normal");
-  assert.equal(downloadedPdfReuseDecision({ ...base, hasVerifiedLocalPdf: false }).action, "normal");
 });
 
 // Round 31 — adding a new image after a download doubled name AND border
@@ -209,10 +159,109 @@ test("round 31: imported marker survives folder changes and photo edits", () => 
     "editing an imported photo must carry the marker to the new URI");
 });
 
-test("round 31: mixed sets stamp v4 so old double-border PDFs heal once", () => {
-  assert.ok(pdfArchive.includes('const PDF_LAYOUT_V4 = "patient-image-pdf-layout-v4"'));
-  assert.ok(/anyImported[\s\S]{0,400}PDF_LAYOUT_V4/.test(pdfArchive),
-    "archiver should compare/store the v4 stamp when any imported image is present");
+test("round 31/32: stamped sets stamp v5 so old double-border PDFs heal once", () => {
+  assert.ok(pdfArchive.includes('const PDF_LAYOUT_V5 = "patient-image-pdf-layout-v5"'));
+  assert.ok(/anyImported[\s\S]{0,400}PDF_LAYOUT_V5/.test(pdfArchive),
+    "archiver should compare/store the v5 stamp when any stamped image is present");
   assert.ok(pdfArchive.includes("existing?.sourceStamp === targetStamp"),
     "up-to-date check must use the layout-appropriate stamp, not always v2");
+});
+
+// Round 32 — existing patients still doubled/tripled (Arz Mohd. MR 1586
+// "Image 2 of 7" over "Image 2 of 6"; Gh. Mustafa MR 30 three layers, all
+// "Image 2 of 5", 2026-12-13). The marker is device-local URIs: missing
+// for pre-marker downloads, other phones, restores under new names/data
+// URIs, gallery re-adds. Fix: recognise stamped pages from their pixels,
+// crop burned-in stamp layers off, stamp exactly once, v5 layout stamp,
+// and do not skip pre-v5 patients in the eligible-archive pass.
+const detectSrc = readFileSync(join(root, "frontend/src/utils/storage/stamped-page-detect.ts"), "utf8");
+const stripDetectTypes = (src) => stripTypes(src)
+  .replace(/: Gray/g, "").replace(/: number/g, "")
+  .replace(/: StampedPageVerdict/g, "")
+  .replace(/: Record<string, boolean>/g, "")
+  .replace(/\(s: \{[^}]*\}\)/g, "(s)")
+  .replace(/\(fx: number, fy0: number, fy1: number\)/g, "(fx, fy0, fy1)")
+  .replace(/\(fx0: number, fx1: number, fy0: number, fy1: number\)/g, "(fx0, fx1, fy0, fy1)");
+const { detectStampedPage } = new Function(
+  `${stripDetectTypes(extractFunction(detectSrc, "regionStats"))}\n` +
+  `${stripDetectTypes(extractFunction(detectSrc, "detectStampedPage"))
+      .replace(/const CROP = \{[^}]*\};/, "")
+      .replace(/crop: strong \? \{ \.\.\.CROP \} : null/, "crop: strong ? { x0: 15.4/210, y0: 28.6/297, x1: 194.6/210, y1: 281.4/297 } : null")}\n` +
+  `return { detectStampedPage };`
+)();
+
+// Draw one stamped page (makeHtml geometry) into a gray plane, nesting
+// `layers` stamp layers around a document-like inner picture.
+function syntheticStamped(layers) {
+  const W = 840, H = 1188;
+  let img = { width: W, height: H, gray: new Uint8Array(W * H).fill(255) };
+  for (let y = 160; y < H - 160; y += 36)
+    for (let x = 100; x < W - 180; x++) img.gray[y * W + x] = 70;
+  for (let layer = 0; layer < layers; layer++) {
+    const page = { width: W, height: H, gray: new Uint8Array(W * H).fill(239) };
+    const rect = (x0, y0, x1, y1, v) => {
+      for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) page.gray[y * W + x] = v;
+    };
+    rect(28, 28, W - 28, H - 28, 248);            // content box fill
+    rect(28, 28, 30, H - 28, 224);                // content border
+    for (let x = 52; x < 380; x += 18) rect(x, 56, x + 10, 72, 60);   // name glyphs
+    for (let x = 52; x < 260; x += 14) rect(x, 80, x + 8, 90, 110);  // MR meta glyphs
+    rect(52, 104, W - 52, 1136, 255);              // white frame
+    rect(52, 104, 54, 1136, 229);                  // frame border
+    // contain inner into image area x30..390, y56..564
+    const bw = 720, bh = 1016, scale = Math.min(bw / img.width, bh / img.height);
+    const nw = Math.floor(img.width * scale), nh = Math.floor(img.height * scale);
+    const ox = 60 + Math.floor((bw - nw) / 2), oy = 112 + Math.floor((bh - nh) / 2);
+    for (let y = 0; y < nh; y++)
+      for (let x = 0; x < nw; x++)
+        page.gray[(oy + y) * W + ox + x] =
+          img.gray[Math.floor(y / scale) * img.width + Math.floor(x / scale)];
+    img = page;
+  }
+  return img;
+}
+function cropGray(img, c) {
+  const x0 = Math.floor(c.x0 * img.width), x1 = Math.ceil(c.x1 * img.width);
+  const y0 = Math.floor(c.y0 * img.height), y1 = Math.ceil(c.y1 * img.height);
+  const w = x1 - x0, h = y1 - y0, gray = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++)
+    gray.set(img.gray.subarray((y0 + y) * img.width + x0, (y0 + y) * img.width + x1), y * w);
+  return { width: w, height: h, gray };
+}
+
+test("round 32: stamped pages are recognised from pixels, marker or not", () => {
+  for (const layers of [1, 2, 3]) {
+    const v = detectStampedPage(syntheticStamped(layers));
+    assert.ok(v.stamped && v.strong, `${layers}-layer page must be strongly stamped: ${JSON.stringify(v.signals)}`);
+  }
+  // Originals must not be treated as stamped (they get their one stamp).
+  const whiteScan = { width: 420, height: 594, gray: new Uint8Array(420 * 594).fill(252) };
+  for (let y = 60; y < 540; y += 16) for (let x = 40; x < 340; x++) whiteScan.gray[y * 420 + x] = 70;
+  assert.ok(!detectStampedPage(whiteScan).stamped, "plain white A4 scan is not a stamped page");
+  const xray = { width: 420, height: 594, gray: new Uint8Array(420 * 594).fill(28) };
+  assert.ok(!detectStampedPage(xray).stamped, "dark X-ray is not a stamped page");
+});
+
+test("round 32: cropping peels burned-in layers to exactly one picture", () => {
+  for (const layers of [1, 2, 3]) {
+    let img = syntheticStamped(layers);
+    let peeled = 0;
+    let v = detectStampedPage(img);
+    while (v.strong && peeled < 5) { img = cropGray(img, v.crop); v = detectStampedPage(img); peeled++; }
+    assert.equal(peeled, layers, `${layers}-layer page should peel ${layers} time(s)`);
+    assert.ok(!v.stamped, "inner picture must be clean after peeling, ready for one fresh stamp");
+  }
+});
+
+test("round 32: archiver, share PDF and download all use content detection", () => {
+  assert.ok(pdfArchive.includes("analyzeStampedPage(s)"),
+    "archiver must detect stamped pages even with no marker match");
+  assert.ok(pdfArchive.includes("preparePdfImage(sources[i], markerFlags[i])"),
+    "archive rebuild must peel/plain/stamp per picture");
+  assert.ok(pdfArchive.includes("preparePdfImage(uniqueSources[i]"),
+    "manual share PDF must use the same rule");
+  assert.ok(pdfArchive.includes("Number(existing.layoutVersion || 0) >= 5"),
+    "pre-v5 patients must not be skipped by the unchanged-revision shortcut");
+  assert.ok(form.includes("isStronglyStampedPageImage(uri)"),
+    "download must drop old page renders even when the marker is stale");
 });

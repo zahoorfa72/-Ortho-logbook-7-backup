@@ -6,6 +6,9 @@ import * as Print from "expo-print";
 import * as Sharing from "expo-sharing";
 import { db, initializeDatabase } from "@/src/db/database";
 import { File as ExpoFile } from "expo-file-system";
+import { Image } from "react-native";
+import { decodeBaselineJpeg } from "@/src/intelligence/fracture-aid";
+import { detectStampedPage } from "./stamped-page-detect";
 
 const ARCHIVE_KEY = "ortho_patient_image_archives_v1";
 const ARCHIVE_DIR = (FileSystem.documentDirectory || "") + "patient-image-archives/";
@@ -22,6 +25,11 @@ export type PatientImageArchive = {
   driveFileId?: string;
   driveSourceStamp?: string;
   patientUpdatedAt?: string;
+  // Round 32: archive passes before the content-detection heal have no
+  // layoutVersion (or < 5). archiveEligiblePatientImages must not skip
+  // those patients on the unchanged-revision shortcut, or an existing
+  // double/triple-stamped PDF would never heal until the patient is edited.
+  layoutVersion?: number;
 };
 
 async function readArchives(): Promise<Record<string, PatientImageArchive>> {
@@ -183,8 +191,11 @@ async function stampFor(id: string, name: string, mrNo: string, createdAt: strin
 // (frame inside a frame). Any set containing an imported image stamps v4,
 // so v2/v3-era PDFs rebuild exactly once into the plain-page layout.
 const PDF_LAYOUT_V2 = "patient-image-pdf-layout-v2";
-const PDF_LAYOUT_V3 = "patient-image-pdf-layout-v3";
-const PDF_LAYOUT_V4 = "patient-image-pdf-layout-v4";
+// v5 (round 32): stamped pages are also recognised from their pixels, not
+// only from the download marker, and burned-in stamp layers are cropped
+// off before the picture is stamped exactly once. Any set containing a
+// stamped image stamps v5, so v2/v3/v4-era PDFs rebuild exactly once.
+const PDF_LAYOUT_V5 = "patient-image-pdf-layout-v5";
 
 // The URIs the Drive-PDF download flow recorded in the patient's customData
 // (`drivePatientImportedImageUris`): photos that are rendered pages of a
@@ -219,34 +230,147 @@ function isImportedImageSource(source: string, importedUris: string[]): boolean 
   return importedUris.some((uri) => baseName(uri) === base);
 }
 
-export type DownloadedPdfReuse =
-  | { action: "reuse" }   // fresh download, or already healed: keep the local PDF
-  | { action: "heal" }    // built pre-fix from these renders: rebuild once, headers skipped
-  | { action: "normal" }; // not all-imported, or no verified local PDF: normal stamp path
 
-// Decides what the archiver does when the current photo set consists of
-// images imported from a downloaded Drive PDF. A rebuild from those renders
-// would create an unnecessary duplicate PDF and stamp the name/MR header a
-// second time on every image (one more per download -> rebuild cycle).
-export function downloadedPdfReuseDecision(args: {
-  sources: string[];
-  importedUris: string[];
-  existingSourceStamp: string | undefined;
-  stampV2: string;
-  stampV3?: string;
-  hasVerifiedLocalPdf: boolean;
-}): DownloadedPdfReuse {
-  const allImported = args.sources.length > 0 &&
-    args.sources.every((s) => isImportedImageSource(s, args.importedUris));
-  if (!allImported || !args.hasVerifiedLocalPdf) return { action: "normal" };
-  // A v2 or v3 stamp for an all-imported set can only come from an older
-  // build: v2 added a second header AND border, v3 skipped the header but
-  // still added a second border. Post-fix builds store the v4 stamp for
-  // these sets. Rebuild once, healed, as plain pages.
-  if (args.existingSourceStamp === args.stampV2 ||
-      (args.stampV3 && args.existingSourceStamp === args.stampV3)) return { action: "heal" };
-  return { action: "reuse" };
+// --- Round 32: recognise stamped pages from their pixels -----------------
+// The download marker alone does not hold for existing patients: images
+// downloaded before the marker existed, on another phone, restored under
+// new file names / as data URIs, or re-added from the gallery have no
+// marker match, so they were stamped a second/third time. Detection looks
+// at the deterministic page layout itself (see stamped-page-detect.ts).
+type StampedAnalysis = { stamped: boolean; strong: boolean; crop: { x0: number; y0: number; x1: number; y1: number } | null };
+const NOT_STAMPED: StampedAnalysis = { stamped: false, strong: false, crop: null };
+const DETECT_CACHE_KEY = "ortho_stamped_page_detect_v1";
+let detectCache: Record<string, string> | null = null;
+async function loadDetectCache(): Promise<Record<string, string>> {
+  if (detectCache) return detectCache;
+  try {
+    const raw = await AsyncStorage.getItem(DETECT_CACHE_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    detectCache = (parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {}) as Record<string, string>;
+  } catch { detectCache = {}; }
+  return detectCache || {};
 }
+async function saveDetectCache(): Promise<void> {
+  if (!detectCache) return;
+  const entries = Object.entries(detectCache).slice(-4000);
+  detectCache = Object.fromEntries(entries);
+  try { await AsyncStorage.setItem(DETECT_CACHE_KEY, JSON.stringify(detectCache)); } catch {}
+}
+function base64ToBytes(base64: string): Uint8Array {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+async function analyzeStampedPage(source: string): Promise<StampedAnalysis> {
+  const value = String(source || "").trim();
+  if (!value) return NOT_STAMPED;
+  let cacheKey = "";
+  try {
+    cacheKey = await imageContentKey(value);
+    const cache = await loadDetectCache();
+    const hit = cache[cacheKey];
+    if (hit === "strong") return { stamped: true, strong: true, crop: { x0: 15.4 / 210, y0: 28.6 / 297, x1: 194.6 / 210, y1: 281.4 / 297 } };
+    if (hit === "stamped") return { stamped: true, strong: false, crop: null };
+    if (hit === "clean") return NOT_STAMPED;
+  } catch {}
+  try {
+    // A small JPEG copy is enough for the layout signals and normalises
+    // data:/content:/file: sources the same way the PDF embed does.
+    let readableUri = value;
+    let tempUri = "";
+    if (/^data:image\//i.test(value)) {
+      const match = value.match(/^data:image\/([a-z0-9.+-]+);base64,([\s\S]+)$/i);
+      if (!match?.[2]) return NOT_STAMPED;
+      const cacheDir = String(FileSystem.cacheDirectory || FileSystem.documentDirectory || "");
+      if (!cacheDir) return NOT_STAMPED;
+      tempUri = cacheDir + "ortho-detect-" + Date.now() + "-" + Math.random().toString(36).slice(2) + ".jpg";
+      await FileSystem.writeAsStringAsync(tempUri, match[2], { encoding: FileSystem.EncodingType.Base64 });
+      readableUri = tempUri;
+    }
+    try {
+      const small = await ImageManipulator.manipulateAsync(
+        readableUri,
+        [{ resize: { width: 420 } }],
+        { compress: 0.85, format: ImageManipulator.SaveFormat.JPEG, base64: true },
+      );
+      if (!small.base64) return NOT_STAMPED;
+      const decoded = decodeBaselineJpeg(base64ToBytes(small.base64));
+      if (!decoded) return NOT_STAMPED;
+      const verdict = detectStampedPage(decoded);
+      const result: StampedAnalysis = { stamped: verdict.stamped, strong: verdict.strong, crop: verdict.crop };
+      if (cacheKey) {
+        const cache = await loadDetectCache();
+        cache[cacheKey] = result.strong ? "strong" : result.stamped ? "stamped" : "clean";
+        await saveDetectCache();
+      }
+      return result;
+    } finally {
+      if (tempUri) await FileSystem.deleteAsync(tempUri, { idempotent: true }).catch(() => {});
+    }
+  } catch { return NOT_STAMPED; }
+}
+
+/** True when the image already carries the name/border/background stamp
+ *  with full geometry confidence (used to drop old page renders when a
+ *  fresh Drive PDF download replaces them). */
+export async function isStronglyStampedPageImage(source: string): Promise<boolean> {
+  return (await analyzeStampedPage(source)).strong;
+}
+
+function imageSize(uri: string): Promise<{ width: number; height: number }> {
+  return new Promise((resolve, reject) => {
+    Image.getSize(uri, (width, height) => resolve({ width, height }), reject);
+  });
+}
+
+// Prepare one picture for the PDF. Returns the embeddable image plus
+// whether it must go in as a plain page (already stamped, keep its one
+// burned-in name/border/background, add nothing).
+//  - Strong stamped page: crop the outer stamp layer off, repeat for
+//    burned-in double/triple layers (max 4), then the inner picture is
+//    stamped exactly once by the normal framed layout. This heals
+//    existing patients instead of only stopping further growth.
+//  - Stamped but not strong, or marker-imported: plain page, no crop,
+//    no second stamp. Real photo content is never cut on a weak match.
+//  - Otherwise: new/original photo, header + border + background once.
+async function preparePdfImage(source: string, markerImported: boolean): Promise<{ embedded: string; plain: boolean }> {
+  let current = source;
+  let peeled = 0;
+  try {
+    for (let layer = 0; layer < 4; layer++) {
+      const analysis = await analyzeStampedPage(current);
+      if (!analysis.strong || !analysis.crop) {
+        if (analysis.stamped) {
+          // One stamp layer remains in the pixels: keep it, add nothing.
+          return { embedded: await toEmbeddableImage(current), plain: true };
+        }
+        if (markerImported && peeled === 0) {
+          return { embedded: await toEmbeddableImage(current), plain: true };
+        }
+        break;
+      }
+      const size = await imageSize(current);
+      const crop = {
+        originX: Math.floor(analysis.crop.x0 * size.width),
+        originY: Math.floor(analysis.crop.y0 * size.height),
+        width: Math.max(1, Math.ceil((analysis.crop.x1 - analysis.crop.x0) * size.width)),
+        height: Math.max(1, Math.ceil((analysis.crop.y1 - analysis.crop.y0) * size.height)),
+      };
+      const cropped = await ImageManipulator.manipulateAsync(
+        current, [{ crop }], { compress: 0.94, format: ImageManipulator.SaveFormat.JPEG },
+      );
+      if (!cropped.uri) break;
+      current = cropped.uri;
+      peeled++;
+    }
+  } catch {
+    // Detection/crop must never block the PDF: fall back to the marker rule.
+    return { embedded: await toEmbeddableImage(source), plain: markerImported };
+  }
+  return { embedded: await toEmbeddableImage(current), plain: false };
+}
+
 // `noHeader[i]` marks page i as an imported PDF-page render. Such an image
 // already carries the name/MR header AND the border/frame in its pixels, so
 // it is embedded as a plain full page: no header, no border, no padding.
@@ -407,7 +531,7 @@ export async function archivePatientImagesForPatient(patientId: string, onProgre
         patientId: id, patientName: name, mrNo,
         fileName: existing?.fileName || fileNameFor(name, mrNo, id),
         sourceStamp: stamp, archivedAt: new Date().toISOString(), imageCount: 0,
-        patientUpdatedAt: String(patient.updated_at || ""),
+        patientUpdatedAt: String(patient.updated_at || ""), layoutVersion: 5,
         driveFileId: existing?.driveFileId, driveSourceStamp: existing?.driveSourceStamp,
       }, generated.uri);
     } finally {
@@ -437,75 +561,61 @@ export async function archivePatientImagesForPatient(patientId: string, onProgre
   // Photos imported by downloading the patient's Drive PDF are rendered PDF
   // pages: they already carry the name/MR header and border in their pixels.
   const importedUris = parseImportedImageUris(patient.custom_data_json);
-  const importedFlags = sources.map((s) => isImportedImageSource(s, importedUris));
+  const markerFlags = sources.map((s) => isImportedImageSource(s, importedUris));
+  // Round 32: also recognise stamped pages from their pixels. Existing
+  // patients often have no usable marker (downloaded before the marker
+  // existed, another phone, restore under new names, gallery re-add), and
+  // marker-only recognition stamped those images a second/third time.
+  const analyses = await Promise.all(sources.map((s) => analyzeStampedPage(s)));
+  const importedFlags = sources.map((s, i) => markerFlags[i] || analyses[i].stamped);
   const anyImported = importedFlags.some(Boolean);
   const stamp = await stampFor(id, name, mrNo, createdAt, sources);
-  // Any set containing an imported page uses the v4 plain-page layout stamp.
-  // An older mixed PDF stored the v2 stamp, so comparing against v2 would
-  // call that double-border PDF "up to date" and keep it forever; comparing
-  // against v4 rebuilds it exactly once, healed.
+  // Any set containing a stamped/imported page uses the v5 layout stamp.
+  // An older PDF stored a v2/v3/v4 stamp, so comparing against those would
+  // call a double/triple-stamped PDF "up to date" and keep it forever;
+  // comparing against v5 rebuilds it exactly once, healed (stamp layers
+  // cropped off, picture stamped once). After that the stamp matches and
+  // repeated passes reuse the PDF without touching it.
   const targetStamp = anyImported
-    ? await stampFor(id, name, mrNo, createdAt, sources, PDF_LAYOUT_V4)
+    ? await stampFor(id, name, mrNo, createdAt, sources, PDF_LAYOUT_V5)
     : stamp;
   const verifiedLocal = existing?.localUri
     ? await FileSystem.getInfoAsync(existing.localUri)
         .then((i: any) => i.exists && Number(i.size || 0) > 8)
         .catch(() => false)
     : false;
-  const decision = downloadedPdfReuseDecision({
-    sources,
-    importedUris,
-    existingSourceStamp: existing?.sourceStamp,
-    stampV2: stamp,
-    stampV3: anyImported
-      ? await stampFor(id, name, mrNo, createdAt, sources, PDF_LAYOUT_V3)
-      : undefined,
-    hasVerifiedLocalPdf: verifiedLocal,
-  });
-  if (decision.action === "reuse" && existing) {
-    // Fresh download (photos are exactly the downloaded PDF's pages), or an
-    // already-healed PDF: the local PDF already contains these images.
-    // Rebuilding it would create an unnecessary duplicate PDF on Drive and
-    // stamp the name/MR header a second time on every image. Reuse it.
+  if (existing?.sourceStamp === targetStamp && verifiedLocal) {
     const updated = {
       ...existing,
       patientName: name,
       mrNo,
       patientUpdatedAt: String(patient.updated_at || ""),
+      layoutVersion: 5,
     };
     if (updated.patientUpdatedAt !== existing.patientUpdatedAt ||
-        updated.patientName !== existing.patientName || updated.mrNo !== existing.mrNo) {
+        updated.patientName !== existing.patientName || updated.mrNo !== existing.mrNo ||
+        existing.layoutVersion !== 5) {
       all[id] = updated;
       await writeArchives(all);
     }
     return updated;
   }
-  if (decision.action === "normal" && existing?.sourceStamp === targetStamp && verifiedLocal) {
-    const updated = {
-      ...existing,
-      patientName: name,
-      mrNo,
-      patientUpdatedAt: String(patient.updated_at || ""),
-    };
-    if (updated.patientUpdatedAt !== existing.patientUpdatedAt ||
-        updated.patientName !== existing.patientName || updated.mrNo !== existing.mrNo) {
-      all[id] = updated;
-      await writeArchives(all);
-    }
-    return updated;
-  }
-  // "heal" (all-imported set with a v2/v3 stamp) and changed photo sets
-  // fall through to the rebuild below. The heal rebuild stores a v4 stamp,
-  // so the next pass takes the "reuse" branch instead of rebuilding again.
+  // Changed photo set, or an older-layout PDF (v2/v3/v4 stamp, including a
+  // just-downloaded PDF whose pages are already stamped): rebuild once,
+  // healed, onto the same Drive file. The rebuild stores the v5 stamp, so
+  // the next pass reuses it instead of rebuilding or re-stamping again.
   onProgress?.("Creating this patient's image PDF…");
   await FileSystem.makeDirectoryAsync(ARCHIVE_DIR, { intermediates: true });
   const embedded: string[] = [];
   const noHeader: boolean[] = [];
   for (let i = 0; i < sources.length; i++) {
-    embedded.push(await toEmbeddableImage(sources[i]));
-    // Keep the plain-page flag aligned with the embedded image. Imported
-    // pages get no header and no border; new/original photos get both once.
-    noHeader.push(importedFlags[i]);
+    // Stamped pages have their stamp layer(s) cropped off and are then
+    // stamped exactly once; weakly-stamped/marker pages go in plain with
+    // their one burned-in stamp; new photos get name+border+background
+    // exactly once. Nothing is ever stamped a second time.
+    const prepared = await preparePdfImage(sources[i], markerFlags[i]);
+    embedded.push(prepared.embedded);
+    noHeader.push(prepared.plain);
     await new Promise<void>(resolve => setTimeout(resolve, 0));
   }
   const rebuildStamp = targetStamp;
@@ -517,7 +627,7 @@ export async function archivePatientImagesForPatient(patientId: string, onProgre
     await installPatientImageArchivePdf({
       patientId: id, patientName: name, mrNo, fileName, sourceStamp: rebuildStamp,
       archivedAt: new Date().toISOString(), imageCount: embedded.length,
-      patientUpdatedAt: String(patient.updated_at || ""),
+      patientUpdatedAt: String(patient.updated_at || ""), layoutVersion: 5,
       // Preserve this patient's remote file ID so the uploader updates the same Drive file.
       driveFileId: existing?.driveFileId,
       driveSourceStamp: existing?.driveSourceStamp,
@@ -604,6 +714,7 @@ export async function archiveEligiblePatientImages(onProgress?: (stage: string) 
     // PDF's source stamp cannot have changed and its large photo row need not
     // be read again during every background sync.
     if (existing &&
+        Number(existing.layoutVersion || 0) >= 5 &&
         String(existing.patientUpdatedAt || "") === String(patient.updated_at || "") &&
         String(existing.patientName || "") === name &&
         String(existing.mrNo || "") === mrNo) {
@@ -675,15 +786,17 @@ export async function createPatientImagePdfFile(patient: { id?: string; name?: s
   const name = String(patient.name || "Patient");
   const mrNo = String(patient.mrNo || "");
   const embedded: string[] = [];
+  const noHeader: boolean[] = [];
   const importedList = (noHeaderSources || []).filter((value) => typeof value === "string");
   for (let i = 0; i < uniqueSources.length; i++) {
-    embedded.push(await toEmbeddableImage(uniqueSources[i]));
+    // Same rule as the archive PDF: stamped pages are recognised from
+    // their pixels (marker or not), stamp layers are cropped off, and
+    // every picture ends with exactly one name/border/background.
+    const prepared = await preparePdfImage(uniqueSources[i], isImportedImageSource(uniqueSources[i], importedList));
+    embedded.push(prepared.embedded);
+    noHeader.push(prepared.plain);
     await new Promise<void>(resolve => setTimeout(resolve, 0));
   }
-  // Images imported from a downloaded Drive PDF already carry the name/MR
-  // header and border in their pixels; they go in as plain pages so neither
-  // is stamped a second time. New/original photos get header + border once.
-  const noHeader = uniqueSources.map((s) => isImportedImageSource(s, importedList));
   const generated = await Print.printToFileAsync({ html: makeHtml(name, mrNo, embedded, noHeader), base64: false });
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
   const patientPart = safePart(String(patient.id || "manual")).slice(-10);
