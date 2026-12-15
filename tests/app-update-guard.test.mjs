@@ -1,0 +1,107 @@
+// Guards for in-app OTA (only-changes) updates.
+//
+// User requirement (2026-12-16): no own website; when the admin updates
+// the app, users are automatically notified inside the app and download
+// only the changes, not a whole new app version. Implementation uses
+// expo-updates + EAS Update (Expo hosts the update; no website needed).
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+
+const ROOT = new URL("../", import.meta.url).pathname;
+const read = (path) => readFileSync(`${ROOT}${path}`, "utf8");
+const LOGIC = read("frontend/src/utils/app-update-logic.ts");
+const SERVICE = read("frontend/src/utils/app-update.ts");
+const PROMPT = read("frontend/src/components/app-update-prompt.tsx");
+const LAYOUT = read("frontend/app/_layout.tsx");
+const SETTINGS = read("frontend/app/settings.tsx");
+const APP_JSON = JSON.parse(read("frontend/app.json"));
+const EAS_JSON = JSON.parse(read("frontend/eas.json"));
+const PACKAGE_JSON = JSON.parse(read("frontend/package.json"));
+
+// Evaluate the pure logic functions from source (strip TS annotations).
+function loadLogic() {
+  const js = LOGIC
+    .replace(/export type AppUpdatePhase =[\s\S]*?;\n/, "")
+    .replace(/export type UpdatePromptDecision =[^;]*;\n/, "")
+    .replace(/: string \| null \| undefined/g, "")
+    .replace(/: number \| null \| undefined/g, "")
+    .replace(/: number \| null/g, "")
+    .replace(/: number/g, "")
+    .replace(/: boolean/g, "")
+    .replace(/input: \{[\s\S]*?\}/, "input")
+    .replace(/: UpdatePromptDecision/g, "")
+    .replace(/export /g, "");
+  return new Function(
+    `${js}; return { isSnoozed, shouldAutoCheck, decidePrompt, progressPercent, UPDATE_SNOOZE_MS };`,
+  )();
+}
+
+test("snooze hides the same update for a day, not a newer one", () => {
+  const { isSnoozed, UPDATE_SNOOZE_MS } = loadLogic();
+  const now = 1_000_000_000_000;
+  assert.equal(isSnoozed("u1", now - 1000, "u1", now), true);
+  assert.equal(isSnoozed("u1", now - UPDATE_SNOOZE_MS - 1, "u1", now), false);
+  assert.equal(isSnoozed("u1", now - 1000, "u2", now), false);
+  assert.equal(isSnoozed(null, null, "u1", now), false);
+});
+
+test("automatic checks are throttled, first check always runs", () => {
+  const { shouldAutoCheck } = loadLogic();
+  const now = 1_000_000_000_000;
+  assert.equal(shouldAutoCheck(null, now), true);
+  assert.equal(shouldAutoCheck(now - 60_000, now), false);
+  assert.equal(shouldAutoCheck(now - 7 * 60 * 60 * 1000, now), true);
+});
+
+test("prompt decision: available shows, snoozed hides, downloaded restarts", () => {
+  const { decidePrompt } = loadLogic();
+  const now = 1_000_000_000_000;
+  assert.equal(decidePrompt({ phase: "available", availableUpdateId: "u1", now }), "show");
+  assert.equal(
+    decidePrompt({
+      phase: "available",
+      availableUpdateId: "u1",
+      snoozedUpdateId: "u1",
+      snoozedAt: now - 1000,
+      now,
+    }),
+    "hide",
+  );
+  assert.equal(decidePrompt({ phase: "ready", now }), "restart");
+  assert.equal(decidePrompt({ phase: "idle", now }), "hide");
+  assert.equal(decidePrompt({ phase: "downloading", availableUpdateId: "u1", now }), "show");
+});
+
+test("download progress percent is clamped", () => {
+  const { progressPercent } = loadLogic();
+  assert.equal(progressPercent(0.456), 46);
+  assert.equal(progressPercent(2), 100);
+  assert.equal(progressPercent(undefined), null);
+});
+
+test("expo-updates installed and configured for manual in-app checks", () => {
+  assert.match(PACKAGE_JSON.dependencies["expo-updates"], /^~57\./);
+  assert.equal(APP_JSON.expo.updates.checkAutomatically, "NEVER");
+  assert.equal(APP_JSON.expo.updates.fallbackToCacheTimeout, 0);
+  assert.deepEqual(APP_JSON.expo.runtimeVersion, { policy: "appVersion" });
+  assert.ok(APP_JSON.expo.plugins.includes("expo-updates"));
+  assert.equal(EAS_JSON.build.production.channel, "production");
+  assert.equal(EAS_JSON.build.preview.channel, "preview");
+  // No invented Expo project id / update URL before the admin links EAS.
+  assert.equal(APP_JSON.expo.extra?.eas?.projectId, undefined);
+  assert.equal(APP_JSON.expo.updates.url, undefined);
+});
+
+test("in-app notification, only-changes download and restart are wired", () => {
+  assert.match(LAYOUT, /<AppUpdatePrompt \/>/);
+  assert.match(PROMPT, /New update available/);
+  assert.match(PROMPT, /checkForAppUpdate\(false\)/);
+  assert.match(SERVICE, /Updates\.checkForUpdateAsync\(\)/);
+  assert.match(SERVICE, /Updates\.fetchUpdateAsync\(\)/);
+  assert.match(SERVICE, /Updates\.reloadAsync\(\)/);
+  assert.match(SETTINGS, /settings-check-for-updates/);
+  assert.match(SETTINGS, /Check for updates/);
+  // No patient data / Supabase / auth involvement in the update path.
+  assert.doesNotMatch(SERVICE + PROMPT, /from ".*supabase|patient-form|db\/database/i);
+});

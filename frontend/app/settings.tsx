@@ -9,6 +9,12 @@ import { useAuth } from "@/src/auth/AuthContext";
 import { useToast } from "@/src/components/toast";
 import { hasAdminPin } from "@/src/utils/admin-pin";
 import { triggerAutomaticDriveBackup } from "@/src/utils/storage/drive-auto-backup";
+import {
+  checkForAppUpdate,
+  currentVersionLabel,
+  downloadAppUpdate,
+  restartForAppUpdate,
+} from "@/src/utils/app-update";
 import { fontFamily, fontSize, makeStyles, radius, spacing, useTheme } from "@/src/theme";
 
 type Row = { icon: string; label: string; sub: string; to: string; testID: string };
@@ -22,6 +28,52 @@ export default function SettingsScreen() {
   const [pinSet, setPinSet] = useState(false);
   const [labOcrEnabled, setLabOcrEnabled] = useState(false);
   const [labWarningsEnabled, setLabWarningsEnabled] = useState(true);
+  const [updateStatus, setUpdateStatus] = useState("");
+  const [updateBusy, setUpdateBusy] = useState(false);
+
+  const onCheckForUpdates = async () => {
+    if (updateBusy) return;
+    setUpdateBusy(true);
+    setUpdateStatus("Checking for updates…");
+    try {
+      const result = await checkForAppUpdate(true);
+      if (result.phase === "available") {
+        setUpdateStatus("New update available. Downloading only the changes…");
+        const downloaded = await downloadAppUpdate();
+        if (downloaded.phase === "ready") {
+          setUpdateStatus("Update downloaded. Restarting app to apply it…");
+          await restartForAppUpdate();
+          return;
+        }
+        setUpdateStatus(downloaded.message || "Update download failed. Try again.");
+      } else {
+        setUpdateStatus(result.message || "You already have the latest update.");
+      }
+    } catch {
+      setUpdateStatus("Could not check for updates. Check internet and try again.");
+    } finally {
+      setUpdateBusy(false);
+    }
+  };
+
+  const updateRow = (
+    <Pressable
+      onPress={() => void onCheckForUpdates()}
+      style={styles.row}
+      testID="settings-check-for-updates"
+    >
+      <View style={styles.rowIcon}>
+        <Ionicons name="download-outline" size={20} color={colors.brandPrimary} />
+      </View>
+      <View style={{ flex: 1 }}>
+        <Text style={styles.rowLabel}>Check for updates</Text>
+        <Text style={styles.rowSub}>
+          {updateStatus || `${currentVersionLabel()} · only changes download, no whole new app`}
+        </Text>
+      </View>
+      <Ionicons name="chevron-forward" size={20} color={colors.muted} />
+    </Pressable>
+  );
 
   useEffect(() => {
     hasAdminPin().then(setPinSet);
@@ -59,6 +111,7 @@ export default function SettingsScreen() {
             </View>
             <Ionicons name="chevron-forward" size={20} color={colors.muted} />
           </Pressable>
+          {updateRow}
           <Text style={styles.blockedSub}>Other Settings remain restricted to administrators.</Text>
         </View>
       </View>
@@ -139,6 +192,8 @@ export default function SettingsScreen() {
             </View>
           </View>
         </View>
+
+        {updateRow}
 
         {rows.map((r) => (
           <Pressable
