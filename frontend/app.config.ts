@@ -29,8 +29,28 @@ export default ({ config }: ConfigContext): ExpoConfig => {
     return entry;
   }) as ExpoConfig["plugins"];
 
+  // One-time EAS Update setup (no own website needed): the admin creates a
+  // free Expo account and runs `eas init` + `eas update:configure`, which
+  // writes extra.eas.projectId and updates.url into app.json. Until then,
+  // EAS_PROJECT_ID / EXPO_OWNER build env vars can supply the same values.
+  // No project id is invented here; without one, OTA checks stay disabled
+  // and the app says updates are not set up in this build.
+  const easProjectId = String(
+    process.env.EAS_PROJECT_ID || (base as any).extra?.eas?.projectId || "",
+  ).trim();
+  const owner = String(process.env.EXPO_OWNER || (base as any).owner || "").trim();
+
   return {
     ...base,
+    ...(owner ? { owner } : {}),
+    updates: {
+      ...(base as any).updates,
+      ...(easProjectId ? { url: `https://u.expo.dev/${easProjectId}` } : {}),
+    },
+    extra: {
+      ...(base as any).extra,
+      ...(easProjectId ? { eas: { projectId: easProjectId } } : {}),
+    },
     name: displayName,
     slug,
     icon: iconPath,

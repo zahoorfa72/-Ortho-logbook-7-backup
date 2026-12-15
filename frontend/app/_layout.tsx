@@ -19,6 +19,7 @@ import { attemptDueLowStockReport, checkAndSendImmediateLowStockAlerts } from "@
 import { DriveSyncIndicator } from "@/src/utils/storage/drive-sync-status";
 import { SupabaseChangeApprovalAlert } from "@/src/components/supabase-change-approval-alert";
 import { SupabaseSyncStatus } from "@/src/components/supabase-sync-status";
+import { AppUpdatePrompt } from "@/src/components/app-update-prompt";
 import { installGlobalErrorCapture } from "@/src/utils/problem-report";
 
 LogBox.ignoreAllLogs(true);
@@ -137,6 +138,7 @@ export default function RootLayout() {
                     <DriveSyncIndicator />
                     <SupabaseSyncStatus />
                     <SupabaseChangeApprovalAlert />
+                    <AppUpdatePrompt />
 
                   <KeyboardAvoidingView
                     style={{ flex: 1 }}
