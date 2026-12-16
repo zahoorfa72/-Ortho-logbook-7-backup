@@ -232,7 +232,7 @@ export function todayIso(now: Date = new Date()): string {
 // User requirement 2026-12-16: "Doctor get notified by email and also in
 // the app". In-app alert is the notification record itself; email is a
 // queued job inside that record's payload (Drive-backed-up, synced), sent
-// by the Supabase Edge Function notify-doctor-email via Resend. No patient
+// by the Supabase Edge Function notify-doctor-email via Brevo (no domain needed). No patient
 // pictures ever go in email; only the minimum text a doctor needs to act.
 
 export type EmailPrefs = Record<NotificationCategory, boolean>;

@@ -78,7 +78,8 @@ assert.doesNotMatch(email.text + email.subject, /data:image|base64|\.jpg/);
 
 // Server function: secrets from env only, membership check, idempotency.
 const fn = readFileSync(new URL("../supabase/functions/notify-doctor-email/index.ts", import.meta.url), "utf8");
-assert.match(fn, /RESEND_API_KEY/);
+assert.match(fn, /BREVO_API_KEY/);
+assert.match(fn, /api.brevo.com/);
 assert.match(fn, /EMAIL_FROM/);
 assert.match(fn, /Idempotency-Key/);
 assert.match(fn, /workspace_members/);
