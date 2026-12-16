@@ -88,9 +88,12 @@ test("expo-updates installed and configured for manual in-app checks", () => {
   assert.ok(APP_JSON.expo.plugins.includes("expo-updates"));
   assert.equal(EAS_JSON.build.production.channel, "production");
   assert.equal(EAS_JSON.build.preview.channel, "preview");
-  // No invented Expo project id / update URL before the admin links EAS.
-  assert.equal(APP_JSON.expo.extra?.eas?.projectId, undefined);
-  assert.equal(APP_JSON.expo.updates.url, undefined);
+  // Admin linked the real EAS project (2026-12-16): Ortho on
+  // @department-of-orthopaedic-1. Project ID is public config, not a secret.
+  assert.equal(APP_JSON.expo.owner, "department-of-orthopaedic-1");
+  assert.equal(APP_JSON.expo.slug, "ortho");
+  assert.equal(APP_JSON.expo.extra?.eas?.projectId, "2b8346dd-e11a-4d00-8d00-e545158f7951");
+  assert.equal(APP_JSON.expo.updates.url, "https://u.expo.dev/2b8346dd-e11a-4d00-8d00-e545158f7951");
 });
 
 test("in-app notification, only-changes download and restart are wired", () => {
