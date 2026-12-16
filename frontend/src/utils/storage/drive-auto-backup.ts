@@ -106,7 +106,7 @@ const tableMap: Record<string, string> = {
   inventory_movements: "inventoryMovements", inventory_purchase_receipts: "inventoryPurchaseReceipts",
   stock_receipts: "stockReceipts", inventory_yearly_requirements: "yearlyRequirements", deleted_records: "trash",
   ortho_intelligence_records: "intelligenceRecords", ortho_intelligence_revisions: "intelligenceRevisions",
-  ortho_knowledge_articles: "knowledgeArticles", ortho_intelligence_settings: "intelligenceSettings", dept_records: "deptRecords",
+  ortho_knowledge_articles: "knowledgeArticles", ortho_intelligence_settings: "intelligenceSettings", dept_records: "deptRecords", deleted_patient_photos: "trash", ortho_sync_settings: "appSettings",
 };
 
 function persistPendingTables(): Promise<void> {

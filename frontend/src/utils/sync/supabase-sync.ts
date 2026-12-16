@@ -240,6 +240,17 @@ export async function saveOrthoSyncCursor(
   if (error) throw new Error(error.message);
 }
 
+// Drive holds the permanent copy of all app data; Supabase is the sync
+// postbox. Ask the server to blank duplicated change payloads that every
+// recently-active device has acknowledged (30-day grace server-side).
+// Best-effort: before the purge migration is applied live this RPC does
+// not exist and the error is ignored.
+export async function purgeAckedOrthoChangePayloads(workspaceId: string): Promise<void> {
+  try {
+    await supabase.rpc("purge_acked_change_payloads", { p_workspace_id: workspaceId });
+  } catch {}
+}
+
 let approvedChannelSequence = 0;
 
 // Whether the approved-changes realtime channel is known dead (its last

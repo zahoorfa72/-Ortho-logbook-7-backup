@@ -101,8 +101,8 @@ test("change journal is moved into the backup folder after upload", () => {
 test("lab OCR API key is excluded from Drive backups and kept on Drive restore", () => {
   assert.ok(backup.includes("labOcrApiKey: includeSensitiveSettings ?"),
     "labOcrApiKey should be gated on includeSensitiveSettings");
-  assert.ok(backup.includes('if (field === "labOcrApiKey" && value == null) continue;'),
-    "restoreLabSettings should skip a null OCR key instead of clearing it");
+  assert.ok(backup.includes('if (typeof value === "string" && value) await SecureStore.setItemAsync(key, value);'),
+    "restoreLabSettings should only write a present OCR key to SecureStore, never clear it on Drive restore");
 });
 
 // 10. A throw during startup migration must not strand the suppression flag
