@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useState } from "react";
 import {
-  Alert, Image, PanResponder, Pressable, ScrollView, Text, View,
+  Alert, Image, Pressable, ScrollView, Text, View,
 } from "react-native";
 import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -15,18 +15,20 @@ import { PrimaryButton } from "@/src/components/PrimaryButton";
 import { EmptyState } from "@/src/components/EmptyState";
 import { useToast } from "@/src/components/toast";
 import { fontFamily, fontSize, makeStyles, radius, spacing, useTheme } from "@/src/theme";
-import { followUpHasContent, qrPayload, REVIEW_TYPES, dosageIsActive } from "@/src/department/dept-logic";
+import { followUpHasContent, qrPayload, REVIEW_TYPES, dosageIsActive, validateFormDate, todayIso, DC_CARD_SIZES, emailStatusLabel, type DcCardSize, type Stroke } from "@/src/department/dept-logic";
+import { PenField, StrokeView } from "@/src/components/PenPad";
 import {
   activeAdmissionForPatient, addDosage, addFollowUp, addLabReport, addVisitNote,
   attachPhotoToPatient, dischargePatient, getDeptRecord, getPatientForDepartment,
   listDeptRecords, listDepartmentUsers, replyReview, requestReview, stopDosage,
-  updateAdmissionSection, type DeptRecord, type DeptUser,
+  updateAdmissionSection, addVitals, addOrder, addTask, addOperation, completeDeptEntry,
+  deleteDeptRecord, transferPatient, userCanDelete, type DeptRecord, type DeptUser,
 } from "@/src/department/dept-store";
 import { QrView, qrHtmlTable, escapeHtmlText } from "@/src/department/qr-view";
+import { processEmailQueue } from "@/src/department/dept-email";
 
-const SECTIONS = ["Overview", "Pre-op", "Post-op", "Follow-up", "Labs", "Notes", "Reviews", "Dosage", "DC Card"] as const;
+const SECTIONS = ["Overview", "Timeline", "Vitals", "Pre-op", "Post-op", "Follow-up", "Labs", "Notes", "Reviews", "Dosage", "Orders", "Operations", "DC Card"] as const;
 type Section = (typeof SECTIONS)[number];
-type Stroke = { x: number; y: number }[];
 
 export default function PatientFileScreen() {
   const styles = useStyles();
@@ -60,6 +62,12 @@ export default function PatientFileScreen() {
       labs: listDeptRecords("lab_report", patientId),
       reviews: listDeptRecords("review", patientId),
       dosages: listDeptRecords("dosage", patientId),
+      vitals: listDeptRecords("vitals", patientId),
+      orders: listDeptRecords("order", patientId),
+      tasks: listDeptRecords("task", patientId),
+      operations: listDeptRecords("operation", patientId),
+      transfers: listDeptRecords("transfer", patientId),
+      timeline: listDeptRecords(undefined, patientId),
     };
   }, [refresh, patientId]);
 
@@ -120,13 +128,25 @@ export default function PatientFileScreen() {
             title={section}
             admission={admission}
             value={admission ? String(admission.payload[section === "Pre-op" ? "preOp" : "postOp"] || "") : ""}
-            onSave={(text: string) => {
+            onSave={(text: string, pen?: Stroke[]) => {
               if (!admission) return;
-              updateAdmissionSection(admission.id, section === "Pre-op" ? "preOp" : "postOp", text, deptUser);
+              updateAdmissionSection(admission.id, section === "Pre-op" ? "preOp" : "postOp", text, deptUser, pen);
               toast(`${section} saved.`, "success");
               reload();
             }}
           />
+        )}
+        {section === "Timeline" && (
+          <Timeline records={data.timeline} user={deptUser} onChanged={reload} />
+        )}
+        {section === "Vitals" && (
+          <Vitals patient={patient} vitals={data.vitals} user={deptUser} onChanged={reload} />
+        )}
+        {section === "Orders" && (
+          <Orders patient={patient} orders={data.orders} tasks={data.tasks} user={deptUser} onChanged={reload} />
+        )}
+        {section === "Operations" && (
+          <Operations patient={patient} operations={data.operations} user={deptUser} onChanged={reload} />
         )}
         {section === "Follow-up" && (
           <FollowUps patient={patient} followUps={data.followUps} user={deptUser} onChanged={reload} />
@@ -166,6 +186,10 @@ function Header({ title }: { title: string }) {
 
 function Overview({ patient, admission, admissions, discharges, user, onChanged }: any) {
   const styles = useStyles();
+  const toast = useToast();
+  const [transferWard, setTransferWard] = useState("");
+  const [transferBed, setTransferBed] = useState("");
+  const [transferReason, setTransferReason] = useState("");
   return (
     <View style={{ gap: spacing.md }}>
       <View style={styles.card}>
@@ -184,6 +208,17 @@ function Overview({ patient, admission, admissions, discharges, user, onChanged 
           <Text style={styles.body}>Admitted: {String(admission.payload.admissionDate || "")}</Text>
           <Text style={styles.body}>QR: {admission.payload.qrNumber ? `QR ${admission.payload.qrNumber} allotted` : "No QR allotted"}</Text>
           <Text style={styles.meta}>Scan the QR on the patient card to open this file. At discharge a new unique DC QR is created and this QR becomes free.</Text>
+          <Text style={styles.sectionTitle}>Transfer ward / bed</Text>
+          <Field label="New ward" value={transferWard} onChangeText={setTransferWard} testID="file-transfer-ward" />
+          <Field label="New bed" value={transferBed} onChangeText={setTransferBed} testID="file-transfer-bed" />
+          <Field label="Reason" value={transferReason} onChangeText={setTransferReason} />
+          <PrimaryButton title="Transfer patient" variant="secondary" testID="file-transfer-save" onPress={() => {
+            if (!transferWard.trim()) { toast("Write new ward.", "error"); return; }
+            try {
+              transferPatient({ admissionId: admission.id, ward: transferWard, bed: transferBed, reason: transferReason, user });
+              toast("Patient transferred.", "success"); onChanged();
+            } catch (e: any) { toast(String(e?.message || "Transfer failed."), "error"); }
+          }} />
         </View>
       ) : (
         <EmptyState icon="bed-outline" title="Not admitted now" subtitle="Admit from the Department tab to start ward care, QR allotment and dosage." />
@@ -227,6 +262,7 @@ function Overview({ patient, admission, admissions, discharges, user, onChanged 
 function OpSection({ title, admission, value, onSave }: any) {
   const styles = useStyles();
   const [text, setText] = useState(value);
+  const [pen, setPen] = useState<Stroke[]>([]);
   const [editing, setEditing] = useState(false);
   if (!admission) return <EmptyState icon="bed-outline" title="Patient not admitted" subtitle={`${title} notes are written during admission.`} />;
   return (
@@ -245,7 +281,8 @@ function OpSection({ title, admission, value, onSave }: any) {
               : "Operation notes, post-op condition, drains, wound, mobilization, plan…"}
             testID={`file-${title.toLowerCase()}-text`}
           />
-          <PrimaryButton title={`Save ${title}`} onPress={() => { onSave(text); setEditing(false); }} />
+          <PenField label={`${title} pen writing`} strokes={pen} onChange={setPen} />
+          <PrimaryButton title={`Save ${title}`} onPress={() => { onSave(text, pen); setEditing(false); }} />
           <PrimaryButton title="Cancel" variant="secondary" onPress={() => { setText(value); setEditing(false); }} />
         </>
       ) : (
@@ -266,28 +303,14 @@ function FollowUps({ patient, followUps, user, onChanged }: any) {
   const [text, setText] = useState("");
   const [nextDate, setNextDate] = useState("");
   const [strokes, setStrokes] = useState<Stroke[]>([]);
-  const [box, setBox] = useState({ width: 320, height: 200 });
-
-  const pan = useMemo(() => PanResponder.create({
-    onStartShouldSetPanResponder: () => true,
-    onMoveShouldSetPanResponder: () => true,
-    onPanResponderGrant: (event) => {
-      const { locationX, locationY } = event.nativeEvent;
-      setStrokes((prev) => [...prev, [{ x: locationX / box.width, y: locationY / box.height }]]);
-    },
-    onPanResponderMove: (event) => {
-      const { locationX, locationY } = event.nativeEvent;
-      setStrokes((prev) => prev.length
-        ? [...prev.slice(0, -1), [...prev[prev.length - 1], { x: locationX / box.width, y: locationY / box.height }]]
-        : prev);
-    },
-  }), [box]);
 
   const save = () => {
     if (!followUpHasContent(text, strokes.length)) {
       toast("Write follow-up text or mark with pen first.", "error");
       return;
     }
+    const dateError = validateFormDate(nextDate, { label: "Next follow-up date", notBefore: todayIso() });
+    if (dateError) { toast(dateError, "error"); return; }
     addFollowUp({ patient, text, strokes, nextFollowUpDate: nextDate, user });
     setText(""); setNextDate(""); setStrokes([]);
     toast("Follow-up saved on patient file.", "success");
@@ -298,19 +321,7 @@ function FollowUps({ patient, followUps, user, onChanged }: any) {
     <View style={{ gap: spacing.md }}>
       <Text style={styles.sectionTitle}>New follow-up — type, pen mark, or both</Text>
       <Field label="Follow-up note (type)" value={text} onChangeText={setText} multiline style={{ minHeight: 90, textAlignVertical: "top" }} testID="file-followup-text" />
-      <Text style={styles.meta}>Pen mark below (draw with finger):</Text>
-      <View
-        testID="file-followup-pen"
-        style={styles.penBox}
-        onLayout={(e) => setBox({ width: e.nativeEvent.layout.width, height: e.nativeEvent.layout.height })}
-        {...pan.panHandlers}
-      >
-        <StrokeView strokes={strokes} width={box.width} height={200} />
-      </View>
-      <View style={{ flexDirection: "row", gap: spacing.md }}>
-        <View style={{ flex: 1 }}><PrimaryButton title="Clear pen" variant="secondary" onPress={() => setStrokes([])} /></View>
-        <View style={{ flex: 1 }}><PrimaryButton title="Undo stroke" variant="secondary" onPress={() => setStrokes((p) => p.slice(0, -1))} /></View>
-      </View>
+      <PenField label="Follow-up pen writing" strokes={strokes} onChange={setStrokes} testID="file-followup-pen" />
       <Field label="Next follow-up date (YYYY-MM-DD)" value={nextDate} onChangeText={setNextDate} testID="file-followup-next" />
       <PrimaryButton title="Save follow-up" testID="file-followup-save" onPress={save} />
       <Text style={styles.sectionTitle}>Follow-up history</Text>
@@ -332,28 +343,6 @@ function FollowUps({ patient, followUps, user, onChanged }: any) {
   );
 }
 
-function StrokeView({ strokes, width, height }: { strokes: Stroke[]; width: number; height: number }) {
-  const { colors } = useTheme();
-  return (
-    <View style={{ width, height, position: "relative" }} pointerEvents="none">
-      {strokes.flatMap((stroke, si) =>
-        stroke.map((point, pi) => (
-          <View
-            key={`${si}-${pi}`}
-            style={{
-              position: "absolute",
-              left: Math.max(0, Math.min(width - 4, point.x * width)),
-              top: Math.max(0, Math.min(height - 4, point.y * height)),
-              width: 4, height: 4, borderRadius: 2,
-              backgroundColor: colors.onSurface,
-            }}
-          />
-        )),
-      )}
-    </View>
-  );
-}
-
 function Labs({ patient, labs, user, onChanged }: any) {
   const styles = useStyles();
   const toast = useToast();
@@ -363,6 +352,7 @@ function Labs({ patient, labs, user, onChanged }: any) {
   const [range, setRange] = useState("");
   const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
   const [photoUri, setPhotoUri] = useState("");
+  const [pen, setPen] = useState<Stroke[]>([]);
 
   const pickPhoto = async () => {
     const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
@@ -373,8 +363,10 @@ function Labs({ patient, labs, user, onChanged }: any) {
 
   const save = () => {
     if (!testName.trim() || !result.trim()) { toast("Enter lab test name and result.", "error"); return; }
+    const labDateError = validateFormDate(date, { required: true, label: "Lab date", notAfter: todayIso() });
+    if (labDateError) { toast(labDateError, "error"); return; }
     if (photoUri) attachPhotoToPatient(patient.id, photoUri);
-    addLabReport({ patient, testName, result, unit, referenceRange: range, labDate: date, photoAdded: !!photoUri, user });
+    addLabReport({ patient, testName, result, unit, referenceRange: range, labDate: date, photoAdded: !!photoUri, penStrokes: pen, user } as any); setPen([]);
     setTestName(""); setResult(""); setUnit(""); setRange(""); setPhotoUri("");
     toast("Lab report saved in patient file.", "success");
     onChanged();
@@ -390,6 +382,7 @@ function Labs({ patient, labs, user, onChanged }: any) {
       <Field label="Lab date (YYYY-MM-DD)" value={date} onChangeText={setDate} />
       <PrimaryButton title={photoUri ? "Lab report image selected ✓" : "Attach lab report image"} variant="secondary" onPress={pickPhoto} />
       <Text style={styles.meta}>Report image goes with patient pictures into the Drive PDF only, never inside backup files.</Text>
+      <PenField label="Lab pen writing" strokes={pen} onChange={setPen} />
       <PrimaryButton title="Save lab report" testID="file-lab-save" onPress={save} />
       <Text style={styles.sectionTitle}>All lab reports</Text>
       {labs.length === 0
@@ -415,10 +408,11 @@ function Notes({ patient, notes, user, onChanged }: any) {
   const [noteType, setNoteType] = useState("Doctor visit");
   const [text, setText] = useState("");
   const [advice, setAdvice] = useState("");
+  const [pen, setPen] = useState<Stroke[]>([]);
   const save = () => {
-    if (!text.trim()) { toast("Write visit note first.", "error"); return; }
-    addVisitNote({ patient, noteType, text, advice, user });
-    setText(""); setAdvice("");
+    if (!text.trim() && !pen.length) { toast("Write visit note first.", "error"); return; }
+    addVisitNote({ patient, noteType, text, advice, penStrokes: pen, user } as any);
+    setText(""); setAdvice(""); setPen([]);
     toast("Visit note saved. All doctors notified.", "success");
     onChanged();
   };
@@ -434,6 +428,7 @@ function Notes({ patient, notes, user, onChanged }: any) {
       </View>
       <Field label="Visit note" value={text} onChangeText={setText} multiline style={{ minHeight: 100, textAlignVertical: "top" }} testID="file-note-text" />
       <Field label="Advice / plan" value={advice} onChangeText={setAdvice} multiline style={{ minHeight: 70, textAlignVertical: "top" }} />
+      <PenField label="Visit note pen writing" strokes={pen} onChange={setPen} />
       <PrimaryButton title="Save note and notify doctors" testID="file-note-save" onPress={save} />
       <Text style={styles.sectionTitle}>Visit history</Text>
       {notes.length === 0
@@ -458,14 +453,21 @@ function Reviews({ patient, reviews, user, onChanged }: any) {
   const [doctorEmail, setDoctorEmail] = useState("");
   const [requestText, setRequestText] = useState("");
   const [replyText, setReplyText] = useState<Record<string, string>>({});
+  const [pen, setPen] = useState<Stroke[]>([]);
   const doctors = useMemo(() => listDepartmentUsers().filter((u) => u.role === "doctor" || u.role === "admin"), []);
 
   const submit = () => {
-    if (!doctorEmail.trim()) { toast("Select doctor or write doctor email.", "error"); return; }
-    if (!requestText.trim()) { toast("Write review request.", "error"); return; }
-    requestReview({ patient, reviewType, doctorName, doctorEmail, requestText, user });
-    setRequestText("");
-    toast("Review requested. Selected doctor notified.", "success");
+    if (!doctorEmail.trim() && !doctorName.trim()) { toast("Select doctor or write doctor name/email.", "error"); return; }
+    if (!requestText.trim() && !pen.length) { toast("Write review request or pen writing.", "error"); return; }
+    try {
+      requestReview({ patient, reviewType, doctorName, doctorEmail, requestText, penStrokes: pen, user });
+    } catch (e: any) {
+      toast(String(e?.message || "Review request failed."), "error");
+      return;
+    }
+    setRequestText(""); setPen([]);
+    toast("Review requested. Doctor notified in app; email sending.", "success");
+    void processEmailQueue(user).then(() => onChanged());
     onChanged();
   };
 
@@ -496,6 +498,7 @@ function Reviews({ patient, reviews, user, onChanged }: any) {
       <Field label="Doctor name" value={doctorName} onChangeText={setDoctorName} testID="file-review-doctor" />
       <Field label="Doctor email (app login email)" value={doctorEmail} onChangeText={setDoctorEmail} autoCapitalize="none" keyboardType="email-address" testID="file-review-email" />
       <Field label="Review request" value={requestText} onChangeText={setRequestText} multiline style={{ minHeight: 90, textAlignVertical: "top" }} placeholder="e.g. Please review cardiac fitness for surgery tomorrow" testID="file-review-text" />
+      <PenField label="Review request pen writing" strokes={pen} onChange={setPen} />
       <PrimaryButton title="Send review request" testID="file-review-send" onPress={submit} />
       <Text style={styles.sectionTitle}>Review history</Text>
       {reviews.length === 0
@@ -505,6 +508,7 @@ function Reviews({ patient, reviews, user, onChanged }: any) {
             <Text style={styles.cardTitle}>{review.title} · {review.payload.status === "done" ? "Done" : "Pending"}</Text>
             <Text style={styles.body}>{String(review.payload.requestText || "")}</Text>
             <Text style={styles.meta}>For {String(review.payload.doctorName || review.payload.doctorEmail || "")} · by {review.createdByName} · {formatWhen(review.createdAt)}</Text>
+            <Text style={styles.meta}>{emailStatusLabel(getDeptRecord(String(review.payload.emailNotificationId || ""))?.payload.emailJobs)} · In-app alert in Dept Alerts</Text>
             {review.payload.status === "done" ? (
               <>
                 <Text style={styles.body}>Opinion: {String(review.payload.replyText || "")}</Text>
@@ -524,7 +528,8 @@ function Reviews({ patient, reviews, user, onChanged }: any) {
                   onPress={() => {
                     if (!String(replyText[review.id] || "").trim()) { toast("Write reply first.", "error"); return; }
                     replyReview(review.id, replyText[review.id], user);
-                    toast("Review reply saved.", "success");
+                    toast("Review reply saved. Requester notified in app; email sending.", "success");
+                    void processEmailQueue(user).then(() => onChanged());
                     onChanged();
                   }}
                 />
@@ -544,9 +549,10 @@ function Dosage({ patient, dosages, user, onChanged }: any) {
   const [route, setRoute] = useState("");
   const [frequency, setFrequency] = useState("");
   const [instructions, setInstructions] = useState("");
+  const [pen, setPen] = useState<Stroke[]>([]);
   const save = () => {
     if (!drug.trim() || !dose.trim()) { toast("Enter medicine name and dose.", "error"); return; }
-    addDosage({ patient, drug, dose, route, frequency, instructions, user });
+    addDosage({ patient, drug, dose, route, frequency, instructions, penStrokes: pen, user } as any); setPen([]);
     setDrug(""); setDose(""); setRoute(""); setFrequency(""); setInstructions("");
     toast("Dosage saved.", "success");
     onChanged();
@@ -559,6 +565,7 @@ function Dosage({ patient, dosages, user, onChanged }: any) {
       <Field label="Route" value={route} onChangeText={setRoute} placeholder="IV / IM / Oral" />
       <Field label="Frequency" value={frequency} onChangeText={setFrequency} placeholder="BD / TDS / OD" />
       <Field label="Instructions" value={instructions} onChangeText={setInstructions} placeholder="e.g. After food, 5 days" />
+      <PenField label="Dosage pen writing" strokes={pen} onChange={setPen} />
       <PrimaryButton title="Save dosage" testID="file-dose-save" onPress={save} />
       <Text style={styles.sectionTitle}>Medicine chart</Text>
       {dosages.length === 0
@@ -593,36 +600,64 @@ function Dosage({ patient, dosages, user, onChanged }: any) {
 function DcCard({ patient, admission, discharge, user, onChanged }: any) {
   const styles = useStyles();
   const toast = useToast();
-  const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
+  const { branding } = useTheme();
+  const [date, setDate] = useState(todayIso());
   const [condition, setCondition] = useState("");
   const [advice, setAdvice] = useState("");
   const [followUpDate, setFollowUpDate] = useState("");
   const [medicines, setMedicines] = useState("");
+  const [pen, setPen] = useState<Stroke[]>([]);
+  const [size, setSize] = useState<DcCardSize>("A5");
+  const [showLogos, setShowLogos] = useState(true);
+  const [showDiagnosis, setShowDiagnosis] = useState(true);
+  const [showMedicines, setShowMedicines] = useState(true);
+  const [showAdvice, setShowAdvice] = useState(true);
+  const [showFollowUp, setShowFollowUp] = useState(true);
+  const [showQr, setShowQr] = useState(true);
 
   const printDc = async (record: DeptRecord) => {
     const p = record.payload;
-    const html = `<html><body style="font-family:sans-serif;padding:24px">
-      <h1 style="text-align:center;margin:0">Discharge Card</h1>
-      <p style="text-align:center;color:#444">Orthopaedic Department</p>
-      <table style="width:100%;border-collapse:collapse" border="1" cellpadding="8">
+    const dim = DC_CARD_SIZES[size];
+    const compact = size === "Card" || size === "Thermal80";
+    const logoImg = (src: string) => src && showLogos
+      ? `<img src="${src}" style="height:${compact ? 42 : 64}px;max-width:110px;object-fit:contain" />` : "";
+    const leftLogo = logoImg(String((branding as any)?.logoBase64 || ""));
+    const rightLogo = logoImg(String((branding as any)?.logoBase64Right || (branding as any)?.logoBase64 || ""));
+    const hospital = escapeHtmlText(String((branding as any)?.title || "Ortho Logbook"));
+    const row = (label: string, value: any) => value ? `<h3 style="margin:10px 0 2px">${label}</h3><p style="margin:0">${escapeHtmlText(value)}</p>` : "";
+    const html = `<html><head><meta name="viewport" content="width=device-width, initial-scale=1" /></head>
+    <body style="font-family:sans-serif;padding:${compact ? 12 : 24}px;margin:0">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+        <div>${leftLogo}</div>
+        <div style="text-align:center;flex:1">
+          <div style="font-size:${compact ? 17 : 24}px;font-weight:bold">${hospital}</div>
+          <div style="color:#444;font-size:${compact ? 12 : 14}px">Orthopaedic Department — Discharge Card</div>
+        </div>
+        <div>${rightLogo}</div>
+      </div>
+      <hr/>
+      <table style="width:100%;border-collapse:collapse;font-size:${compact ? 12 : 14}px" border="1" cellpadding="6">
         <tr><td><b>Patient</b></td><td>${escapeHtmlText(p.patientName)}</td><td><b>MR No</b></td><td>${escapeHtmlText(p.mrNo)}</td></tr>
-        <tr><td><b>Ward / Bed</b></td><td>${escapeHtmlText(p.ward)} / ${escapeHtmlText(p.bed)}</td><td><b>Diagnosis</b></td><td>${escapeHtmlText(p.diagnosis)}</td></tr>
-        <tr><td><b>Admission</b></td><td>${escapeHtmlText(p.admissionDate)}</td><td><b>Discharge</b></td><td>${escapeHtmlText(p.dischargeDate)}</td></tr>
+        <tr><td><b>Ward / Bed</b></td><td>${escapeHtmlText(p.ward)} / ${escapeHtmlText(p.bed)}</td><td><b>Admission</b></td><td>${escapeHtmlText(p.admissionDate)}</td></tr>
+        <tr><td><b>Discharge</b></td><td>${escapeHtmlText(p.dischargeDate)}</td><td><b>DC No</b></td><td>${escapeHtmlText(p.dcCode)}</td></tr>
+        ${showDiagnosis ? `<tr><td><b>Diagnosis</b></td><td colspan="3">${escapeHtmlText(p.diagnosis)}</td></tr>` : ""}
       </table>
-      <h3>Condition at discharge</h3><p>${escapeHtmlText(p.condition)}</p>
-      <h3>Advice</h3><p>${escapeHtmlText(p.advice)}</p>
-      <h3>Medicines</h3><p>${escapeHtmlText(p.medicines)}</p>
-      <h3>Follow-up</h3><p>${escapeHtmlText(p.followUpDate)}</p>
-      <div style="text-align:center;margin-top:16px">
-        ${qrHtmlTable(qrPayload("dc", String(p.dcCode || "")), 190)}
+      ${row("Condition at discharge", p.condition)}
+      ${showAdvice ? row("Advice", p.advice) : ""}
+      ${showMedicines ? row("Medicines", p.medicines) : ""}
+      ${showFollowUp ? row("Follow-up date", p.followUpDate) : ""}
+      ${showQr ? `<div style="text-align:center;margin-top:14px">
+        ${qrHtmlTable(qrPayload("dc", String(p.dcCode || "")), compact ? 130 : 190)}
         <div style="font-size:12px">${escapeHtmlText(p.dcCode)}</div>
         <div style="font-size:11px;color:#444">Scan to open discharge record</div>
-      </div>
+      </div>` : ""}
+      <p style="text-align:center;color:#666;font-size:11px;margin-top:14px">${hospital} · DC card ${escapeHtmlText(p.dcCode)}</p>
     </body></html>`;
     try {
-      const { uri } = await Print.printToFileAsync({ html, width: 595, height: 842 });
-      if (await Sharing.isAvailableAsync()) await Sharing.shareAsync(uri, { mimeType: "application/pdf", dialogTitle: "DC card" });
-      else await Print.printAsync({ html });
+      // Smart size: exact page dimensions, never the old default paper.
+      const { uri } = await Print.printToFileAsync({ html, width: dim.width, height: dim.height });
+      if (await Sharing.isAvailableAsync()) await Sharing.shareAsync(uri, { mimeType: "application/pdf", dialogTitle: `DC card ${dim.label}` });
+      else await Print.printAsync({ html, width: dim.width, height: dim.height });
     } catch {
       toast("Could not create DC card PDF.", "error");
     }
@@ -632,19 +667,48 @@ function DcCard({ patient, admission, discharge, user, onChanged }: any) {
     return <EmptyState icon="document-text-outline" title="No DC card" subtitle="DC card is created when an admitted patient is discharged." />;
   }
 
+  const toggle = (label: string, value: boolean, set: (v: boolean) => void) => (
+    <Pressable key={label} style={[styles.chip, value && styles.chipActive]} onPress={() => set(!value)}>
+      <Text style={[styles.chipText, value && styles.chipTextActive]}>{value ? "✓ " : ""}{label}</Text>
+    </Pressable>
+  );
+
   return (
     <View style={{ gap: spacing.md }}>
       {discharge && (
         <View style={[styles.card, { alignItems: "center" }]}>
-          <Text style={styles.cardTitle}>DC Card — {String(discharge.payload.patientName || patient.name)}</Text>
-          <Text style={styles.body}>MR {String(discharge.payload.mrNo || patient.mrNo)} · Discharged {String(discharge.payload.dischargeDate || "")}</Text>
+          {!!(branding as any)?.logoBase64 && showLogos && (
+            <Image source={{ uri: String((branding as any).logoBase64) }} style={{ width: 72, height: 72 }} resizeMode="contain" />
+          )}
+          <Text style={styles.cardTitle}>{String((branding as any)?.title || "Ortho Logbook")} — DC Card</Text>
+          <Text style={styles.body}>{String(discharge.payload.patientName || patient.name)} · MR {String(discharge.payload.mrNo || patient.mrNo)} · Discharged {String(discharge.payload.dischargeDate || "")}</Text>
           {!!discharge.payload.condition && <Text style={styles.body}>Condition: {String(discharge.payload.condition)}</Text>}
-          {!!discharge.payload.advice && <Text style={styles.body}>Advice: {String(discharge.payload.advice)}</Text>}
-          {!!discharge.payload.medicines && <Text style={styles.body}>Medicines: {String(discharge.payload.medicines)}</Text>}
-          {!!discharge.payload.followUpDate && <Text style={styles.body}>Follow-up: {String(discharge.payload.followUpDate)}</Text>}
-          <QrView value={qrPayload("dc", String(discharge.payload.dcCode || ""))} size={200} />
+          {!!discharge.payload.advice && showAdvice && <Text style={styles.body}>Advice: {String(discharge.payload.advice)}</Text>}
+          {!!discharge.payload.medicines && showMedicines && <Text style={styles.body}>Medicines: {String(discharge.payload.medicines)}</Text>}
+          {!!discharge.payload.followUpDate && showFollowUp && <Text style={styles.body}>Follow-up: {String(discharge.payload.followUpDate)}</Text>}
+          {showQr && <QrView value={qrPayload("dc", String(discharge.payload.dcCode || ""))} size={200} />}
           <Text style={styles.meta}>{String(discharge.payload.dcCode || "")} — new unique DC QR. Scan opens this discharge record.</Text>
-          <PrimaryButton title="Print / share DC card PDF" testID="file-dc-print" onPress={() => printDc(discharge)} />
+          <Text style={styles.sectionTitle}>Smart DC card size</Text>
+          <View style={styles.chipWrap}>
+            {(Object.keys(DC_CARD_SIZES) as DcCardSize[]).map((key) => (
+              <Pressable key={key} testID={`file-dc-size-${key}`} style={[styles.chip, size === key && styles.chipActive]} onPress={() => setSize(key)}>
+                <Text style={[styles.chipText, size === key && styles.chipTextActive]}>{DC_CARD_SIZES[key].label}</Text>
+              </Pressable>
+            ))}
+          </View>
+          <Text style={styles.sectionTitle}>Show on DC card</Text>
+          <View style={styles.chipWrap}>
+            {toggle("Logos", showLogos, setShowLogos)}
+            {toggle("Diagnosis", showDiagnosis, setShowDiagnosis)}
+            {toggle("Medicines", showMedicines, setShowMedicines)}
+            {toggle("Advice", showAdvice, setShowAdvice)}
+            {toggle("Follow-up", showFollowUp, setShowFollowUp)}
+            {toggle("DC QR", showQr, setShowQr)}
+          </View>
+          {!((branding as any)?.logoBase64) && (
+            <Text style={styles.meta}>No logo saved yet. Add left/right logos in Settings → Branding; they will appear on DC card automatically.</Text>
+          )}
+          <PrimaryButton title={`Print / share DC card (${DC_CARD_SIZES[size].label})`} testID="file-dc-print" onPress={() => printDc(discharge)} />
         </View>
       )}
       {admission && (
@@ -658,31 +722,245 @@ function DcCard({ patient, admission, discharge, user, onChanged }: any) {
           <Field label="Condition at discharge" value={condition} onChangeText={setCondition} multiline style={{ minHeight: 70, textAlignVertical: "top" }} testID="file-dc-condition" />
           <Field label="Advice" value={advice} onChangeText={setAdvice} multiline style={{ minHeight: 70, textAlignVertical: "top" }} />
           <Field label="Medicines on discharge" value={medicines} onChangeText={setMedicines} multiline style={{ minHeight: 70, textAlignVertical: "top" }} />
-          <Field label="Follow-up date (YYYY-MM-DD)" value={followUpDate} onChangeText={setFollowUpDate} />
+          <Field label="Follow-up date (YYYY-MM-DD)" value={followUpDate} onChangeText={setFollowUpDate} testID="file-dc-followup" />
+          <PenField label="DC pen writing / signature" strokes={pen} onChange={setPen} />
           <PrimaryButton
             title="Discharge and create DC card"
             testID="file-dc-submit"
-            onPress={() => Alert.alert("Discharge patient?", "DC card with new unique QR will be created and the reusable QR will become free.", [
-              { text: "Cancel", style: "cancel" },
-              {
-                text: "Discharge",
-                onPress: () => {
-                  try {
-                    const result = dischargePatient({
-                      admissionId: admission.id, dischargeDate: date, condition,
-                      advice, followUpDate, medicines, user,
-                    });
-                    toast(`Discharged. DC card created${result.freedQrNumber ? `, QR ${result.freedQrNumber} is now free` : ""}.`, "success");
-                    onChanged();
-                  } catch (error: any) {
-                    toast(String(error?.message || "Discharge failed."), "error");
-                  }
+            onPress={() => {
+              const dcErr = validateFormDate(date, { required: true, label: "Discharge date", notBefore: String(admission.payload.admissionDate || "") || undefined, notAfter: todayIso() });
+              if (dcErr) { toast(dcErr, "error"); return; }
+              const fuErr = validateFormDate(followUpDate, { label: "Follow-up date", notBefore: date });
+              if (fuErr) { toast(fuErr, "error"); return; }
+              Alert.alert("Discharge patient?", "DC card with new unique QR will be created and the reusable QR will become free.", [
+                { text: "Cancel", style: "cancel" },
+                {
+                  text: "Discharge",
+                  onPress: () => {
+                    try {
+                      const result = dischargePatient({
+                        admissionId: admission.id, dischargeDate: date, condition,
+                        advice, followUpDate, medicines, penStrokes: pen,
+                        dcOptions: { size, showLogos, showDiagnosis, showMedicines, showAdvice, showFollowUp, showQr },
+                        user,
+                      } as any);
+                      toast(`Discharged. DC card created${result.freedQrNumber ? `, QR ${result.freedQrNumber} is now free` : ""}.`, "success");
+                      onChanged();
+                    } catch (error: any) {
+                      toast(String(error?.message || "Discharge failed."), "error");
+                    }
+                  },
                 },
-              },
-            ])}
+              ]);
+            }}
           />
         </>
       )}
+    </View>
+  );
+}
+
+function DeleteRecordButton({ record, user, onChanged }: any) {
+  const toast = useToast();
+  if (!userCanDelete(user)) return null;
+  return (
+    <PrimaryButton
+      title="Delete this history (admin)"
+      variant="secondary"
+      onPress={() => Alert.alert("Delete history?", record.title, [
+        { text: "Cancel", style: "cancel" },
+        { text: "Delete", style: "destructive", onPress: () => {
+          try { deleteDeptRecord(record.id, user); toast("History deleted.", "success"); onChanged(); }
+          catch (e: any) { toast(String(e?.message || "Delete failed."), "error"); }
+        } },
+      ])}
+    />
+  );
+}
+
+function PenPreview({ strokes }: { strokes: any }) {
+  const styles = useStyles();
+  if (!Array.isArray(strokes) || !strokes.length) return null;
+  return (
+    <View style={[styles.penBox, { height: 140 }]}>
+      <StrokeView strokes={strokes} width={320} height={140} />
+    </View>
+  );
+}
+
+function Timeline({ records, user, onChanged }: any) {
+  const styles = useStyles();
+  const visible = (records || []).filter((r: DeptRecord) =>
+    !["notification", "notification_pref", "notification_read", "qr_pool", "delete_permission"].includes(r.kind));
+  return (
+    <View style={{ gap: spacing.md }}>
+      <Text style={styles.sectionTitle}>Patient timeline — full history</Text>
+      <Text style={styles.meta}>Admission, vitals, notes, labs, reviews, dosage, orders, operations, transfers and DC in one place.</Text>
+      {visible.length === 0
+        ? <EmptyState icon="time-outline" title="No history yet" />
+        : visible.map((r: DeptRecord) => (
+          <View key={r.id} style={styles.card}>
+            <Text style={styles.cardTitle}>{r.title}</Text>
+            {!!r.summary && <Text style={styles.body}>{r.summary}</Text>}
+            <PenPreview strokes={r.payload.penStrokes || r.payload.strokes} />
+            <Text style={styles.meta}>{r.kind.replace(/_/g, " ")} · {r.createdByName} · {formatWhen(r.createdAt)}</Text>
+            <DeleteRecordButton record={r} user={user} onChanged={onChanged} />
+          </View>
+        ))}
+    </View>
+  );
+}
+
+function Vitals({ patient, vitals, user, onChanged }: any) {
+  const styles = useStyles();
+  const toast = useToast();
+  const [bp, setBp] = useState(""); const [pulse, setPulse] = useState("");
+  const [temp, setTemp] = useState(""); const [spo2, setSpo2] = useState("");
+  const [rr, setRr] = useState(""); const [pain, setPain] = useState("");
+  const [note, setNote] = useState(""); const [pen, setPen] = useState<Stroke[]>([]);
+  const save = () => {
+    if (!bp && !pulse && !temp && !spo2 && !note && !pen.length) { toast("Enter at least one vital sign.", "error"); return; }
+    addVitals({ patient, bp, pulse, temp, spo2, respiratoryRate: rr, painScore: pain, note, penStrokes: pen, user });
+    setBp(""); setPulse(""); setTemp(""); setSpo2(""); setRr(""); setPain(""); setNote(""); setPen([]);
+    toast("Vitals saved on patient file.", "success"); onChanged();
+  };
+  return (
+    <View style={{ gap: spacing.md }}>
+      <Text style={styles.sectionTitle}>Record vitals</Text>
+      <Field label="BP (e.g. 120/80)" value={bp} onChangeText={setBp} testID="file-vitals-bp" />
+      <Field label="Pulse /min" value={pulse} onChangeText={setPulse} keyboardType="numeric" />
+      <Field label="Temperature °F" value={temp} onChangeText={setTemp} keyboardType="numeric" />
+      <Field label="SpO2 %" value={spo2} onChangeText={setSpo2} keyboardType="numeric" />
+      <Field label="Respiratory rate /min" value={rr} onChangeText={setRr} keyboardType="numeric" />
+      <Field label="Pain score 0-10" value={pain} onChangeText={setPain} keyboardType="numeric" />
+      <Field label="Note" value={note} onChangeText={setNote} multiline style={{ minHeight: 60, textAlignVertical: "top" }} />
+      <PenField label="Vitals pen writing" strokes={pen} onChange={setPen} />
+      <PrimaryButton title="Save vitals" testID="file-vitals-save" onPress={save} />
+      <Text style={styles.sectionTitle}>Vitals chart / history</Text>
+      {vitals.length === 0
+        ? <EmptyState icon="heart-outline" title="No vitals yet" />
+        : vitals.map((v: DeptRecord) => (
+          <View key={v.id} style={styles.card}>
+            <Text style={styles.cardTitle}>{v.summary || "Vitals"}</Text>
+            {!!v.payload.note && <Text style={styles.body}>{String(v.payload.note)}</Text>}
+            <PenPreview strokes={v.payload.penStrokes} />
+            <Text style={styles.meta}>{v.createdByName} · {formatWhen(v.createdAt)}</Text>
+            <DeleteRecordButton record={v} user={user} onChanged={onChanged} />
+          </View>
+        ))}
+    </View>
+  );
+}
+
+function Orders({ patient, orders, tasks, user, onChanged }: any) {
+  const styles = useStyles();
+  const toast = useToast();
+  const [orderType, setOrderType] = useState("Doctor order");
+  const [text, setText] = useState(""); const [priority, setPriority] = useState("Routine");
+  const [pen, setPen] = useState<Stroke[]>([]);
+  const [taskText, setTaskText] = useState(""); const [dueDate, setDueDate] = useState(todayIso());
+  const [assignedTo, setAssignedTo] = useState("");
+  return (
+    <View style={{ gap: spacing.md }}>
+      <Text style={styles.sectionTitle}>New order</Text>
+      <View style={styles.chipWrap}>
+        {["Doctor order", "Nursing order", "Investigation", "Procedure", "Diet / mobilization"].map((t) => (
+          <Pressable key={t} style={[styles.chip, orderType === t && styles.chipActive]} onPress={() => setOrderType(t)}>
+            <Text style={[styles.chipText, orderType === t && styles.chipTextActive]}>{t}</Text>
+          </Pressable>
+        ))}
+      </View>
+      <Field label="Order" value={text} onChangeText={setText} multiline style={{ minHeight: 80, textAlignVertical: "top" }} testID="file-order-text" />
+      <View style={styles.chipWrap}>
+        {["Routine", "Urgent", "STAT"].map((t) => (
+          <Pressable key={t} style={[styles.chip, priority === t && styles.chipActive]} onPress={() => setPriority(t)}>
+            <Text style={[styles.chipText, priority === t && styles.chipTextActive]}>{t}</Text>
+          </Pressable>
+        ))}
+      </View>
+      <PenField label="Order pen writing" strokes={pen} onChange={setPen} />
+      <PrimaryButton title="Save order and notify doctors" testID="file-order-save" onPress={() => {
+        if (!text.trim() && !pen.length) { toast("Write order first.", "error"); return; }
+        addOrder({ patient, orderType, text, priority, penStrokes: pen, user });
+        setText(""); setPen([]); toast("Order saved.", "success"); onChanged();
+      }} />
+      <Text style={styles.sectionTitle}>Orders</Text>
+      {orders.length === 0
+        ? <EmptyState icon="clipboard-outline" title="No orders yet" />
+        : orders.map((o: DeptRecord) => (
+          <View key={o.id} style={styles.card}>
+            <Text style={styles.cardTitle}>{o.title} · {String(o.payload.priority || "Routine")} · {String(o.payload.status || "pending")}</Text>
+            <Text style={styles.body}>{String(o.payload.text || o.summary)}</Text>
+            <PenPreview strokes={o.payload.penStrokes} />
+            <Text style={styles.meta}>{o.createdByName} · {formatWhen(o.createdAt)}</Text>
+            {o.payload.status !== "done" && (
+              <PrimaryButton title="Mark order done" variant="secondary" onPress={() => { completeDeptEntry(o.id, user); onChanged(); }} />
+            )}
+            <DeleteRecordButton record={o} user={user} onChanged={onChanged} />
+          </View>
+        ))}
+      <Text style={styles.sectionTitle}>New task</Text>
+      <Field label="Task" value={taskText} onChangeText={setTaskText} testID="file-task-text" />
+      <Field label="Due date (YYYY-MM-DD)" value={dueDate} onChangeText={setDueDate} />
+      <Field label="Assigned to" value={assignedTo} onChangeText={setAssignedTo} placeholder="Nurse / MO / doctor name" />
+      <PrimaryButton title="Save task" testID="file-task-save" onPress={() => {
+        if (!taskText.trim()) { toast("Write task first.", "error"); return; }
+        try { addTask({ patient, text: taskText, dueDate, assignedTo, user }); }
+        catch (e: any) { toast(String(e?.message || "Task failed."), "error"); return; }
+        setTaskText(""); toast("Task saved.", "success"); onChanged();
+      }} />
+      <Text style={styles.sectionTitle}>Tasks</Text>
+      {tasks.map((t: DeptRecord) => (
+        <View key={t.id} style={styles.card}>
+          <Text style={styles.cardTitle}>{String(t.payload.text || t.summary)} · {String(t.payload.status || "pending")}</Text>
+          <Text style={styles.meta}>Due {String(t.payload.dueDate || "")}{t.payload.assignedTo ? ` · ${t.payload.assignedTo}` : ""} · {t.createdByName}</Text>
+          {t.payload.status !== "done" && (
+            <PrimaryButton title="Mark task done" variant="secondary" onPress={() => { completeDeptEntry(t.id, user); onChanged(); }} />
+          )}
+        </View>
+      ))}
+    </View>
+  );
+}
+
+function Operations({ patient, operations, user, onChanged }: any) {
+  const styles = useStyles();
+  const toast = useToast();
+  const [procedure, setProcedure] = useState(""); const [date, setDate] = useState(todayIso());
+  const [surgeon, setSurgeon] = useState(""); const [anesthesia, setAnesthesia] = useState("");
+  const [status, setStatus] = useState("scheduled"); const [pen, setPen] = useState<Stroke[]>([]);
+  return (
+    <View style={{ gap: spacing.md }}>
+      <Text style={styles.sectionTitle}>Add to operation list</Text>
+      <Field label="Procedure / operation" value={procedure} onChangeText={setProcedure} testID="file-op-procedure" />
+      <Field label="Operation date (YYYY-MM-DD)" value={date} onChangeText={setDate} />
+      <Field label="Surgeon" value={surgeon} onChangeText={setSurgeon} />
+      <Field label="Anesthesia" value={anesthesia} onChangeText={setAnesthesia} placeholder="Spinal / GA / Local" />
+      <View style={styles.chipWrap}>
+        {["scheduled", "in theatre", "done", "postponed", "cancelled"].map((t) => (
+          <Pressable key={t} style={[styles.chip, status === t && styles.chipActive]} onPress={() => setStatus(t)}>
+            <Text style={[styles.chipText, status === t && styles.chipTextActive]}>{t}</Text>
+          </Pressable>
+        ))}
+      </View>
+      <PenField label="Operation pen writing" strokes={pen} onChange={setPen} />
+      <PrimaryButton title="Save operation" testID="file-op-save" onPress={() => {
+        if (!procedure.trim()) { toast("Write procedure first.", "error"); return; }
+        try { addOperation({ patient, procedure, operationDate: date, surgeon, anesthesia, status, penStrokes: pen, user }); }
+        catch (e: any) { toast(String(e?.message || "Operation failed."), "error"); return; }
+        setProcedure(""); setPen([]); toast("Operation listed.", "success"); onChanged();
+      }} />
+      <Text style={styles.sectionTitle}>Operation history</Text>
+      {operations.length === 0
+        ? <EmptyState icon="pulse-outline" title="No operation listed" />
+        : operations.map((o: DeptRecord) => (
+          <View key={o.id} style={styles.card}>
+            <Text style={styles.cardTitle}>{o.title} · {String(o.payload.status || "scheduled")}</Text>
+            <Text style={styles.meta}>{String(o.payload.operationDate || o.eventDate)}{o.payload.surgeon ? ` · ${o.payload.surgeon}` : ""}{o.payload.anesthesia ? ` · ${o.payload.anesthesia}` : ""}</Text>
+            <PenPreview strokes={o.payload.penStrokes} />
+            <DeleteRecordButton record={o} user={user} onChanged={onChanged} />
+          </View>
+        ))}
     </View>
   );
 }

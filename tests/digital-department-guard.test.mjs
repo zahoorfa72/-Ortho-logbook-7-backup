@@ -106,7 +106,7 @@ test("wiring: department tab, patient file sections, scan, DC card, toggles", ()
     assert.ok(dept.includes(needle), `department screen missing ${needle}`);
   }
   const file = read("frontend/app/patient-file.tsx");
-  for (const needle of ["Pre-op", "Post-op", "Follow-up", "Labs", "Notes", "Reviews", "Dosage", "DC Card", "PanResponder", "dischargePatient", "requestReview"]) {
+  for (const needle of ["Pre-op", "Post-op", "Follow-up", "Labs", "Notes", "Reviews", "Dosage", "DC Card", "PenPad", "dischargePatient", "requestReview"]) {
     assert.ok(file.includes(needle), `patient file missing ${needle}`);
   }
 });

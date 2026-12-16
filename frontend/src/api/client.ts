@@ -17,7 +17,7 @@ async function currentUserRow() {
   const uid = await currentUser();
   if (!uid) return null;
   return db.getFirstSync<any>(
-    "SELECT id,role,can_edit_patients FROM users WHERE id=? AND disabled=0 LIMIT 1",
+    "SELECT id,email,name,role,can_edit_patients FROM users WHERE id=? AND disabled=0 LIMIT 1",
     [uid],
   );
 }
@@ -422,7 +422,17 @@ function deletePatientRows(ids: string[], me: any) {
       `SELECT ${projection} FROM patients WHERE id IN (${placeholders})`,
       cleanIds,
     );
-    const allowed = rows.filter((p: any) => me.role === "admin" || p.created_by === me.id);
+    // User rule 2026-12-16: patient record/history delete only by admin,
+    // or a user admin explicitly approved (delete_permission dept record).
+    let deleteApproved = false;
+    try {
+      const perm = db.getFirstSync<any>(
+        "SELECT payload_json FROM dept_records WHERE kind='delete_permission' AND deleted_at IS NULL AND lower(json_extract(payload_json,'$.email'))=lower(?) LIMIT 1",
+        [String(me.email || "")],
+      );
+      deleteApproved = !!perm && JSON.parse(String(perm.payload_json || "{}")).approved === true;
+    } catch {}
+    const allowed = (me.role === "admin" || deleteApproved) ? rows : [];
 
     for (const patient of allowed) {
       restoreStock(hydratePatientImplants(patient.id, fromPatient(patient)), me.id);
