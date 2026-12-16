@@ -21,14 +21,14 @@ import {
   listAdmissions, listDeptRecords, listNotificationsFor, listPatientsForDepartment,
   listPendingReviews, listQrPool, markNotificationsRead, setNotificationPrefs,
   completeDeptEntry, createOutdoorPatient, deleteApprovedEmails, listDepartmentUsers,
-  setDeletePermission,
+  setDeletePermission, deleteAdmission, deleteDischarge, userCanDelete,
   type DeptPatient, type DeptUser, type QrPoolItem,
 } from "@/src/department/dept-store";
 import { QrView, qrHtmlTable, escapeHtmlText } from "@/src/department/qr-view";
 import { PenField, type Stroke } from "@/src/components/PenPad";
 import { processEmailQueue, sendTestDoctorEmail } from "@/src/department/dept-email";
 
-const SECTIONS = ["Dashboard", "Admitted", "Ward Board", "QR Codes", "Alerts", "Reviews", "Operations", "Tasks"] as const;
+const SECTIONS = ["Dashboard", "Admitted", "DC Patients", "Ward Board", "QR Codes", "Alerts", "Reviews", "Operations", "Tasks"] as const;
 type Section = (typeof SECTIONS)[number];
 
 const PREF_LABELS: { key: NotificationCategory; label: string; sub: string }[] = [
@@ -172,23 +172,25 @@ export default function DepartmentScreen() {
         </Pressable>
       </View>
 
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.sectionBar} contentContainerStyle={styles.sectionBarContent}>
+      <View style={styles.menuGrid}>
         {SECTIONS.map((name) => (
-          <Pressable
-            key={name}
-            testID={`dept-section-${name.toLowerCase().replace(/\s+/g, "-")}`}
-            onPress={() => setSection(name)}
-            style={[styles.chip, section === name && styles.chipActive]}
-          >
+          <Pressable key={name} testID={`dept-section-${name.toLowerCase().replace(/\s+/g, "-")}`}
+            onPress={() => setSection(name)} style={[styles.menuBtn, section === name && styles.chipActive]}>
             <Text style={[styles.chipText, section === name && styles.chipTextActive]}>
               {name}{name === "Alerts" && unread ? ` (${unread})` : ""}{name === "Reviews" && data.pendingReviews.length ? ` (${data.pendingReviews.length})` : ""}
             </Text>
           </Pressable>
         ))}
-      </ScrollView>
+        <Pressable testID="dept-menu-admit" onPress={() => { setAdmitQrRecordId(""); setAdmitOpen(true); }} style={styles.menuBtn}>
+          <Text style={styles.chipText}>+ Admit patient</Text>
+        </Pressable>
+        <Pressable testID="dept-menu-scan" onPress={startScan} style={styles.menuBtn}>
+          <Text style={styles.chipText}>Scan QR</Text>
+        </Pressable>
+      </View>
 
       <ScrollView
-        contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + spacing.xxl }]}
+        contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 140 }]}
         refreshControl={<RefreshControl refreshing={false} onRefresh={reload} />}
       >
         {section === "Dashboard" && (
@@ -213,7 +215,7 @@ export default function DepartmentScreen() {
             {data.admitted.length === 0
               ? <EmptyState icon="bed-outline" title="No admitted patients" subtitle="Tap Admit patient to start a digital file." />
               : data.admitted.slice(0, 10).map((a) => (
-                <AdmissionCard key={a.id} admission={a} onPress={() => openPatientFile(a.patientId)} />
+                <AdmissionCard key={a.id} admission={a} user={deptUser} onChanged={reload} onPress={() => openPatientFile(a.patientId)} />
               ))}
             {deptUser.role === "admin" && <DeletePermissionPanel user={deptUser} onChanged={reload} />}
             <NotificationToggles user={deptUser} onChanged={reload} />
@@ -226,15 +228,26 @@ export default function DepartmentScreen() {
             <PrimaryButton title="Admit patient" testID="dept-admit-2" onPress={() => setAdmitOpen(true)} />
             <Text style={styles.sectionTitle}>Admitted ({data.admitted.length})</Text>
             {filterAdmissions(data.admitted, search).map((a) => (
-              <AdmissionCard key={a.id} admission={a} onPress={() => openPatientFile(a.patientId)} />
+              <AdmissionCard key={a.id} admission={a} user={deptUser} onChanged={reload} onPress={() => openPatientFile(a.patientId)} />
             ))}
             {filterAdmissions(data.admitted, search).length === 0 && (
               <EmptyState icon="bed-outline" title="No admitted patient found" />
             )}
             <Text style={styles.sectionTitle}>Recently discharged</Text>
             {filterAdmissions(data.discharged, search).slice(0, 20).map((a) => (
-              <AdmissionCard key={a.id} admission={a} onPress={() => openPatientFile(a.patientId, String(a.payload.dischargeId || ""))} />
+              <AdmissionCard key={a.id} admission={a} user={deptUser} onChanged={reload} onPress={() => openPatientFile(a.patientId, String(a.payload.dischargeId || ""))} />
             ))}
+          </>
+        )}
+
+        {section === "DC Patients" && (
+          <>
+            <Field label="Search DC patients" value={search} onChangeText={setSearch} placeholder="Name or MR number" testID="dept-dc-search" />
+            <Text style={styles.sectionTitle}>Discharged / DC patients ({data.discharged.length})</Text>
+            {filterAdmissions(data.discharged, search).map((a) => (
+              <AdmissionCard key={a.id} admission={a} user={deptUser} onChanged={reload} onPress={() => openPatientFile(a.patientId, String(a.payload.dischargeId || ""))} />
+            ))}
+            {filterAdmissions(data.discharged, search).length === 0 && <EmptyState icon="exit-outline" title="No DC patient found" />}
           </>
         )}
 
@@ -470,21 +483,38 @@ function StatCard({ label, value, icon, onPress }: { label: string; value: numbe
   );
 }
 
-function AdmissionCard({ admission, onPress }: { admission: any; onPress: () => void }) {
+function AdmissionCard({ admission, onPress, user, onChanged }: any) {
   const styles = useStyles();
+  const toast = useToast();
   const p = admission.payload;
+  const isDc = p.status !== "admitted";
   return (
-    <Pressable style={styles.card} onPress={onPress} testID={`dept-admission-${admission.id}`}>
-      <Text style={styles.cardTitle}>{String(p.patientName || "")} · MR {String(p.mrNo || "")}</Text>
-      <Text style={styles.cardBody}>
-        {[p.ward, p.bed ? `Bed ${p.bed}` : "", p.diagnosis].filter(Boolean).join(" · ")}
-      </Text>
-      <Text style={styles.cardMeta}>
-        {p.status === "admitted"
-          ? `Admitted ${String(p.admissionDate || "")}${p.qrNumber ? ` · QR ${p.qrNumber}` : ""}`
-          : `Discharged ${String(p.dischargeDate || "")} · DC card ready`}
-      </Text>
-    </Pressable>
+    <View style={styles.card}>
+      <Pressable onPress={onPress} testID={`dept-admission-${admission.id}`}>
+        <Text style={styles.cardTitle}>{String(p.patientName || "")} · MR {String(p.mrNo || "")}</Text>
+        <Text style={styles.cardBody}>{[p.ward, p.bed ? `Bed ${p.bed}` : "", p.diagnosis].filter(Boolean).join(" · ")}</Text>
+        <Text style={styles.cardMeta}>
+          {p.status === "admitted"
+            ? `Admitted ${String(p.admissionDate || "")}${p.qrNumber ? ` · QR ${p.qrNumber}` : ""}`
+            : `Discharged ${String(p.dischargeDate || "")} · DC card ready`}
+        </Text>
+      </Pressable>
+      {user && userCanDelete(user) ? (
+        <PrimaryButton title={isDc ? "Delete DC patient (admin)" : "Delete admitted patient (admin)"} variant="secondary"
+          testID={`dept-delete-${admission.id}`}
+          onPress={() => Alert.alert(isDc ? "Delete DC patient?" : "Delete admitted patient?",
+            `${p.patientName || ""} MR ${p.mrNo || ""}${p.qrNumber ? ` · QR ${p.qrNumber} will become free` : ""}. This deletes admission${isDc ? " and DC card" : ""} history.`,
+            [{ text: "Cancel", style: "cancel" }, { text: "Delete", style: "destructive", onPress: () => {
+              try {
+                if (isDc && p.dischargeId) deleteDischarge(String(p.dischargeId), user);
+                else deleteAdmission(admission.id, user);
+                toast("Deleted. QR freed if allotted.", "success"); onChanged?.();
+              } catch (e: any) { toast(String(e?.message || "Delete failed."), "error"); }
+            } }])} />
+      ) : (
+        <Text style={styles.cardMeta}>Delete: admin only</Text>
+      )}
+    </View>
   );
 }
 
@@ -643,7 +673,7 @@ function AdmitModal({ visible, user, initialQrRecordId, onClose, onDone }: {
     <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
       <View style={[styles.modal, { paddingTop: insets.top + spacing.lg }]}>
         <Text style={styles.title}>Admit patient</Text>
-        <ScrollView contentContainerStyle={{ paddingBottom: insets.bottom + spacing.xxl }}>
+        <ScrollView contentContainerStyle={{ paddingBottom: insets.bottom + 140 }}>
           <Text style={styles.help}>{initialQrRecordId ? "QR scanned/tapped — this QR will be allotted to the patient you admit now." : "Admit from outdoor or ward. Scan/tap a free QR to allot it directly."}</Text>
           <View style={styles.chipWrap}>
             {["Outdoor", "Emergency", "Ward", "Referral"].map((src) => (
@@ -730,7 +760,9 @@ const useStyles = makeStyles((colors) => ({
     paddingHorizontal: spacing.lg, paddingVertical: spacing.sm,
   },
   scanBtnText: { fontFamily: fontFamily.bold, fontSize: fontSize.base, color: colors.onBrandPrimary },
-  sectionBar: { flexGrow: 0, marginTop: spacing.md },
+  sectionBar: { flexGrow: 0, marginTop: spacing.md, minHeight: 52 },
+  menuGrid: { flexDirection: "row", flexWrap: "wrap", gap: spacing.sm, paddingHorizontal: spacing.lg, paddingTop: spacing.md },
+  menuBtn: { borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingHorizontal: spacing.md, paddingVertical: spacing.md, backgroundColor: colors.surface, minWidth: "30%", alignItems: "center" },
   sectionBarContent: { paddingHorizontal: spacing.lg, gap: spacing.sm },
   chipWrap: { flexDirection: "row", flexWrap: "wrap", gap: spacing.sm, marginBottom: spacing.lg },
   chip: {
@@ -738,7 +770,7 @@ const useStyles = makeStyles((colors) => ({
     paddingHorizontal: spacing.lg, paddingVertical: spacing.sm, backgroundColor: colors.surface,
   },
   chipActive: { backgroundColor: colors.brandPrimary, borderColor: colors.brandPrimary },
-  chipText: { fontFamily: fontFamily.semibold, fontSize: fontSize.base, color: colors.onSurface },
+  chipText: { fontFamily: fontFamily.semibold, fontSize: fontSize.base, color: colors.onSurface, lineHeight: 22 },
   chipTextActive: { color: colors.onBrandPrimary },
   content: { padding: spacing.lg, gap: spacing.md },
   grid: { flexDirection: "row", flexWrap: "wrap", gap: spacing.md },

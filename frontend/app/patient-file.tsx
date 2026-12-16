@@ -22,7 +22,7 @@ import {
   attachPhotoToPatient, dischargePatient, getDeptRecord, getPatientForDepartment,
   listDeptRecords, listDepartmentUsers, replyReview, requestReview, stopDosage,
   updateAdmissionSection, addVitals, addOrder, addTask, addOperation, completeDeptEntry,
-  deleteDeptRecord, transferPatient, userCanDelete, type DeptRecord, type DeptUser,
+  deletePatientHistory, transferPatient, userCanDelete, type DeptRecord, type DeptUser,
 } from "@/src/department/dept-store";
 import { QrView, qrHtmlTable, escapeHtmlText } from "@/src/department/qr-view";
 import { processEmailQueue } from "@/src/department/dept-email";
@@ -103,20 +103,16 @@ export default function PatientFileScreen() {
         ) : null}
       </View>
 
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.sectionBar} contentContainerStyle={styles.sectionBarContent}>
+      <View style={styles.menuGrid}>
         {SECTIONS.map((name) => (
-          <Pressable
-            key={name}
-            testID={`file-section-${name.toLowerCase().replace(/[^a-z]+/g, "-")}`}
-            onPress={() => setSection(name)}
-            style={[styles.chip, section === name && styles.chipActive]}
-          >
+          <Pressable key={name} testID={`file-section-${name.toLowerCase().replace(/[^a-z]+/g, "-")}`}
+            onPress={() => setSection(name)} style={[styles.menuBtn, section === name && styles.chipActive]}>
             <Text style={[styles.chipText, section === name && styles.chipTextActive]}>{name}</Text>
           </Pressable>
         ))}
-      </ScrollView>
+      </View>
 
-      <ScrollView contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + spacing.xxl }]}>
+      <ScrollView contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 140 }]}>
         {section === "Overview" && (
           <Overview
             patient={patient} admission={admission} admissions={data.admissions}
@@ -237,6 +233,7 @@ function Overview({ patient, admission, admissions, discharges, user, onChanged 
             <Text style={styles.cardTitle}>{a.payload.status === "admitted" ? "Admitted" : "Discharged"} · {String(a.payload.admissionDate || "")}</Text>
             <Text style={styles.body}>{[a.payload.ward, a.payload.bed ? `Bed ${a.payload.bed}` : "", a.payload.diagnosis].filter(Boolean).join(" · ")}</Text>
             {!!a.payload.dischargeDate && <Text style={styles.meta}>DC date: {String(a.payload.dischargeDate)}</Text>}
+            <DeleteRecordButton record={a} user={user} onChanged={onChanged} />
           </View>
         ))}
       {patient.photos.length > 0 && (
@@ -252,7 +249,13 @@ function Overview({ patient, admission, admissions, discharges, user, onChanged 
           <Text style={styles.meta}>Pictures stay in the patient PDF on Drive, never inside backup files.</Text>
         </>
       )}
-      {!!discharges.length && <Text style={styles.meta}>DC cards: {discharges.length}. Open DC Card section to view/print.</Text>}
+      {discharges.map((d: any) => (
+        <View key={d.id} style={styles.card}>
+          <Text style={styles.cardTitle}>DC card · {String(d.payload.dischargeDate || "")}</Text>
+          <Text style={styles.meta}>{String(d.payload.dcCode || "")}</Text>
+          <DeleteRecordButton record={d} user={user} onChanged={onChanged} />
+        </View>
+      ))}
       {!!user && null}
       {!!onChanged && null}
     </View>
@@ -337,6 +340,7 @@ function FollowUps({ patient, followUps, user, onChanged }: any) {
               </View>
             )}
             {!!f.payload.nextFollowUpDate && <Text style={styles.meta}>Next follow-up: {String(f.payload.nextFollowUpDate)}</Text>}
+            <DeleteRecordButton record={f} user={user} onChanged={onChanged} />
           </View>
         ))}
     </View>
@@ -396,6 +400,7 @@ function Labs({ patient, labs, user, onChanged }: any) {
               {lab.payload.photoAdded ? " · Report image attached" : ""}
               {` · by ${lab.createdByName}`}
             </Text>
+            <DeleteRecordButton record={lab} user={user} onChanged={onChanged} />
           </View>
         ))}
     </View>
@@ -439,6 +444,7 @@ function Notes({ patient, notes, user, onChanged }: any) {
             <Text style={styles.body}>{String(note.payload.text || note.summary)}</Text>
             {!!note.payload.advice && <Text style={styles.body}>Advice: {String(note.payload.advice)}</Text>}
             <Text style={styles.meta}>{note.createdByName} ({note.createdByRole}) · {formatWhen(note.createdAt)}</Text>
+            <DeleteRecordButton record={note} user={user} onChanged={onChanged} />
           </View>
         ))}
     </View>
@@ -535,6 +541,7 @@ function Reviews({ patient, reviews, user, onChanged }: any) {
                 />
               </>
             )}
+            <DeleteRecordButton record={review} user={user} onChanged={onChanged} />
           </View>
         ))}
     </View>
@@ -590,6 +597,7 @@ function Dosage({ patient, dosages, user, onChanged }: any) {
                   ])}
                 />
               )}
+              <DeleteRecordButton record={d} user={user} onChanged={onChanged} />
             </View>
           );
         })}
@@ -762,7 +770,7 @@ function DcCard({ patient, admission, discharge, user, onChanged }: any) {
 
 function DeleteRecordButton({ record, user, onChanged }: any) {
   const toast = useToast();
-  if (!userCanDelete(user)) return null;
+  if (!userCanDelete(user)) return <Text style={{ color: "#888", fontSize: 12 }}>Delete history: admin only</Text>;
   return (
     <PrimaryButton
       title="Delete this history (admin)"
@@ -770,7 +778,7 @@ function DeleteRecordButton({ record, user, onChanged }: any) {
       onPress={() => Alert.alert("Delete history?", record.title, [
         { text: "Cancel", style: "cancel" },
         { text: "Delete", style: "destructive", onPress: () => {
-          try { deleteDeptRecord(record.id, user); toast("History deleted.", "success"); onChanged(); }
+          try { deletePatientHistory(record.id, user); toast("History deleted.", "success"); onChanged(); }
           catch (e: any) { toast(String(e?.message || "Delete failed."), "error"); }
         } },
       ])}
@@ -914,6 +922,7 @@ function Orders({ patient, orders, tasks, user, onChanged }: any) {
         <View key={t.id} style={styles.card}>
           <Text style={styles.cardTitle}>{String(t.payload.text || t.summary)} · {String(t.payload.status || "pending")}</Text>
           <Text style={styles.meta}>Due {String(t.payload.dueDate || "")}{t.payload.assignedTo ? ` · ${t.payload.assignedTo}` : ""} · {t.createdByName}</Text>
+          <DeleteRecordButton record={t} user={user} onChanged={onChanged} />
           {t.payload.status !== "done" && (
             <PrimaryButton title="Mark task done" variant="secondary" onPress={() => { completeDeptEntry(t.id, user); onChanged(); }} />
           )}
@@ -985,7 +994,9 @@ const useStyles = makeStyles((colors) => ({
   },
   patientName: { fontFamily: fontFamily.bold, fontSize: fontSize.xxl, color: colors.onSurface },
   meta: { fontFamily: fontFamily.regular, fontSize: fontSize.sm, color: colors.muted, lineHeight: 18 },
-  sectionBar: { flexGrow: 0, marginTop: spacing.md },
+  sectionBar: { flexGrow: 0, marginTop: spacing.md, minHeight: 52 },
+  menuGrid: { flexDirection: "row", flexWrap: "wrap", gap: spacing.sm, paddingHorizontal: spacing.lg, paddingTop: spacing.md },
+  menuBtn: { borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingHorizontal: spacing.md, paddingVertical: spacing.md, backgroundColor: colors.surface, minWidth: "22%", alignItems: "center" },
   sectionBarContent: { paddingHorizontal: spacing.lg, gap: spacing.sm },
   chipWrap: { flexDirection: "row", flexWrap: "wrap", gap: spacing.sm },
   chip: {
@@ -993,7 +1004,7 @@ const useStyles = makeStyles((colors) => ({
     paddingHorizontal: spacing.lg, paddingVertical: spacing.sm, backgroundColor: colors.surface,
   },
   chipActive: { backgroundColor: colors.brandPrimary, borderColor: colors.brandPrimary },
-  chipText: { fontFamily: fontFamily.semibold, fontSize: fontSize.base, color: colors.onSurface },
+  chipText: { fontFamily: fontFamily.semibold, fontSize: fontSize.base, color: colors.onSurface, lineHeight: 22 },
   chipTextActive: { color: colors.onBrandPrimary },
   content: { padding: spacing.lg },
   card: {

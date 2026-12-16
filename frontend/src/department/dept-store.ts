@@ -679,7 +679,28 @@ function readNotificationIds(user: DeptUser): Set<string> {
 export function listNotificationsFor(user: DeptUser): (DeptRecord & { read: boolean })[] {
   const prefs = getNotificationPrefs(user);
   const readIds = readNotificationIds(user);
-  return listDeptRecords("notification")
+  const notifications = listDeptRecords("notification");
+  const notifiedReviewPatients = new Set(notifications.map((r) => r.patientId));
+  // Screenshot bug: Reviews (1) but No notifications. Old reviews saved
+  // before notification creation (or notification not yet synced) still
+  // alert the selected doctor here, synthesized from the review itself.
+  const synthesized: DeptRecord[] = listPendingReviews()
+    .filter((r) => {
+      const email = String(r.payload.doctorEmail || "").toLowerCase();
+      const mine = (email && email === user.email.trim().toLowerCase()) ||
+        (String(r.payload.doctorName || "").trim().toLowerCase().replace(/^dr\.?\s+/, "") ===
+         user.name.trim().toLowerCase().replace(/^dr\.?\s+/, "") && user.name.trim());
+      return mine && r.createdByEmail.toLowerCase() !== user.email.trim().toLowerCase() &&
+        !notifications.some((n) => n.patientId === r.patientId && n.payload.category === "review");
+    })
+    .map((r) => ({
+      ...r, id: `review-alert-${r.id}`, kind: "notification",
+      title: `${r.payload.reviewType || "Review"} requested`,
+      summary: `${r.createdByName} requested review for ${r.payload.patientName || "patient"} (MR ${r.payload.mrNo || ""}).`,
+      payload: { category: "review", audience: { type: "user", email: user.email }, body: r.summary },
+    }));
+  void notifiedReviewPatients;
+  return [...synthesized, ...notifications]
     .filter((r) => notificationVisibleTo({
       audience: (r.payload.audience || { type: "all_doctors" }) as NotificationAudience,
       category: (r.payload.category || "visit") as NotificationCategory,
@@ -904,4 +925,74 @@ export function createOutdoorPatient(input: {
     cols.map((c) => values[c]),
   );
   return getPatientForDepartment(id)!;
+}
+
+/** Free a QR pool record if it points at this admission (delete/DC path). */
+function freeQrForAdmission(admission: DeptRecord, user: DeptUser, mark: string) {
+  const qrRecordId = String(admission.payload.qrRecordId || "");
+  if (!qrRecordId) return 0;
+  const pool = getDeptRecord(qrRecordId);
+  if (!pool || String(pool.payload.activeAdmissionId || "") !== admission.id) return 0;
+  const history = (Array.isArray(pool.payload.history) ? pool.payload.history : []).map((h: any) =>
+    h && h.admissionId === admission.id ? { ...h, dischargedAt: nowIso(), dcCode: mark } : h);
+  updateRecord(qrRecordId, {
+    payload: { ...pool.payload, activePatientId: "", activePatientName: "", activeAdmissionId: "", history },
+  }, user);
+  return Number(pool.payload.number) || 0;
+}
+
+function softDeleteDept(id: string, user: DeptUser) {
+  initializeDatabase();
+  // deleted_at tombstone row stays in dept_records: sync + Drive backup
+  // carry it, so the record cannot resurrect on another phone/restore.
+  db.runSync("UPDATE dept_records SET deleted_at=?, updated_at=?, updated_by=? WHERE id=? AND deleted_at IS NULL",
+    [nowIso(), nowIso(), user.id, id]);
+}
+
+function requireDelete(user: DeptUser) {
+  if (!userCanDelete(user)) {
+    throw new Error("Only admin can delete admitted/DC patient or history. Ask admin to approve delete permission for you on Dept Dashboard.");
+  }
+}
+
+/** Admin delete admitted patient admission: frees QR, removes admission. */
+export function deleteAdmission(admissionId: string, user: DeptUser): { freedQrNumber: number } {
+  requireDelete(user);
+  const admission = getDeptRecord(admissionId);
+  if (!admission || admission.kind !== "admission") throw new Error("Admission not found.");
+  const freedQrNumber = freeQrForAdmission(admission, user, "DELETED");
+  // Remove linked DC record too so no orphan DC QR remains.
+  for (const dc of listDeptRecords("discharge", admission.patientId)) {
+    if (String(dc.payload.admissionId || "") === admission.id) softDeleteDept(dc.id, user);
+  }
+  softDeleteDept(admission.id, user);
+  return { freedQrNumber };
+}
+
+/** Admin delete discharged/DC patient: DC QR + admission removed. */
+export function deleteDischarge(dischargeId: string, user: DeptUser) {
+  requireDelete(user);
+  const dc = getDeptRecord(dischargeId);
+  if (!dc || dc.kind !== "discharge") throw new Error("DC record not found.");
+  const admissionId = String(dc.payload.admissionId || "");
+  softDeleteDept(dc.id, user);
+  if (admissionId) {
+    const admission = getDeptRecord(admissionId);
+    if (admission) { freeQrForAdmission(admission, user, "DELETED"); softDeleteDept(admission.id, user); }
+  }
+  return { dcCode: String(dc.payload.dcCode || "") };
+}
+
+/** Admin delete any patient history entry; admission/DC route correctly. */
+export function deletePatientHistory(recordId: string, user: DeptUser) {
+  requireDelete(user);
+  const record = getDeptRecord(recordId);
+  if (!record) throw new Error("History record not found.");
+  if (record.kind === "admission") return deleteAdmission(record.id, user);
+  if (record.kind === "discharge") return deleteDischarge(record.id, user);
+  if (["qr_pool", "notification_pref", "notification_read", "delete_permission"].includes(record.kind)) {
+    throw new Error("This system record cannot be deleted.");
+  }
+  softDeleteDept(record.id, user);
+  return { deleted: record.kind };
 }
