@@ -383,3 +383,90 @@ export function buildDoctorEmail(input: {
   ].filter((l, i, a) => l !== "" || (a[i - 1] !== "" && i > 0));
   return { subject, text: lines.join("\n") };
 }
+
+// ------------------------------------------------ pen accuracy + conversion
+/** Drop jitter points closer than minDist, keep endpoints exact. */
+export function filterStrokePoints(points: Stroke, minDist = 0.0015): Stroke {
+  if (points.length < 3) return points;
+  const out: Stroke = [points[0]];
+  for (let i = 1; i < points.length - 1; i += 1) {
+    const last = out[out.length - 1];
+    if (Math.hypot(points[i].x - last.x, points[i].y - last.y) >= minDist) out.push(points[i]);
+  }
+  out.push(points[points.length - 1]);
+  return out;
+}
+
+/** Per-user handwriting style: same user same style, different users differ. */
+export function handwritingStyleForUser(userKey: string) {
+  let h = 2166136261;
+  const s = String(userKey || "user").trim().toLowerCase();
+  for (let i = 0; i < s.length; i += 1) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
+  const rand = (n: number) => (((h >>> (n * 5)) & 31) / 31);
+  return {
+    slant: -0.12 + rand(0) * 0.3,
+    spacing: 0.9 + rand(1) * 0.35,
+    width: 2.2 + rand(2) * 1.8,
+    wobble: 0.004 + rand(3) * 0.012,
+    seed: h >>> 0,
+  };
+}
+
+// Minimal stroke-letter templates (unit box), enough to render typed text
+// as handwriting strokes that save/backup exactly like pen writing.
+const LETTER_STROKES: Record<string, number[][][]> = {
+  A:[[[0,1],[.5,0],[1,1]],[[.25,.65],[.75,.65]]], B:[[[0,0],[0,1]],[[0,0],[.65,.05],[.7,.45],[0,.5]],[[0,.5],[.75,.55],[.8,.95],[0,1]]],
+  C:[[[.9,.2],[.5,0],[.1,.3],[.1,.7],[.5,1],[.9,.8]]], D:[[[0,0],[0,1]],[[0,0],[.6,.1],[.9,.5],[.6,.9],[0,1]]],
+  E:[[[.85,0],[0,0],[0,1],[.85,1]],[[0,.5],[.65,.5]]], F:[[[.85,0],[0,0],[0,1]],[[0,.5],[.6,.5]]],
+  G:[[[.9,.2],[.5,0],[.1,.3],[.1,.75],[.5,1],[.9,.85],[.9,.55],[.55,.55]]], H:[[[0,0],[0,1]],[[1,0],[1,1]],[[0,.5],[1,.5]]],
+  I:[[[.5,0],[.5,1]],[[.2,0],[.8,0]],[[.2,1],[.8,1]]], J:[[[.8,0],[.8,.8],[.45,1],[.1,.8]]],
+  K:[[[0,0],[0,1]],[[.9,0],[0,.55],[.9,1]]], L:[[[0,0],[0,1],[.85,1]]],
+  M:[[[0,1],[0,0],[.5,.55],[1,0],[1,1]]], N:[[[0,1],[0,0],[1,1],[1,0]]],
+  O:[[[.5,0],[.95,.25],[.95,.75],[.5,1],[.05,.75],[.05,.25],[.5,0]]], P:[[[0,1],[0,0],[.7,.05],[.8,.4],[0,.55]]],
+  Q:[[[.5,0],[.95,.25],[.95,.75],[.5,1],[.05,.75],[.05,.25],[.5,0]],[[.6,.7],[1,1]]],
+  R:[[[0,1],[0,0],[.7,.05],[.8,.4],[0,.55]],[[.45,.55],[.9,1]]],
+  S:[[[.9,.15],[.45,0],[.1,.3],[.5,.5],[.9,.7],[.55,1],[.1,.85]]], T:[[[0,0],[1,0]],[[.5,0],[.5,1]]],
+  U:[[[0,0],[.05,.75],[.5,1],[.95,.75],[1,0]]], V:[[[0,0],[.5,1],[1,0]]],
+  W:[[[0,0],[.25,1],[.5,.35],[.75,1],[1,0]]], X:[[[0,0],[1,1]],[[1,0],[0,1]]],
+  Y:[[[0,0],[.5,.5],[1,0]],[[.5,.5],[.5,1]]], Z:[[[0,0],[1,0],[0,1],[1,1]]],
+  "0":[[[.5,0],[.95,.25],[.95,.75],[.5,1],[.05,.75],[.05,.25],[.5,0]]], "1":[[[.3,.2],[.6,0],[.6,1]]],
+  "2":[[[.15,.25],[.5,0],[.85,.3],[.15,1],[.9,1]]], "3":[[[.15,.15],[.7,.05],[.55,.5],[.75,.55],[.6,.95],[.15,.85]]],
+  "4":[[[.7,1],[.7,0],[.05,.7],[.95,.7]]], "5":[[[.85,0],[.15,0],[.15,.45],[.7,.45],[.85,.8],[.45,1],[.1,.85]]],
+  "6":[[[.8,.15],[.35,.45],[.15,.8],[.5,1],[.85,.8],[.7,.5],[.2,.55]]], "7":[[[.05,0],[.95,0],[.45,1]]],
+  "8":[[[.5,.5],[.15,.25],[.5,0],[.85,.25],[.5,.5],[.1,.8],[.5,1],[.9,.8],[.5,.5]]],
+  "9":[[[.2,.85],[.65,.55],[.85,.2],[.5,0],[.15,.2],[.3,.5],[.8,.45]]],
+  ".":[[[.45,.95],[.55,.95]]], ",":[[[.55,.85],[.4,1]]], "-":[[[.15,.55],[.85,.55]]],
+  "/":[[[.85,0],[.15,1]]], "(": [[[ .7,0],[.35,.5],[.7,1]]], ")":[[[.3,0],[.65,.5],[.3,1]]],
+  ":":[[[.5,.3],[.5,.35]],[[.5,.75],[.5,.8]]], "+":[[[.5,.15],[.5,.85]],[[.15,.5],[.85,.5]]],
+  "%":[[[.15,.15],[.4,.15],[.4,.4],[.15,.4],[.15,.15]],[[.85,0],[.15,1]],[[.6,.6],[.85,.6],[.85,.85],[.6,.85],[.6,.6]]],
+};
+
+/** Type -> pen: render typed text as this user's handwriting strokes. */
+export function textToHandwritingStrokes(text: string, userKey: string): Stroke[] {
+  const style = handwritingStyleForUser(userKey);
+  const words = String(text || "").replace(/\s+/g, " ").trim().split(" ").filter(Boolean);
+  const strokes: Stroke[] = [];
+  let cx = 0.03; let cy = 0.06;
+  const charW = 0.045 * style.spacing; const charH = 0.11; const lineH = 0.16;
+  let rng = style.seed || 1;
+  const jitter = () => { rng = (Math.imul(rng, 1103515245) + 12345) >>> 0; return ((rng >> 8) & 255) / 255 - 0.5; };
+  for (const word of words) {
+    const wordW = word.length * charW * 1.15;
+    if (cx + wordW > 0.97 && cx > 0.04) { cx = 0.03; cy += lineH; }
+    if (cy > 0.9) break;
+    for (const ch of word.toUpperCase()) {
+      const templates = LETTER_STROKES[ch];
+      if (templates) {
+        for (const tpl of templates) {
+          strokes.push(tpl.map(([x, y]) => ({
+            x: Math.max(0, Math.min(1, cx + x * charW + (1 - y) * style.slant * charW + jitter() * style.wobble)),
+            y: Math.max(0, Math.min(1, cy + y * charH + jitter() * style.wobble)),
+          })));
+        }
+      }
+      cx += charW * 1.15;
+    }
+    cx += charW * 0.9;
+  }
+  return strokes;
+}

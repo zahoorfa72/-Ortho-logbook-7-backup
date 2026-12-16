@@ -1,11 +1,13 @@
 import { useMemo, useState } from "react";
-import { Modal, PanResponder, Pressable, Text, View, useWindowDimensions } from "react-native";
+import { Modal, PanResponder, Pressable, Text, TextInput, View, useWindowDimensions } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Ionicons from "@react-native-vector-icons/ionicons";
 
 import { PrimaryButton } from "@/src/components/PrimaryButton";
 import { fontFamily, fontSize, makeStyles, radius, spacing, useTheme } from "@/src/theme";
-import { smoothStroke, type Stroke } from "@/src/department/dept-logic";
+import { filterStrokePoints, smoothStroke, textToHandwritingStrokes, type Stroke } from "@/src/department/dept-logic";
+import { penStrokesToText } from "@/src/department/pen-ocr";
+import { useAuth } from "@/src/auth/AuthContext";
 
 export type { Stroke };
 
@@ -23,7 +25,7 @@ export function StrokeView({ strokes, width, height, color }: {
         const x1 = pts[i - 1].x * width; const y1 = pts[i - 1].y * height;
         const x2 = pts[i].x * width; const y2 = pts[i].y * height;
         const length = Math.hypot(x2 - x1, y2 - y1);
-        if (length < 0.5) continue;
+        if (length < 1.2 || out.length > 2500) continue;
         out.push({
           key: `${si}-${i}`, left: x1, top: y1, length,
           angle: Math.atan2(y2 - y1, x2 - x1),
@@ -58,10 +60,16 @@ export function StrokeView({ strokes, width, height, color }: {
  * Done returns the strokes to that form. Strokes are normalized 0..1 so
  * they render at any size and back up as small text data (no image bytes).
  */
-export function PenPadModal({ visible, title, initial, onDone, onClose }: {
+export function PenPadModal({ visible, title, initial, onDone, onClose, onText }: {
   visible: boolean; title: string; initial: Stroke[];
   onDone: (strokes: Stroke[]) => void; onClose: () => void;
+  onText?: (text: string) => void;
 }) {
+  const { user } = useAuth();
+  const [typed, setTyped] = useState("");
+  const [converted, setConverted] = useState("");
+  const [converting, setConverting] = useState(false);
+  const [convertError, setConvertError] = useState("");
   const styles = useStyles();
   const insets = useSafeAreaInsets();
   const { width, height } = useWindowDimensions();
@@ -85,7 +93,8 @@ export function PenPadModal({ visible, title, initial, onDone, onClose }: {
         const last = prev[prev.length - 1];
         const prevPoint = last[last.length - 1];
         // Interpolate so fast writing is a continuous line, not dots.
-        const filled = smoothStroke([prevPoint, point]).slice(1);
+        if (Math.hypot(point.x - prevPoint.x, point.y - prevPoint.y) < 0.0015) return prev;
+        const filled = smoothStroke([prevPoint, point], 0.006).slice(1);
         return [...prev.slice(0, -1), [...last, ...filled]];
       });
     },
@@ -111,6 +120,22 @@ export function PenPadModal({ visible, title, initial, onDone, onClose }: {
           <View style={{ flex: 1 }}><PrimaryButton title="Clear" variant="secondary" onPress={() => setStrokes([])} /></View>
           <View style={{ flex: 1 }}><PrimaryButton title="Undo stroke" variant="secondary" onPress={() => setStrokes((p) => p.slice(0, -1))} /></View>
         </View>
+        <View style={styles.row}>
+          <View style={{ flex: 1 }}><PrimaryButton title={converting ? "Converting…" : "Convert pen to type"} variant="secondary" onPress={async () => {
+            setConverting(true); setConvertError("");
+            try { const text = await penStrokesToText(strokes.map((st) => filterStrokePoints(st))); setConverted(text); onText?.(text); }
+            catch (e: any) { setConvertError(String(e?.message || "Could not read handwriting.")); }
+            finally { setConverting(false); }
+          }} /></View>
+          <View style={{ flex: 1 }}><PrimaryButton title="Convert type to my handwriting" variant="secondary" onPress={() => {
+            if (!typed.trim()) { setConvertError("Type text below first, then convert to handwriting."); return; }
+            setStrokes(textToHandwritingStrokes(typed, user?.email || user?.id || user?.name || "user"));
+            setConvertError("");
+          }} /></View>
+        </View>
+        <TextInput value={typed} onChangeText={setTyped} placeholder="Type here to convert into your handwriting…" style={styles.typeBox} />
+        {!!converted && <TextInput value={converted} onChangeText={(t) => { setConverted(t); onText?.(t); }} multiline style={styles.typeBox} placeholder="Converted text (editable)" />}
+        {!!convertError && <Text style={styles.error}>{convertError}</Text>}
         <PrimaryButton title="Done — attach pen writing" testID="penpad-done" onPress={() => onDone(strokes)} />
         <PrimaryButton title="Cancel" variant="secondary" onPress={onClose} />
       </View>
@@ -121,8 +146,9 @@ export function PenPadModal({ visible, title, initial, onDone, onClose }: {
 function clamp01(n: number) { return Math.max(0, Math.min(1, Number.isFinite(n) ? n : 0)); }
 
 /** Pen entry for any form: button opens the full-screen pen page. */
-export function PenField({ label, strokes, onChange, testID }: {
+export function PenField({ label, strokes, onChange, testID, onText }: {
   label: string; strokes: Stroke[]; onChange: (strokes: Stroke[]) => void; testID?: string;
+  onText?: (text: string) => void;
 }) {
   const styles = useStyles();
   const { colors } = useTheme();
@@ -151,7 +177,8 @@ export function PenField({ label, strokes, onChange, testID }: {
           title={label}
           initial={strokes}
           onClose={() => setOpen(false)}
-          onDone={(next) => { onChange(next); setOpen(false); }}
+          onText={onText}
+          onDone={(next) => { onChange(next.map((st) => filterStrokePoints(st))); setOpen(false); }}
         />
       )}
     </View>
@@ -173,6 +200,8 @@ const useStyles = makeStyles((colors) => ({
     paddingHorizontal: spacing.lg, paddingVertical: spacing.md, backgroundColor: colors.surface,
   },
   penButtonText: { flex: 1, fontFamily: fontFamily.semibold, fontSize: fontSize.base, color: colors.onSurface },
+  typeBox: { borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingHorizontal: spacing.md, paddingVertical: spacing.sm, backgroundColor: colors.surface, color: colors.onSurface, fontFamily: fontFamily.regular, fontSize: fontSize.base },
+  error: { fontFamily: fontFamily.regular, fontSize: fontSize.sm, color: colors.error || colors.muted },
   preview: {
     height: 120, backgroundColor: "#FFFFFF", borderWidth: 1, borderColor: colors.border,
     borderRadius: radius.md, overflow: "hidden", alignItems: "center",

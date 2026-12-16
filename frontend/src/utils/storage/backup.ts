@@ -738,7 +738,7 @@ async function createBackupData(filter: BackupFilter = { type: "all" }, onProgre
    const prefix = String(filter.value || "");
    return all.filter((row:any) => String(row.deleted_at || "").startsWith(prefix));
  })() : [];
- onProgress?.("Processing deleted records and trash… 0/" + trashSourceRows.length);
+ if (trashSourceRows.length) onProgress?.("Processing deleted records and trash… 0/" + trashSourceRows.length);
  const trashRows = include("trash") ? await mapWithConcurrency(trashSourceRows, 2, async (entry:any, trashIndex:number) => {
    if (trashIndex % 2 === 0) {
      onProgress?.("Processing deleted records and trash… " + (trashIndex + 1) + "/" + trashSourceRows.length);

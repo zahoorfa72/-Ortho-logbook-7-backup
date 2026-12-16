@@ -34,7 +34,7 @@ export function DriveSyncIndicator() {
   const { width, height } = useWindowDimensions();
   // Created once via state initializers (not ref reads during render) so
   // the pill can be dragged; the values never change after first render.
-  const [position] = useState(() => new Animated.ValueXY({ x: Math.max(8, width - 260), y: Math.max(120, height - 168) })) // bottom area, never covers header/tabs;
+  const [position] = useState(() => new Animated.ValueXY({ x: 8, y: Math.max(120, height - 150) })) // bottom area, never covers header/tabs;
   const [panResponder] = useState(() => PanResponder.create({
     onStartShouldSetPanResponder: () => true,
     onMoveShouldSetPanResponder: (_, gesture) => Math.abs(gesture.dx) > 3 || Math.abs(gesture.dy) > 3,
@@ -67,6 +67,8 @@ export function DriveSyncIndicator() {
   }, [state.phase, state.message]);
 
   if (state.phase === "idle") return null;
+  // Trivial progress (trash 0/0, master 0.0 MB) never shows as banner.
+  if (/0\/0|0\.0 MB received/.test(state.message || "")) return null;
   const active = state.phase === "waiting" || state.phase === "uploading" || state.phase === "watching";
   const backgroundColor = state.phase === "error" ? "#FEE2E2" : state.phase === "success" ? "#DCFCE7" : "#DBEAFE";
   const color = state.phase === "error" ? "#991B1B" : state.phase === "success" ? "#166534" : "#1D4ED8";
