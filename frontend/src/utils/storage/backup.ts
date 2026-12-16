@@ -57,7 +57,11 @@ async function restoreLabSettings(settings: BackupData["appSettings"] | undefine
     // A null API key means "not included in this backup" (Drive snapshots
     // never carry it), not "delete the key". Clearing it here would wipe a
     // working OCR key from the phone on every Drive restore.
-    if (field === "labOcrApiKey" && value == null) continue;
+    if (field === "labOcrApiKey") {
+      if (typeof value === "string" && value) await SecureStore.setItemAsync(key, value);
+      await AsyncStorage.removeItem(key);
+      continue;
+    }
     if (typeof value === "string") {
       await AsyncStorage.setItem(key, value);
       if (key.startsWith("ortho_")) void import("@/src/utils/sync/supabase-local-sync").then((m) => m.queueRawOrthoSettingChange(key, value)).catch(() => undefined);
@@ -77,6 +81,7 @@ function isBackupableSettingKey(key: string): boolean {
   if (!normalized) return false;
   // Never restore stale login/session material or sync cursors from a backup.
   if (/(^|[_-])(access[_-]?token|refresh[_-]?token|auth[_-]?token|password|session|current[_-]?user|credential)([_-]|$)/i.test(normalized)) return false;
+  if (normalized.includes("ortho_lab_online_ocr_api_key") || normalized.includes("_cache_") || normalized.endsWith("_cache") || normalized.includes("scan_state") || normalized.includes("new_patient_queue") || normalized.includes("alert_daily_counts") || normalized.includes("stamped_page_detect") || normalized.includes("problem_report") || normalized.includes("app_update_snooze") || normalized.includes("app_update_last_check") || normalized.includes("shared_last_request_fingerprint") || normalized === "ortho_last_backup_iso") return false;
   if (/(^|[_-])(query[_-]?cache|persisted[_-]?query|last[_-]?successful[_-]?backup|last[_-]?uploaded[_-]?content[_-]?hash|incremental[_-]?snapshot|delta[_-]?cache|backup[_-]?reminder|last[_-]?drive[_-]?restore|drive[_-]?pending[_-]?tables|pending[_-]?tables|drive[_-]?last[_-]|drive[_-]?master[_-]|drive[_-]?month[_-]?archive[_-]?cursor|drive[_-]?scope[_-]?version|backup[_-]?content[_-]?hash)([_-]|$)/i.test(normalized)) return false;
   return true;
 }
@@ -497,7 +502,7 @@ async function createBackupData(filter: BackupFilter = { type: "all" }, onProgre
    // which are blanked for Drive in getLowStockReportConfigForBackup().
    // A Drive restore therefore leaves any key already on the phone intact;
    // see restoreLabSettings(), which skips a null key instead of clearing it.
-   labOcrApiKey: includeSensitiveSettings ? await AsyncStorage.getItem("ortho_lab_online_ocr_api_key_v1") : null,
+   labOcrApiKey: includeSensitiveSettings ? (await SecureStore.getItemAsync("ortho_lab_online_ocr_api_key_v1")) || await AsyncStorage.getItem("ortho_lab_online_ocr_api_key_v1") : null,
    labTestDefinitions: await AsyncStorage.getItem("ortho_lab_test_definitions_v1"),
    labTestBranches: await AsyncStorage.getItem("ortho_lab_test_branches_v1"),
    labResultsHiddenByPatient: await AsyncStorage.getItem("ortho_lab_results_hidden_by_patient_v1"),
@@ -948,7 +953,7 @@ async function createBackupData(filter: BackupFilter = { type: "all" }, onProgre
     const rows=db.getAllSync<any>("SELECT * FROM ortho_intelligence_records"+f.sql+" ORDER BY event_date ASC,created_at ASC",f.args);
     return await mapWithConcurrency(rows,2,async(row:any)=>{
       const source=String(row.media_uri||"");
-      const mediaUri=!includeAttachedImages ? "" :
+      const mediaUri=(!includeAttachedImages || !includePatientImages) ? "" :
         /^(data:image\/|file:\/\/|content:\/\/)/i.test(source) ? await embedOptionalPhoto(source,compressedPhotoCache) : source;
       return {...row,media_uri:mediaUri};
     });
@@ -961,9 +966,9 @@ async function createBackupData(filter: BackupFilter = { type: "all" }, onProgre
       try { snapshot=JSON.parse(String(row.snapshot_json||"{}")); } catch {}
       if (snapshot && typeof snapshot==="object" && typeof snapshot.media_uri==="string") {
         const source=snapshot.media_uri;
-        if (includeAttachedImages && /^(data:image\/|file:\/\/|content:\/\/)/i.test(source)) {
+        if (includeAttachedImages && includePatientImages && /^(data:image\/|file:\/\/|content:\/\/)/i.test(source)) {
           snapshot.media_uri=await embedOptionalPhoto(source,compressedPhotoCache);
-        } else if (!includeAttachedImages) snapshot.media_uri="";
+        } else if (!includeAttachedImages || !includePatientImages) snapshot.media_uri="";
       }
       return {...row,snapshot_json:snapshot ? JSON.stringify(snapshot) : String(row.snapshot_json||"{}")};
     });
@@ -1094,6 +1099,7 @@ function rowKey(row: any): string | null {
  if (row && row.id !== undefined && row.id !== null && String(row.id) !== "") return String(row.id);
  // Yearly requirement rows use a composite primary key in SQLite.
  if (row && row.year !== undefined && row.inventory_id) return String(row.year) + "|" + String(row.inventory_id);
+ if (row && row.module_id) return String(row.module_id);
  return null;
 }
 
@@ -1173,7 +1179,7 @@ const BACKUP_IMAGE_KEYS = new Set(["photo_uri", "photouri", "photos_json", "phot
 // local diff cache and hashing it for incremental change detection.
 const BACKUP_CACHE_ONLY_KEYS = new Set([...BACKUP_IMAGE_KEYS, "attachments_json"]);
 const BACKUP_NESTED_JSON_KEYS = new Set(["snapshot_json", "payload_json"]);
-const IMAGE_SIGNATURE_TABLES = new Set(["inventory", "inventoryPurchaseReceipts", "stockReceipts", "implantRecords", "patientHistory", "trash", "intelligenceRecords", "intelligenceRevisions"]);
+const IMAGE_SIGNATURE_TABLES = new Set(["inventory", "inventoryPurchaseReceipts", "stockReceipts", "implantRecords", "patientHistory", "trash", "intelligenceRecords", "intelligenceRevisions", "deptRecords"]);
 
 function stripBackupImages(value: any, key = ""): any {
  if (Array.isArray(value)) return value.map((item) => stripBackupImages(item));
@@ -1659,6 +1665,7 @@ function withSyncTrackingSuppressed<T>(work: () => T): T {
 
 export async function restoreBackup(backup:BackupData, options: { preserveLocalUsers?: boolean } = {}){
  initializeDatabase({ skipInventoryReset: true });
+ try { db.execSync("ALTER TABLE users ADD COLUMN full_app_access INTEGER NOT NULL DEFAULT 0"); } catch {}
  // Prevent one-time Receive Stock migrations from deleting restored receipts
  // or rewriting quantities after a full restore.
  try {
@@ -1710,6 +1717,8 @@ withSyncTrackingSuppressed(() => db.withTransactionSync(()=>{
   db.runSync("DELETE FROM ortho_intelligence_settings");
   db.runSync("DELETE FROM dept_records");
   db.runSync("DELETE FROM inventory_movements"); db.runSync("DELETE FROM inventory_purchase_receipts"); db.runSync("DELETE FROM stock_receipts"); db.runSync("DELETE FROM inventory_yearly_requirements"); db.runSync("DELETE FROM patient_implants"); db.runSync("DELETE FROM patient_history"); db.runSync("DELETE FROM expenses"); db.runSync("DELETE FROM patients"); db.runSync("DELETE FROM patient_custom_fields"); db.runSync("DELETE FROM implant_records"); db.runSync("DELETE FROM procedures"); db.runSync("DELETE FROM inventory"); db.runSync("DELETE FROM inventory_categories"); if (!options.preserveLocalUsers) db.runSync("DELETE FROM users"); db.runSync("DELETE FROM deleted_records"); db.runSync("DELETE FROM deleted_patient_photos");
+  // A replace-restore must not resubmit pre-restore sync work or reuse stale cursors/conflicts.
+  for (const t of ["ortho_sync_outbox","ortho_sync_versions","ortho_sync_conflicts","ortho_sync_state"]) { try { db.runSync("DELETE FROM " + t); } catch {} }
   const usedPatientIds=new Set<string>();
   const patientIdMap=new Map<string,string>();
   for(const p of patients){
@@ -1855,7 +1864,7 @@ withSyncTrackingSuppressed(() => db.withTransactionSync(()=>{
     const email=baseEmail && !usedUserEmails.has(baseEmail) ? baseEmail : ("restored-"+Crypto.randomUUID().slice(0,12)+"@local.invalid");
     usedUserEmails.add(email);
     const role=["admin","doctor","staff"].includes(String(u.role)) ? String(u.role) : "doctor";
-    db.runSync("INSERT INTO users (id,email,name,password_hash,recovery_code,role,can_edit_patients,disabled,created_at) VALUES (?,?,?,?,?,?,?,?,?)",[restoredUserId,email,restoreText(u.name,"User"),restoreText(u.password_hash),restoreText(u.recovery_code)||null,role,restoreReal(u.can_edit_patients,1,0)>0?1:0,restoreReal(u.disabled,0,0)>0?1:0,restoreText(u.created_at,new Date().toISOString())]);
+    db.runSync("INSERT INTO users (id,email,name,password_hash,recovery_code,role,can_edit_patients,full_app_access,disabled,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",[restoredUserId,email,restoreText(u.name,"User"),restoreText(u.password_hash),restoreText(u.recovery_code)||null,role,restoreReal(u.can_edit_patients,1,0)>0?1:0,restoreReal(u.full_app_access,0,0)>0?1:0,restoreReal(u.disabled,0,0)>0?1:0,restoreText(u.created_at,new Date().toISOString())]);
   }
   
   const allowedIntelligenceKinds = new Set(["body_map","xray","implant_passport","digital_twin","xray_review","rehab","surgery_checklist","clinical_note","follow_up"]);
@@ -1927,7 +1936,7 @@ const usedExpenseIds=new Set<string>();
   for(const r of inventoryPurchaseReceipts){
     let inventoryId=inventoryIdMap.get(String(r.inventory_id||""));
     if(!inventoryId) inventoryId=ensureRestoredInventory(String(r.category||""),String(r.size||""),String(r.unit||"pcs"),Number(r.quantity||0));
-    db.runSync("INSERT INTO inventory_purchase_receipts (id,inventory_id,category_id,category,size,quantity,unit,minimum_stock,added_date,bill_image,created_at,created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",[restoreRowId(r.id,"receipt",usedReceiptIds),inventoryId,r.category_id||null,restoreText(r.category),restoreText(r.size),restoreReal(r.quantity,0,0),restoreText(r.unit,"pcs"),restoreReal(r.minimum_stock,0,0),restoreText(r.added_date),restoreText(r.bill_image),restoreText(r.created_at,new Date().toISOString()),restoreText(r.created_by)||null]);
+    db.runSync("INSERT INTO inventory_purchase_receipts (id,inventory_id,batch_id,category_id,category,size,quantity,unit,minimum_stock,added_date,bill_image,description,created_at,created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",[restoreRowId(r.id,"receipt",usedReceiptIds),inventoryId,restoreText(r.batch_id)||null,r.category_id||null,restoreText(r.category),restoreText(r.size),restoreReal(r.quantity,0,0),restoreText(r.unit,"pcs"),restoreReal(r.minimum_stock,0,0),restoreText(r.added_date),restoreText(r.bill_image),restoreText(r.description)||null,restoreText(r.created_at,new Date().toISOString()),restoreText(r.created_by)||null]);
   }
   const usedStockReceiptIds=new Set<string>();
   for(const r of stockReceipts){
@@ -2026,6 +2035,7 @@ const usedExpenseIds=new Set<string>();
 //   matching name + category + size and summing quantities.
 export async function mergeBackup(backup: BackupData) {
  initializeDatabase({ skipInventoryReset: true });
+ try { db.execSync("ALTER TABLE users ADD COLUMN full_app_access INTEGER NOT NULL DEFAULT 0"); } catch {}
  if(!backup||![2,3,4,5,6,7,8,9,10,11,12].includes(backup.version)||backup.app!==BACKUP_APP)throw new Error("Invalid Ortho Logbook backup.");
  // A Changes journal holds only changed rows. Merging it on its own would
  // silently restore only those rows and look complete. Refuse it here; the
@@ -2189,7 +2199,7 @@ export async function mergeBackup(backup: BackupData) {
      [patientId,inventoryId,name,category,size]
    );
    if (existing) continue;
-   db.runSync("INSERT INTO patient_implants (id,patient_id,inventory_id,name,category,size,quantity,created_at) VALUES (?,?,?,?,?,?,?,?)", [pi.id,patientId,pi.inventory_id||null,name,pi.category||null,pi.size||null,qty,pi.created_at]);
+   db.runSync("INSERT INTO patient_implants (id,patient_id,inventory_id,name,category,size,quantity,created_at) VALUES (?,?,?,?,?,?,?,?)", [pi.id,patientId,inventoryId||null,name,pi.category||null,pi.size||null,qty,pi.created_at]);
   }
   for (const e of backup.expenses) {
    if (has("expenses", e.id)) continue;
@@ -2199,7 +2209,7 @@ export async function mergeBackup(backup: BackupData) {
   for (const u of backup.users) {
    const existing = db.getFirstSync<any>("SELECT id FROM users WHERE email=? LIMIT 1", [u.email]);
    if (existing) continue;
-   db.runSync("INSERT INTO users (id,email,name,password_hash,recovery_code,role,can_edit_patients,disabled,created_at) VALUES (?,?,?,?,?,?,?,?,?)", [u.id, u.email, u.name, u.password_hash, u.recovery_code||null, u.role||"doctor", Number(u.can_edit_patients??1), Number(u.disabled??0), u.created_at]);
+   db.runSync("INSERT INTO users (id,email,name,password_hash,recovery_code,role,can_edit_patients,full_app_access,disabled,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)", [u.id, u.email, u.name, u.password_hash, u.recovery_code||null, u.role||"doctor", Number(u.can_edit_patients??1), Number(u.full_app_access??0), Number(u.disabled??0), u.created_at]);
    stats.users++;
   }
   
@@ -2228,11 +2238,14 @@ export async function mergeBackup(backup: BackupData) {
    }
    for (const setting of backup.intelligenceSettings || []) {
     if (!/^(body_map|xray|implant_passport|digital_twin|xray_review|rehab|surgery_checklist|clinical_note|follow_up|research|knowledge|recovery)$/.test(String(setting.module_id||""))) continue;
-    db.runSync("INSERT OR IGNORE INTO ortho_intelligence_settings (module_id,enabled,updated_at,updated_by) VALUES (?,?,?,?)",
+    db.runSync("INSERT INTO ortho_intelligence_settings (module_id,enabled,updated_at,updated_by) VALUES (?,?,?,?) ON CONFLICT(module_id) DO UPDATE SET enabled=excluded.enabled,updated_at=excluded.updated_at,updated_by=excluded.updated_by WHERE excluded.updated_at > ortho_intelligence_settings.updated_at",
       [setting.module_id,Number(setting.enabled)>0?1:0,setting.updated_at||new Date().toISOString(),setting.updated_by||null]);
    }
 for (const record of backup.deptRecords || []) {
-    if (!record.id || has("dept_records", record.id) || !String(record.kind||"").trim()) continue;
+    if (!record.id || !String(record.kind||"").trim()) continue;
+    const existingDept = db.getFirstSync<any>("SELECT updated_at FROM dept_records WHERE id=?", [record.id]);
+    if (existingDept && String(existingDept.updated_at||"") >= String(record.updated_at||record.created_at||"")) continue;
+    if (existingDept) db.runSync("DELETE FROM dept_records WHERE id=?", [record.id]);
     db.runSync(
       "INSERT INTO dept_records (id,patient_id,kind,title,event_date,summary,payload_json,created_at,created_by,created_by_name,created_by_email,created_by_role,updated_at,updated_by,deleted_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
       [record.id,String(record.patient_id||""),String(record.kind),String(record.title||""),String(record.event_date||""),String(record.summary||""),restoreJsonObject(record.payload_json),
@@ -2252,7 +2265,7 @@ for (const h of backup.patientHistory) {
    // receipt instead of inserting a receipt that points at nothing.
    const receiptInventoryId = inventoryIdMap.get(String(r.inventory_id || "")) ||
      ensureMergedInventory(String(r.category || ""), String(r.size || ""), String(r.unit || "pcs"), Number(r.quantity || 0));
-   db.runSync("INSERT INTO inventory_purchase_receipts (id,inventory_id,category_id,category,size,quantity,unit,minimum_stock,added_date,bill_image,created_at,created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",[r.id,receiptInventoryId,r.category_id||null,r.category||"",r.size||"",Number(r.quantity||0),r.unit||"pcs",Number(r.minimum_stock||0),r.added_date||null,r.bill_image||null,r.created_at||new Date().toISOString(),r.created_by||null]);
+   db.runSync("INSERT INTO inventory_purchase_receipts (id,inventory_id,batch_id,category_id,category,size,quantity,unit,minimum_stock,added_date,bill_image,description,created_at,created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",[r.id,receiptInventoryId,r.batch_id||null,r.category_id||null,r.category||"",r.size||"",Number(r.quantity||0),r.unit||"pcs",Number(r.minimum_stock||0),r.added_date||null,r.bill_image||null,r.description||null,r.created_at||new Date().toISOString(),r.created_by||null]);
   }
   for (const r of backup.stockReceipts || []) {
    if (has("stock_receipts", r.id)) continue;
@@ -2271,6 +2284,12 @@ for (const h of backup.patientHistory) {
    db.runSync("INSERT INTO inventory_movements (id,inventory_id,user_id,type,amount,quantity_after,note,created_at) VALUES (?,?,?,?,?,?,?,?)", [m.id,movementInventoryId,m.user_id||null,m.type,Number(m.amount||0),Number(m.quantity_after||0),m.note||null,m.created_at]);
    stats.inventoryMovements++;
   }
+  for (const req of backup.yearlyRequirements || []) {
+   const reqInventoryId = inventoryIdMap.get(String(req.inventory_id || "")) || String(req.inventory_id || "");
+   if (!reqInventoryId) continue;
+   db.runSync("INSERT INTO inventory_yearly_requirements (year,inventory_id,required_quantity,updated_at,updated_by) VALUES (?,?,?,?,?) ON CONFLICT(year,inventory_id) DO UPDATE SET required_quantity=excluded.required_quantity,updated_at=excluded.updated_at,updated_by=excluded.updated_by WHERE excluded.updated_at > inventory_yearly_requirements.updated_at",
+    [Math.floor(Number(req.year)||new Date().getFullYear()),reqInventoryId,Math.max(3,Math.ceil(Number(req.required_quantity)||3)),restoreText(req.updated_at,new Date().toISOString()),req.updated_by||null]);
+  }
   // Keep unexpired deleted-record payloads and tombstones when merging a backup.
   // Existing IDs are skipped so repeated imports stay idempotent.
   const usedTrashIds = new Set<string>();
@@ -2280,10 +2299,15 @@ for (const h of backup.patientHistory) {
    if (Date.parse(expiresAt) <= Date.now()) continue;
    const sourceId = restoreText(item.id);
    if (sourceId && has("deleted_records", sourceId)) continue;
+   const mergedTrashId = restoreRowId(sourceId, "trash", usedTrashIds);
    db.runSync(
     "INSERT OR IGNORE INTO deleted_records (id,kind,title,payload_json,deleted_at,expires_at,deleted_by) VALUES (?,?,?,?,?,?,?)",
-    [restoreRowId(sourceId, "trash", usedTrashIds), restoreText(item.kind, "deleted-record"), restoreText(item.title, "Deleted item"), restoreText(item.payload_json, "{}"), deletedAt, expiresAt, restoreText(item.deleted_by) || null]
+    [mergedTrashId, restoreText(item.kind, "deleted-record"), restoreText(item.title, "Deleted item"), restoreText(item.payload_json, "{}"), deletedAt, expiresAt, restoreText(item.deleted_by) || null]
    );
+   for (const sidecar of Array.isArray(item.deleted_patient_photos) ? item.deleted_patient_photos : []) {
+    db.runSync("INSERT OR REPLACE INTO deleted_patient_photos (trash_id,patient_id,photo_uri,photos_json) VALUES (?,?,?,?)",
+     [mergedTrashId, restoreText(sidecar.patient_id), restoreText(sidecar.photo_uri)||null, typeof sidecar.photos_json === "string" ? sidecar.photos_json : JSON.stringify(sidecar.photos_json || [])]);
+   }
   }
  }));
  // Verify persisted settings before restore is reported as complete.

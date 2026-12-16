@@ -171,7 +171,7 @@ export default function LabTestSettingsScreen() {
       if (key) await SecureStore.setItemAsync(ONLINE_OCR_KEY, key);
       else await SecureStore.deleteItemAsync(ONLINE_OCR_KEY);
       const enabled = onlineOcrConsent && !!key;
-      await AsyncStorage.setItem(ONLINE_OCR_CONSENT_KEY, enabled ? "true" : "false");
+      await AsyncStorage.setItem(ONLINE_OCR_CONSENT_KEY, enabled ? "true" : "false"); triggerAutomaticDriveBackup("appSettings");
       setOnlineOcrConsent(enabled);
       toast(enabled
         ? "Online OCR saved and enabled. Lab images may be sent to OCR.space; local OCR remains the fallback."

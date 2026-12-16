@@ -9,6 +9,7 @@ import { triggerAutomaticDriveBackup } from "@/src/utils/storage/drive-auto-back
 import {
   pullApprovedOrthoChanges,
   saveOrthoSyncCursor,
+  purgeAckedOrthoChangePayloads,
   submitOrthoChange,
   reviewOrthoChange,
   registerOrthoDevice,
@@ -1076,7 +1077,18 @@ async function pullApprovedChanges(workspaceId: string, deviceId: string) {
     // it, and do not move on to later pages. The next pass retries it.
     if (heldEvent) break;
     await saveOrthoSyncCursor(workspaceId, deviceId, events[events.length - 1].id);
-    if (events.length < 500) return;
+    if (events.length < 500) {
+      // Once a day, ask Supabase to blank acked duplicate payloads so Drive
+      // remains the only permanent copy of change history.
+      try {
+        const lastPurge = Number(await AsyncStorage.getItem("ortho_supabase_payload_purge_at_v1") || 0);
+        if (Date.now() - lastPurge > 24 * 60 * 60 * 1000) {
+          await AsyncStorage.setItem("ortho_supabase_payload_purge_at_v1", String(Date.now()));
+          void purgeAckedOrthoChangePayloads(workspaceId);
+        }
+      } catch {}
+      return;
+    }
   }
 }
 
