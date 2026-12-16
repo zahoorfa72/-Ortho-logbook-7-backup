@@ -3,7 +3,7 @@
 // Review save never blocks on email: notify() queues email jobs inside the
 // notification record (synced + Drive-backed-up). This module drains the
 // queue through the Supabase Edge Function `notify-doctor-email`, which
-// holds the Resend key as a server secret — no key in the app or repo.
+// holds the Brevo key as a server secret — no key in the app or repo.
 // Until that function/secrets are set up, jobs stay "setup_needed" and the
 // in-app alert still works; retry runs on foreground and after each send.
 import { supabase, ORTHO_SUPABASE_CONFIGURED } from "@/src/lib/supabase";
@@ -26,7 +26,7 @@ async function invokeEmail(body: Record<string, any>): Promise<{ ok: boolean; se
         if (ctx?.json) serverError = String((await ctx.json())?.error || "");
       } catch {}
       const text = `${message} ${serverError}`;
-      const setupNeeded = /not found|404|setup|not configured|RESEND|EMAIL_FROM/i.test(text);
+      const setupNeeded = /not found|404|setup|not configured|BREVO|RESEND|EMAIL_FROM/i.test(text);
       return { ok: false, setupNeeded, error: serverError || message };
     }
     if (data?.ok) return { ok: true };
@@ -94,7 +94,7 @@ export async function sendTestDoctorEmail(user: DeptUser): Promise<{ ok: boolean
   });
   if (result.ok) return { ok: true, message: `Test email sent to ${user.email}. Check inbox/spam.` };
   if (result.setupNeeded) {
-    return { ok: false, message: "Email setup needed: deploy notify-doctor-email function and add RESEND_API_KEY + EMAIL_FROM secrets in Supabase. In-app alerts still work." };
+    return { ok: false, message: "Email setup needed: deploy notify-doctor-email function and add BREVO_API_KEY + EMAIL_FROM secrets in Supabase. In-app alerts still work." };
   }
   return { ok: false, message: `Test email failed: ${result.error || "unknown error"}` };
 }

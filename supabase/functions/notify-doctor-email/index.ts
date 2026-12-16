@@ -2,11 +2,11 @@
 // discharge, visit) reach the selected doctor by email AND in the app.
 //
 // Secrets (Supabase dashboard -> Edge Functions -> Secrets, never in repo):
-//   RESEND_API_KEY  Resend API key (free account at resend.com)
-//   EMAIL_FROM      e.g. "Ortho Department <alerts@your-domain>" after
-//                   verifying the domain in Resend. Without a domain,
-//                   "Ortho Department <onboarding@resend.dev>" only
-//                   delivers to the Resend account owner's own email.
+//   BREVO_API_KEY   Brevo API key (free account at brevo.com, no domain
+//                   needed: verify your own email as sender in Brevo)
+//   EMAIL_FROM      "Ortho Department <your-verified-email>" using the
+//                   sender email verified in Brevo. Can email any doctor.
+//   RESEND_API_KEY  optional fallback if Brevo key is not set.
 // The caller must be a signed-in active workspace member and the
 // recipient must be a member of the same workspace (test mail: self only).
 // No patient pictures are accepted or sent; text is size-capped and
@@ -45,11 +45,12 @@ Deno.serve(async (req: Request) => {
     const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
     if (!url || !serviceKey) return json({ error: "Server authentication is not configured", code: "setup_needed" }, 503);
 
+    const brevoKey = Deno.env.get("BREVO_API_KEY");
     const resendKey = Deno.env.get("RESEND_API_KEY");
     const emailFrom = Deno.env.get("EMAIL_FROM");
-    if (!resendKey || !emailFrom) {
+    if ((!brevoKey && !resendKey) || !emailFrom) {
       return json({
-        error: "Email setup needed: add RESEND_API_KEY and EMAIL_FROM secrets in Supabase Edge Functions.",
+        error: "Email setup needed: add BREVO_API_KEY and EMAIL_FROM secrets in Supabase Edge Functions.",
         code: "setup_needed",
       }, 503);
     }
@@ -109,6 +110,28 @@ Deno.serve(async (req: Request) => {
       text.split("\n").map((line) => line ? `<p style="margin:0 0 10px">${escapeHtml(line)}</p>` : "").join("") +
       `</div>`;
 
+    if (brevoKey) {
+      const match = emailFrom.match(/^(.*?)\s*<([^>]+)>$/);
+      const senderEmail = (match ? match[2] : emailFrom).trim();
+      const senderName = (match ? match[1].trim() : "Ortho Department") || "Ortho Department";
+      const brevo = await fetch("https://api.brevo.com/v3/smtp/email", {
+        method: "POST",
+        headers: { "api-key": brevoKey, "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({
+          sender: { name: senderName, email: senderEmail },
+          to: [{ email: to, ...(toName ? { name: toName } : {}) }],
+          subject,
+          textContent: text,
+          htmlContent: html,
+        }),
+      });
+      const brevoResult = await brevo.json().catch(() => ({}));
+      if (!brevo.ok) {
+        return json({ error: `Email provider error: ${clean(brevoResult?.message || brevoResult?.code || brevo.status, 200)}` }, 502);
+      }
+      return json({ ok: true, id: brevoResult?.messageId || "", provider: "brevo" });
+    }
+
     const resend = await fetch("https://api.resend.com/emails", {
       method: "POST",
       headers: {
@@ -118,7 +141,7 @@ Deno.serve(async (req: Request) => {
       },
       body: JSON.stringify({
         from: emailFrom,
-        to: [toName ? `${toName.replace(/[<>\"]/g, "")} <${to}>` : to],
+        to: [toName ? `${toName.replace(/[<>"]/g, "")} <${to}>` : to],
         subject,
         text,
         html,
