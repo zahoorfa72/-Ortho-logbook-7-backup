@@ -22,3 +22,6 @@ content_path = "./templates/confirmation.html"
 [auth.email.template.recovery]
 subject = "Your Ortho Logbook password recovery code"
 content_path = "./templates/recovery.html"
+
+[functions.notify-doctor-email]
+verify_jwt = true

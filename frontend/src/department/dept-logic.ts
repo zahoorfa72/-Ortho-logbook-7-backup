@@ -227,3 +227,159 @@ export function todayIso(now: Date = new Date()): string {
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
 }
+
+// ------------------------------------------------------- doctor email alerts
+// User requirement 2026-12-16: "Doctor get notified by email and also in
+// the app". In-app alert is the notification record itself; email is a
+// queued job inside that record's payload (Drive-backed-up, synced), sent
+// by the Supabase Edge Function notify-doctor-email via Resend. No patient
+// pictures ever go in email; only the minimum text a doctor needs to act.
+
+export type EmailPrefs = Record<NotificationCategory, boolean>;
+
+/** Review email ON by default; bulk categories OFF until doctor opts in. */
+export const DEFAULT_EMAIL_PREFS: EmailPrefs = {
+  visit: false,
+  review: true,
+  admission: false,
+  discharge: false,
+};
+
+export function normalizeEmailPrefs(raw: any): EmailPrefs {
+  const prefs = { ...DEFAULT_EMAIL_PREFS };
+  if (raw && typeof raw === "object") {
+    (Object.keys(prefs) as NotificationCategory[]).forEach((key) => {
+      if (typeof raw[key] === "boolean") prefs[key] = raw[key];
+    });
+  }
+  return prefs;
+}
+
+export type EmailJobStatus = "pending" | "sent" | "failed" | "setup_needed";
+
+export type EmailJob = {
+  email: string;
+  name: string;
+  status: EmailJobStatus;
+  attempts: number;
+  /** Stable per notification+recipient: retry can never duplicate email. */
+  idempotencyKey: string;
+  lastError: string;
+  sentAt: string;
+};
+
+export function emailIdempotencyKey(notificationId: string, email: string): string {
+  return `ortho-notify-${String(notificationId || "").trim()}-${String(email || "").trim().toLowerCase()}`;
+}
+
+/**
+ * Who gets an email for this notification. Selected-doctor audience: that
+ * doctor only. All-doctors audience: doctor/admin users except sender.
+ * A recipient whose email toggle for the category is OFF gets in-app only.
+ */
+export function emailJobsForNotification(input: {
+  notificationId: string;
+  category: NotificationCategory;
+  audience: NotificationAudience;
+  senderEmail?: string | null;
+  users: { name: string; email: string; role?: string }[];
+  emailPrefsByEmail: Record<string, EmailPrefs | undefined>;
+}): EmailJob[] {
+  const sender = String(input.senderEmail || "").trim().toLowerCase();
+  let recipients: { name: string; email: string }[] = [];
+  if (input.audience.type === "user") {
+    const email = String(input.audience.email || "").trim().toLowerCase();
+    if (email) recipients = [{ name: String(input.audience.name || ""), email }];
+  } else {
+    recipients = input.users
+      .filter((u) => {
+        const role = String(u.role || "").trim().toLowerCase();
+        return (role === "doctor" || role === "admin") && String(u.email || "").trim();
+      })
+      .map((u) => ({ name: u.name, email: String(u.email).trim().toLowerCase() }));
+  }
+  const seen = new Set<string>();
+  const jobs: EmailJob[] = [];
+  for (const r of recipients) {
+    if (!r.email || r.email === sender || seen.has(r.email)) continue;
+    seen.add(r.email);
+    const prefs = normalizeEmailPrefs(input.emailPrefsByEmail[r.email]);
+    if (!prefs[input.category]) continue; // toggle off = in-app only
+    jobs.push({
+      email: r.email,
+      name: r.name || "",
+      status: "pending",
+      attempts: 0,
+      idempotencyKey: emailIdempotencyKey(input.notificationId, r.email),
+      lastError: "",
+      sentAt: "",
+    });
+  }
+  return jobs;
+}
+
+/** Status transition after one send attempt. Sent is final; retry keeps key. */
+export function applyEmailAttempt(
+  job: EmailJob,
+  outcome: { ok: boolean; setupNeeded?: boolean; error?: string; at?: string },
+): EmailJob {
+  if (job.status === "sent") return job;
+  if (outcome.ok) {
+    return { ...job, status: "sent", attempts: job.attempts + 1, lastError: "", sentAt: outcome.at || "" };
+  }
+  return {
+    ...job,
+    status: outcome.setupNeeded ? "setup_needed" : "failed",
+    attempts: job.attempts + 1,
+    lastError: String(outcome.error || "Email could not be sent.").slice(0, 300),
+  };
+}
+
+export function emailStatusLabel(jobs: EmailJob[] | null | undefined): string {
+  if (!jobs || !jobs.length) return "In-app alert only (email off for this doctor)";
+  if (jobs.every((j) => j.status === "sent")) return "Email sent";
+  if (jobs.some((j) => j.status === "setup_needed")) return "Email failed - check setup";
+  if (jobs.some((j) => j.status === "failed")) return "Email failed - will retry";
+  return "Email pending";
+}
+
+const stripImageData = (value: string) =>
+  String(value || "").replace(/data:image\/[^\s"']+/gi, "").replace(/https?:\/\/\S+\.(png|jpe?g|webp|gif)\S*/gi, "").trim();
+
+/** Professional doctor email. Text only, no pictures, minimum necessary. */
+export function buildDoctorEmail(input: {
+  category: NotificationCategory;
+  title: string;
+  body: string;
+  patientName?: string;
+  mrNo?: string;
+  ward?: string;
+  bed?: string;
+  diagnosis?: string;
+  reviewType?: string;
+  requestText?: string;
+  requesterName?: string;
+  urgency?: string;
+}): { subject: string; text: string } {
+  const patient = stripImageData(input.patientName || "");
+  const mr = stripImageData(input.mrNo || "");
+  const subject = `[Ortho Department] ${stripImageData(input.title)}${patient ? ` — ${patient}` : ""}${mr ? ` (MR ${mr})` : ""}`;
+  const lines = [
+    "Assalam-o-Alaikum Doctor,",
+    "",
+    stripImageData(input.body),
+    "",
+    patient ? `Patient: ${patient}${mr ? ` (MR ${mr})` : ""}` : "",
+    input.ward || input.bed ? `Ward/Bed: ${[stripImageData(input.ward || ""), input.bed ? `Bed ${stripImageData(input.bed)}` : ""].filter(Boolean).join(" · ")}` : "",
+    input.diagnosis ? `Diagnosis: ${stripImageData(input.diagnosis)}` : "",
+    input.reviewType ? `Review: ${stripImageData(input.reviewType)}` : "",
+    input.urgency ? `Urgency: ${stripImageData(input.urgency)}` : "",
+    input.requestText ? `Request: ${stripImageData(input.requestText)}` : "",
+    input.requesterName ? `Requested by: ${stripImageData(input.requesterName)}` : "",
+    "",
+    "Please open the Ortho Logbook app → Dept tab → Alerts to see the patient file and reply.",
+    "",
+    "Orthopaedic Department (automatic notification, please do not reply to this email)",
+  ].filter((l, i, a) => l !== "" || (a[i - 1] !== "" && i > 0));
+  return { subject, text: lines.join("\n") };
+}

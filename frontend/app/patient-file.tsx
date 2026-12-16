@@ -15,7 +15,7 @@ import { PrimaryButton } from "@/src/components/PrimaryButton";
 import { EmptyState } from "@/src/components/EmptyState";
 import { useToast } from "@/src/components/toast";
 import { fontFamily, fontSize, makeStyles, radius, spacing, useTheme } from "@/src/theme";
-import { followUpHasContent, qrPayload, REVIEW_TYPES, dosageIsActive, validateFormDate, todayIso, DC_CARD_SIZES, type DcCardSize, type Stroke } from "@/src/department/dept-logic";
+import { followUpHasContent, qrPayload, REVIEW_TYPES, dosageIsActive, validateFormDate, todayIso, DC_CARD_SIZES, emailStatusLabel, type DcCardSize, type Stroke } from "@/src/department/dept-logic";
 import { PenField, StrokeView } from "@/src/components/PenPad";
 import {
   activeAdmissionForPatient, addDosage, addFollowUp, addLabReport, addVisitNote,
@@ -25,6 +25,7 @@ import {
   deleteDeptRecord, transferPatient, userCanDelete, type DeptRecord, type DeptUser,
 } from "@/src/department/dept-store";
 import { QrView, qrHtmlTable, escapeHtmlText } from "@/src/department/qr-view";
+import { processEmailQueue } from "@/src/department/dept-email";
 
 const SECTIONS = ["Overview", "Timeline", "Vitals", "Pre-op", "Post-op", "Follow-up", "Labs", "Notes", "Reviews", "Dosage", "Orders", "Operations", "DC Card"] as const;
 type Section = (typeof SECTIONS)[number];
@@ -465,7 +466,8 @@ function Reviews({ patient, reviews, user, onChanged }: any) {
       return;
     }
     setRequestText(""); setPen([]);
-    toast("Review requested. Selected doctor notified in Alerts.", "success");
+    toast("Review requested. Doctor notified in app; email sending.", "success");
+    void processEmailQueue(user).then(() => onChanged());
     onChanged();
   };
 
@@ -506,6 +508,7 @@ function Reviews({ patient, reviews, user, onChanged }: any) {
             <Text style={styles.cardTitle}>{review.title} · {review.payload.status === "done" ? "Done" : "Pending"}</Text>
             <Text style={styles.body}>{String(review.payload.requestText || "")}</Text>
             <Text style={styles.meta}>For {String(review.payload.doctorName || review.payload.doctorEmail || "")} · by {review.createdByName} · {formatWhen(review.createdAt)}</Text>
+            <Text style={styles.meta}>{emailStatusLabel(getDeptRecord(String(review.payload.emailNotificationId || ""))?.payload.emailJobs)} · In-app alert in Dept Alerts</Text>
             {review.payload.status === "done" ? (
               <>
                 <Text style={styles.body}>Opinion: {String(review.payload.replyText || "")}</Text>
@@ -525,7 +528,8 @@ function Reviews({ patient, reviews, user, onChanged }: any) {
                   onPress={() => {
                     if (!String(replyText[review.id] || "").trim()) { toast("Write reply first.", "error"); return; }
                     replyReview(review.id, replyText[review.id], user);
-                    toast("Review reply saved.", "success");
+                    toast("Review reply saved. Requester notified in app; email sending.", "success");
+                    void processEmailQueue(user).then(() => onChanged());
                     onChanged();
                   }}
                 />

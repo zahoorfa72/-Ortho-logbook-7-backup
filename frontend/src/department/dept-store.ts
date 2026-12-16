@@ -13,12 +13,15 @@ import {
   canAllotQr, canDeleteRecords, resolveDoctorRecipient, validateFormDate, todayIso,
   dcConversionIsValid,
   normalizePrefs,
+  normalizeEmailPrefs,
+  emailJobsForNotification,
   notificationVisibleTo,
   poolNumbersToGenerate,
   QR_POOL_SIZE,
   type NotificationAudience,
   type NotificationCategory,
   type NotificationPrefs,
+  type EmailPrefs,
 } from "@/src/department/dept-logic";
 
 export type DeptUser = { id: string; email: string; name: string; role: string };
@@ -297,6 +300,7 @@ export function admitPatient(input: {
     body: `${input.patient.name} (MR ${input.patient.mrNo}) admitted${input.ward ? ` in ${input.ward}` : ""}${input.bed ? `, bed ${input.bed}` : ""}.`,
     patientId: input.patient.id,
     user: input.user,
+    emailContext: { patientName: input.patient.name, mrNo: input.patient.mrNo, ward: input.ward, bed: input.bed, diagnosis: input.diagnosis || input.patient.diagnosis, requesterName: input.user.name },
   });
   return { admission, qr };
 }
@@ -374,6 +378,7 @@ export function dischargePatient(input: {
     body: `${admission.payload.patientName || "Patient"} (MR ${admission.payload.mrNo || ""}) discharged. DC card created.`,
     patientId: admission.patientId,
     user: input.user,
+    emailContext: { patientName: admission.payload.patientName || "", mrNo: admission.payload.mrNo || "", ward: admission.payload.ward || "", bed: admission.payload.bed || "", diagnosis: admission.payload.diagnosis || "", requesterName: input.user.name },
   });
   return { discharge, dcCode, freedQrNumber };
 }
@@ -527,14 +532,23 @@ export function requestReview(input: {
     user: input.user,
   });
   {
-    notify({
+    const admission = activeAdmissionForPatient(input.patient.id);
+    const notification = notify({
       category: "review",
       audience: { type: "user", email: input.doctorEmail.trim().toLowerCase(), name: input.doctorName.trim() },
       title: `${input.reviewType} requested`,
       body: `${input.user.name} requested ${input.reviewType} for ${input.patient.name} (MR ${input.patient.mrNo}).`,
       patientId: input.patient.id,
       user: input.user,
+      emailContext: {
+        patientName: input.patient.name, mrNo: input.patient.mrNo,
+        ward: admission?.payload.ward || "", bed: admission?.payload.bed || "",
+        diagnosis: admission?.payload.diagnosis || input.patient.diagnosis,
+        reviewType: input.reviewType, requestText: input.requestText.trim(),
+        requesterName: input.user.name, urgency: (input as any).urgency || "",
+      },
     });
+    updateRecord(record.id, { payload: { ...record.payload, emailNotificationId: notification.id } }, input.user);
   }
   return record;
 }
@@ -554,11 +568,16 @@ export function replyReview(recordId: string, replyText: string, user: DeptUser)
   if (record.createdByEmail) {
     notify({
       category: "review",
-      audience: { type: "user", email: record.createdByEmail },
+      audience: { type: "user", email: record.createdByEmail, name: record.createdByName },
       title: `${record.payload.reviewType || "Review"} done`,
       body: `${user.name} replied for ${record.payload.patientName || "patient"}: ${replyText.trim().slice(0, 140)}`,
       patientId: record.patientId,
       user,
+      emailContext: {
+        patientName: record.payload.patientName || "", mrNo: record.payload.mrNo || "",
+        reviewType: record.payload.reviewType || "", requestText: replyText.trim(),
+        requesterName: user.name,
+      },
     });
   }
   return updated;
@@ -572,8 +591,11 @@ export function listPendingReviews(): DeptRecord[] {
 export function notify(input: {
   category: NotificationCategory; audience: NotificationAudience;
   title: string; body: string; patientId: string; user: DeptUser;
+  emailContext?: Record<string, any>;
 }): DeptRecord {
-  return insertRecord({
+  // In-app alert = this record. Email jobs ride in its payload so status
+  // syncs between phones and is Drive-backed-up with all department data.
+  const record = insertRecord({
     patientId: input.patientId,
     kind: "notification",
     title: input.title,
@@ -584,9 +606,32 @@ export function notify(input: {
       body: input.body,
       senderEmail: input.user.email,
       senderName: input.user.name,
+      emailContext: input.emailContext || {},
+      emailJobs: [],
     },
     user: input.user,
   });
+  const prefsByEmail: Record<string, EmailPrefs> = {};
+  for (const r of listDeptRecords("notification_pref")) {
+    prefsByEmail[String(r.payload.email || "").toLowerCase()] = normalizeEmailPrefs(r.payload.emailPrefs);
+  }
+  const emailJobs = emailJobsForNotification({
+    notificationId: record.id,
+    category: input.category,
+    audience: input.audience,
+    senderEmail: input.user.email,
+    users: listDepartmentUsers(),
+    emailPrefsByEmail: prefsByEmail,
+  });
+  if (emailJobs.length) {
+    return updateRecord(record.id, { payload: { ...record.payload, emailJobs } }, input.user) || record;
+  }
+  return record;
+}
+
+/** Update a dept record payload (email queue status transitions). */
+export function updateDeptRecordPayload(recordId: string, payload: Record<string, any>, user: DeptUser) {
+  return updateRecord(recordId, { payload }, user);
 }
 
 export function getNotificationPrefs(user: DeptUser): NotificationPrefs {
@@ -596,17 +641,29 @@ export function getNotificationPrefs(user: DeptUser): NotificationPrefs {
   return normalizePrefs(record?.payload.prefs);
 }
 
-export function setNotificationPrefs(user: DeptUser, prefs: NotificationPrefs) {
+export function getEmailPrefs(user: DeptUser): EmailPrefs {
+  const record = listDeptRecords("notification_pref").find(
+    (r) => String(r.payload.email || "").toLowerCase() === user.email.trim().toLowerCase(),
+  );
+  return normalizeEmailPrefs(record?.payload.emailPrefs);
+}
+
+export function setNotificationPrefs(user: DeptUser, prefs: NotificationPrefs, emailPrefs?: EmailPrefs) {
   const existing = listDeptRecords("notification_pref").find(
     (r) => String(r.payload.email || "").toLowerCase() === user.email.trim().toLowerCase(),
   );
+  const payload = {
+    email: user.email.trim().toLowerCase(),
+    prefs,
+    emailPrefs: emailPrefs ?? normalizeEmailPrefs(existing?.payload.emailPrefs),
+  };
   if (existing) {
-    return updateRecord(existing.id, { payload: { email: user.email.trim().toLowerCase(), prefs } }, user);
+    return updateRecord(existing.id, { payload }, user);
   }
   return insertRecord({
     kind: "notification_pref",
     title: `Notification settings — ${user.name}`,
-    payload: { email: user.email.trim().toLowerCase(), prefs },
+    payload,
     user,
   });
 }

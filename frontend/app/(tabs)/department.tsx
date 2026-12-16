@@ -17,7 +17,7 @@ import { useToast } from "@/src/components/toast";
 import { fontFamily, fontSize, makeStyles, radius, spacing, useTheme } from "@/src/theme";
 import { parseQrPayload, qrPayload, isToday, qrScanAction, validateFormDate, todayIso, type NotificationCategory } from "@/src/department/dept-logic";
 import {
-  admitPatient, ensureQrPool, findDcByCode, findQrByCode, getNotificationPrefs,
+  admitPatient, ensureQrPool, findDcByCode, findQrByCode, getNotificationPrefs, getEmailPrefs,
   listAdmissions, listDeptRecords, listNotificationsFor, listPatientsForDepartment,
   listPendingReviews, listQrPool, markNotificationsRead, setNotificationPrefs,
   completeDeptEntry, createOutdoorPatient, deleteApprovedEmails, listDepartmentUsers,
@@ -26,6 +26,7 @@ import {
 } from "@/src/department/dept-store";
 import { QrView, qrHtmlTable, escapeHtmlText } from "@/src/department/qr-view";
 import { PenField, type Stroke } from "@/src/components/PenPad";
+import { processEmailQueue, sendTestDoctorEmail } from "@/src/department/dept-email";
 
 const SECTIONS = ["Dashboard", "Admitted", "Ward Board", "QR Codes", "Alerts", "Reviews", "Operations", "Tasks"] as const;
 type Section = (typeof SECTIONS)[number];
@@ -58,7 +59,11 @@ export default function DepartmentScreen() {
   }), [user]);
 
   const reload = useCallback(() => setRefresh((n) => n + 1), []);
-  useFocusEffect(useCallback(() => { reload(); }, [reload]));
+  // Retry queued doctor emails whenever Dept screen is opened/foregrounded.
+  useFocusEffect(useCallback(() => {
+    reload();
+    if (deptUser.email) void processEmailQueue(deptUser).then((r) => { if (r.sent) reload(); });
+  }, [reload, deptUser]));
 
   const data = useMemo(() => {
     void refresh;
@@ -486,7 +491,10 @@ function AdmissionCard({ admission, onPress }: { admission: any; onPress: () => 
 function NotificationToggles({ user, onChanged }: { user: DeptUser; onChanged: () => void }) {
   const styles = useStyles();
   const { colors } = useTheme();
+  const toast = useToast();
   const [prefs, setPrefs] = useState(() => getNotificationPrefs(user));
+  const [emailPrefs, setEmailPrefs] = useState(() => getEmailPrefs(user));
+  const [testResult, setTestResult] = useState("");
   return (
     <View>
       <Text style={styles.sectionTitle}>My notifications</Text>
@@ -504,12 +512,54 @@ function NotificationToggles({ user, onChanged }: { user: DeptUser; onChanged: (
             onValueChange={(value) => {
               const next = { ...prefs, [key]: value };
               setPrefs(next);
-              setNotificationPrefs(user, next);
+              setNotificationPrefs(user, next, emailPrefs);
               onChanged();
             }}
           />
         </View>
       ))}
+      <Text style={styles.sectionTitle}>Email notifications</Text>
+      <Text style={styles.help}>
+        Doctor is notified by email and in the app. Review email is ON by default.
+        Email goes to your app login email ({user.email}). If email setup is not
+        done in Supabase yet, status shows "Email failed - check setup" and
+        in-app alerts still work.
+      </Text>
+      {PREF_LABELS.map(({ key, label }) => (
+        <View key={`email-${key}`} style={styles.toggleRow}>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.cardTitle}>Email: {label}</Text>
+            <Text style={styles.cardMeta}>{emailPrefs[key] ? "Email + in-app alert" : "In-app alert only"}</Text>
+          </View>
+          <Switch
+            testID={`dept-email-pref-${key}`}
+            value={emailPrefs[key]}
+            trackColor={{ false: colors.border, true: colors.brandPrimary }}
+            onValueChange={(value) => {
+              const next = { ...emailPrefs, [key]: value };
+              setEmailPrefs(next);
+              setNotificationPrefs(user, prefs, next);
+              onChanged();
+            }}
+          />
+        </View>
+      ))}
+      {user.role === "admin" && (
+        <>
+          <PrimaryButton
+            title="Send test email to me"
+            testID="dept-email-test"
+            onPress={() => {
+              setTestResult("Sending test email…");
+              void sendTestDoctorEmail(user).then((r) => {
+                setTestResult(r.message);
+                toast(r.message, r.ok ? "success" : "error");
+              });
+            }}
+          />
+          {!!testResult && <Text style={styles.help}>{testResult}</Text>}
+        </>
+      )}
     </View>
   );
 }
