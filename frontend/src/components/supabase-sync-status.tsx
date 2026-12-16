@@ -15,10 +15,10 @@ export function SupabaseSyncStatus() {
   const { user } = useAuth();
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
-  const { width } = useWindowDimensions();
+  const { width, height } = useWindowDimensions();
   // Created once via a state initializer (not a ref read during render) so
   // the pill can be dragged; the value never changes after first render.
-  const [position] = useState(() => new Animated.ValueXY({ x: 8, y: insets.top + 8 }));
+  const [position] = useState(() => new Animated.ValueXY({ x: 8, y: Math.max(120, height - insets.bottom - 118) })) // bottom, above tab bar: never covers title/tabs/patient name;
   const [status, setStatus] = useState<CloudStatus>("");
   const [hasWorkspace, setHasWorkspace] = useState(false);
   const [internetReachable, setInternetReachable] = useState<boolean | null>(null);

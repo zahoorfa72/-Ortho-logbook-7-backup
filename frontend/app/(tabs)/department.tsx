@@ -15,16 +15,19 @@ import { PrimaryButton } from "@/src/components/PrimaryButton";
 import { EmptyState } from "@/src/components/EmptyState";
 import { useToast } from "@/src/components/toast";
 import { fontFamily, fontSize, makeStyles, radius, spacing, useTheme } from "@/src/theme";
-import { parseQrPayload, qrPayload, isToday, type NotificationCategory } from "@/src/department/dept-logic";
+import { parseQrPayload, qrPayload, isToday, qrScanAction, validateFormDate, todayIso, type NotificationCategory } from "@/src/department/dept-logic";
 import {
   admitPatient, ensureQrPool, findDcByCode, findQrByCode, getNotificationPrefs,
   listAdmissions, listDeptRecords, listNotificationsFor, listPatientsForDepartment,
   listPendingReviews, listQrPool, markNotificationsRead, setNotificationPrefs,
+  completeDeptEntry, createOutdoorPatient, deleteApprovedEmails, listDepartmentUsers,
+  setDeletePermission,
   type DeptPatient, type DeptUser, type QrPoolItem,
 } from "@/src/department/dept-store";
 import { QrView, qrHtmlTable, escapeHtmlText } from "@/src/department/qr-view";
+import { PenField, type Stroke } from "@/src/components/PenPad";
 
-const SECTIONS = ["Dashboard", "Admitted", "QR Codes", "Alerts", "Reviews"] as const;
+const SECTIONS = ["Dashboard", "Admitted", "Ward Board", "QR Codes", "Alerts", "Reviews", "Operations", "Tasks"] as const;
 type Section = (typeof SECTIONS)[number];
 
 const PREF_LABELS: { key: NotificationCategory; label: string; sub: string }[] = [
@@ -44,6 +47,7 @@ export default function DepartmentScreen() {
   const [refresh, setRefresh] = useState(0);
   const [search, setSearch] = useState("");
   const [admitOpen, setAdmitOpen] = useState(false);
+  const [admitQrRecordId, setAdmitQrRecordId] = useState("");
   const [scanOpen, setScanOpen] = useState(false);
   const [qrDetail, setQrDetail] = useState<QrPoolItem | null>(null);
   const [cameraPermission, requestCameraPermission] = useCameraPermissions();
@@ -66,7 +70,12 @@ export default function DepartmentScreen() {
     const followUps = listDeptRecords("followup");
     const dueToday = followUps.filter((r) => isToday(String(r.payload.nextFollowUpDate || "")));
     const visitsToday = listDeptRecords("visit_note").filter((r) => isToday(r.createdAt));
-    return { admitted, discharged, pool, notifications, pendingReviews, dueToday, visitsToday };
+    const operations = listDeptRecords("operation");
+    const tasks = listDeptRecords("task").filter((r) => r.payload.status !== "done");
+    const orders = listDeptRecords("order").filter((r) => r.payload.status !== "done");
+    const vitalsToday = listDeptRecords("vitals").filter((r) => isToday(r.createdAt));
+    const transfersToday = listDeptRecords("transfer").filter((r) => isToday(r.createdAt));
+    return { admitted, discharged, pool, notifications, pendingReviews, dueToday, visitsToday, operations, tasks, orders, vitalsToday, transfersToday };
   }, [refresh, user, deptUser]);
 
   const unread = data.notifications.filter((n) => !n.read).length;
@@ -98,8 +107,12 @@ export default function DepartmentScreen() {
       Alert.alert("QR not found", "This QR code is not in the department pool on this phone yet. Sync and try again.");
       return;
     }
-    if (!qr.activePatientId) {
-      Alert.alert(`QR ${qr.number} is free`, "No patient is allotted to this QR right now. Admit a patient and allot this QR.");
+    if (qrScanAction(qr) === "admit") {
+      // Outdoor direct admission: scanning a free QR opens admission
+      // with this QR already allotted.
+      setAdmitQrRecordId(qr.recordId);
+      setAdmitOpen(true);
+      toast(`QR ${qr.number} free — admit patient from outdoor.`, "success");
       return;
     }
     openPatientFile(qr.activePatientId);
@@ -144,6 +157,10 @@ export default function DepartmentScreen() {
           <Text style={styles.title}>Ortho Department</Text>
           <Text style={styles.subtitle}>Digital ward · admitted patients · QR files</Text>
         </View>
+        <Pressable testID="dept-alerts-badge" onPress={() => setSection("Alerts")} style={styles.alertBtn}>
+          <Ionicons name="notifications-outline" size={22} color={colors.brandPrimary} />
+          {unread > 0 && <Text style={styles.badge}>{unread}</Text>}
+        </Pressable>
         <Pressable testID="dept-scan" onPress={startScan} style={styles.scanBtn}>
           <Ionicons name="qr-code-outline" size={20} color={colors.onBrandPrimary} />
           <Text style={styles.scanBtnText}>Scan QR</Text>
@@ -178,14 +195,22 @@ export default function DepartmentScreen() {
               <StatCard label="Unread alerts" value={unread} icon="notifications-outline" onPress={() => setSection("Alerts")} />
               <StatCard label="Follow-ups due today" value={data.dueToday.length} icon="calendar-outline" />
               <StatCard label="Doctor visits today" value={data.visitsToday.length} icon="medkit-outline" />
+              <StatCard label="Operations listed" value={data.operations.length} icon="pulse-outline" onPress={() => setSection("Operations")} />
+              <StatCard label="Pending tasks" value={data.tasks.length} icon="checkbox-outline" onPress={() => setSection("Tasks")} />
+              <StatCard label="Pending orders" value={data.orders.length} icon="clipboard-outline" onPress={() => setSection("Tasks")} />
+              <StatCard label="Vitals recorded today" value={data.vitalsToday.length} icon="heart-outline" />
+              <StatCard label="Transfers today" value={data.transfersToday.length} icon="swap-horizontal-outline" onPress={() => setSection("Ward Board")} />
+              <StatCard label="Discharged total" value={data.discharged.length} icon="exit-outline" onPress={() => setSection("Admitted")} />
             </View>
-            <PrimaryButton title="Admit patient" testID="dept-admit" onPress={() => setAdmitOpen(true)} />
+            <PrimaryButton title="Admit patient (outdoor / ward)" testID="dept-admit" onPress={() => { setAdmitQrRecordId(""); setAdmitOpen(true); }} />
+            <PrimaryButton title="Scan free QR to admit directly" variant="secondary" testID="dept-scan-admit" onPress={startScan} />
             <Text style={styles.sectionTitle}>Admitted patients</Text>
             {data.admitted.length === 0
               ? <EmptyState icon="bed-outline" title="No admitted patients" subtitle="Tap Admit patient to start a digital file." />
               : data.admitted.slice(0, 10).map((a) => (
                 <AdmissionCard key={a.id} admission={a} onPress={() => openPatientFile(a.patientId)} />
               ))}
+            {deptUser.role === "admin" && <DeletePermissionPanel user={deptUser} onChanged={reload} />}
             <NotificationToggles user={deptUser} onChanged={reload} />
           </>
         )}
@@ -222,11 +247,11 @@ export default function DepartmentScreen() {
             />
             <View style={styles.qrGrid}>
               {data.pool.map((q) => (
-                <Pressable key={q.recordId} testID={`dept-qr-${q.number}`} style={styles.qrCard} onPress={() => setQrDetail(q)}>
+                <Pressable key={q.recordId} testID={`dept-qr-${q.number}`} style={styles.qrCard} onPress={() => { if (qrScanAction(q) === "admit") { setAdmitQrRecordId(q.recordId); setAdmitOpen(true); } else setQrDetail(q); }}>
                   <QrView value={qrPayload("reusable", q.code)} size={104} />
                   <Text style={styles.qrTitle}>QR {q.number}</Text>
                   <Text style={[styles.qrStatus, { color: q.activePatientId ? colors.warning : colors.success }]}>
-                    {q.activePatientId ? q.activePatientName : "Free"}
+                    {q.activePatientId ? q.activePatientName : "Free — tap to admit"}
                   </Text>
                 </Pressable>
               ))}
@@ -280,13 +305,81 @@ export default function DepartmentScreen() {
               ))}
           </>
         )}
+        {section === "Ward Board" && (
+          <>
+            <Text style={styles.help}>Live bed / ward board. Tap a patient to open the digital file. Transfer ward/bed from patient file Overview.</Text>
+            {data.admitted.length === 0
+              ? <EmptyState icon="bed-outline" title="No admitted patients" />
+              : [...data.admitted]
+                  .sort((a, b) => `${a.payload.ward} ${a.payload.bed}`.localeCompare(`${b.payload.ward} ${b.payload.bed}`))
+                  .map((a) => (
+                    <Pressable key={a.id} style={styles.card} onPress={() => openPatientFile(a.patientId)}>
+                      <Text style={styles.cardTitle}>{String(a.payload.ward || "Ward")} · Bed {String(a.payload.bed || "—")} {a.payload.qrNumber ? `· QR ${a.payload.qrNumber}` : ""}</Text>
+                      <Text style={styles.cardBody}>{String(a.payload.patientName || "")} · MR {String(a.payload.mrNo || "")}</Text>
+                      <Text style={styles.cardMeta}>{String(a.payload.diagnosis || "")} · Admitted {String(a.payload.admissionDate || "")}</Text>
+                    </Pressable>
+                  ))}
+            <Text style={styles.sectionTitle}>Free QR / beds ready ({data.pool.filter((q) => !q.activePatientId).length})</Text>
+            <View style={styles.chipWrap}>
+              {data.pool.filter((q) => !q.activePatientId).map((q) => (
+                <Pressable key={q.recordId} style={styles.chip} onPress={() => { setAdmitQrRecordId(q.recordId); setAdmitOpen(true); }}>
+                  <Text style={styles.chipText}>QR {q.number} free — admit</Text>
+                </Pressable>
+              ))}
+            </View>
+          </>
+        )}
+
+        {section === "Operations" && (
+          <>
+            <Text style={styles.help}>Operation list from patient files (Operations section). Tap to open file.</Text>
+            {data.operations.length === 0
+              ? <EmptyState icon="pulse-outline" title="No operations listed" subtitle="Add operation from a patient file." />
+              : data.operations.map((r) => (
+                <Pressable key={r.id} style={styles.card} onPress={() => openPatientFile(r.patientId)}>
+                  <Text style={styles.cardTitle}>{r.title} — {String(r.payload.patientName || "")} · MR {String(r.payload.mrNo || "")}</Text>
+                  <Text style={styles.cardBody}>{String(r.payload.operationDate || r.eventDate)} · {String(r.payload.status || "scheduled")}{r.payload.surgeon ? ` · Surgeon ${r.payload.surgeon}` : ""}{r.payload.anesthesia ? ` · ${r.payload.anesthesia}` : ""}</Text>
+                </Pressable>
+              ))}
+          </>
+        )}
+
+        {section === "Tasks" && (
+          <>
+            <Text style={styles.sectionTitle}>Pending tasks ({data.tasks.length})</Text>
+            {data.tasks.length === 0
+              ? <EmptyState icon="checkbox-outline" title="No pending tasks" />
+              : data.tasks.map((r) => (
+                <View key={r.id} style={styles.card}>
+                  <Pressable onPress={() => openPatientFile(r.patientId)}>
+                    <Text style={styles.cardTitle}>{String(r.payload.text || r.summary)}</Text>
+                    <Text style={styles.cardMeta}>{String(r.payload.patientName || "")} · MR {String(r.payload.mrNo || "")}{r.payload.dueDate ? ` · Due ${r.payload.dueDate}` : ""}{r.payload.assignedTo ? ` · ${r.payload.assignedTo}` : ""}</Text>
+                  </Pressable>
+                  <PrimaryButton title="Mark done" variant="secondary" onPress={() => { completeDeptEntry(r.id, deptUser); reload(); }} />
+                </View>
+              ))}
+            <Text style={styles.sectionTitle}>Pending orders ({data.orders.length})</Text>
+            {data.orders.length === 0
+              ? <EmptyState icon="clipboard-outline" title="No pending orders" />
+              : data.orders.map((r) => (
+                <View key={r.id} style={styles.card}>
+                  <Pressable onPress={() => openPatientFile(r.patientId)}>
+                    <Text style={styles.cardTitle}>{r.title}: {String(r.payload.text || r.summary)}</Text>
+                    <Text style={styles.cardMeta}>{String(r.payload.patientName || "")} · MR {String(r.payload.mrNo || "")} · {String(r.payload.priority || "Routine")} · by {r.createdByName}</Text>
+                  </Pressable>
+                  <PrimaryButton title="Mark done" variant="secondary" onPress={() => { completeDeptEntry(r.id, deptUser); reload(); }} />
+                </View>
+              ))}
+          </>
+        )}
       </ScrollView>
 
       {admitOpen ? <AdmitModal
         visible={admitOpen}
         user={deptUser}
+        initialQrRecordId={admitQrRecordId}
         onClose={() => setAdmitOpen(false)}
-        onDone={(patientId) => { setAdmitOpen(false); reload(); openPatientFile(patientId); }}
+        onDone={(patientId) => { setAdmitOpen(false); setAdmitQrRecordId(""); reload(); openPatientFile(patientId); }}
       /> : null}
 
       <Modal visible={!!qrDetail} animationType="slide" onRequestClose={() => setQrDetail(null)}>
@@ -421,8 +514,50 @@ function NotificationToggles({ user, onChanged }: { user: DeptUser; onChanged: (
   );
 }
 
-function AdmitModal({ visible, user, onClose, onDone }: {
-  visible: boolean; user: DeptUser; onClose: () => void; onDone: (patientId: string) => void;
+function DeletePermissionPanel({ user, onChanged }: { user: DeptUser; onChanged: () => void }) {
+  const styles = useStyles();
+  const { colors } = useTheme();
+  const toast = useToast();
+  const approved = deleteApprovedEmails();
+  const users = listDepartmentUsers().filter((u) => u.role !== "admin" && u.email);
+  return (
+    <View>
+      <Text style={styles.sectionTitle}>Delete permission (admin only)</Text>
+      <Text style={styles.help}>
+        Patient record and history can be deleted only by admin. Turn ON only for a user you approve to delete.
+      </Text>
+      {users.length === 0
+        ? <Text style={styles.help}>No other users on this phone yet.</Text>
+        : users.map((u) => {
+          const on = approved.includes(u.email.trim().toLowerCase());
+          return (
+            <View key={u.id} style={styles.toggleRow}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.cardTitle}>{u.name}</Text>
+                <Text style={styles.cardMeta}>{u.email} · {u.role} · delete {on ? "approved" : "not approved"}</Text>
+              </View>
+              <Switch
+                testID={`dept-delete-perm-${u.id}`}
+                value={on}
+                trackColor={{ false: colors.border, true: colors.brandPrimary }}
+                onValueChange={(value) => {
+                  try {
+                    setDeletePermission({ email: u.email, name: u.name, approved: value, user });
+                    toast(value ? `${u.name} approved to delete.` : `${u.name} delete approval removed.`, "success");
+                    onChanged();
+                  } catch (e: any) { toast(String(e?.message || "Failed."), "error"); }
+                }}
+              />
+            </View>
+          );
+        })}
+    </View>
+  );
+}
+
+function AdmitModal({ visible, user, initialQrRecordId, onClose, onDone }: {
+  visible: boolean; user: DeptUser; initialQrRecordId?: string;
+  onClose: () => void; onDone: (patientId: string) => void;
 }) {
   const styles = useStyles();
   const insets = useSafeAreaInsets();
@@ -433,14 +568,20 @@ function AdmitModal({ visible, user, onClose, onDone }: {
   const [bed, setBed] = useState("");
   const [diagnosis, setDiagnosis] = useState("");
   const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
-  const [qrRecordId, setQrRecordId] = useState("");
+  const [qrRecordId, setQrRecordId] = useState(initialQrRecordId || "");
+  const [newName, setNewName] = useState("");
+  const [newMr, setNewMr] = useState("");
+  const [source, setSource] = useState("Outdoor");
+  const [pen, setPen] = useState<Stroke[]>([]);
   const patients = useMemo(() => (visible ? listPatientsForDepartment(search).slice(0, 30) : []), [visible, search]);
   const freeQrs = useMemo(() => (visible ? listQrPool().filter((q) => !q.activePatientId) : []), [visible]);
 
   const submit = () => {
-    if (!patient) { toast("Select a patient first.", "error"); return; }
+    const dateError = validateFormDate(date, { required: true, label: "Admission date", notAfter: todayIso() });
+    if (dateError) { toast(dateError, "error"); return; }
+    if (!patient) { toast("Select a patient, or write new outdoor patient name below.", "error"); return; }
     try {
-      admitPatient({ patient, ward, bed, diagnosis, admissionDate: date, qrRecordId: qrRecordId || undefined, user });
+      admitPatient({ patient, ward: ward || source, bed, diagnosis, admissionDate: date, qrRecordId: qrRecordId || undefined, penStrokes: pen, source, user } as any);
       toast(`${patient.name} admitted.`, "success");
       onDone(patient.id);
     } catch (error: any) {
@@ -453,7 +594,28 @@ function AdmitModal({ visible, user, onClose, onDone }: {
       <View style={[styles.modal, { paddingTop: insets.top + spacing.lg }]}>
         <Text style={styles.title}>Admit patient</Text>
         <ScrollView contentContainerStyle={{ paddingBottom: insets.bottom + spacing.xxl }}>
+          <Text style={styles.help}>{initialQrRecordId ? "QR scanned/tapped — this QR will be allotted to the patient you admit now." : "Admit from outdoor or ward. Scan/tap a free QR to allot it directly."}</Text>
+          <View style={styles.chipWrap}>
+            {["Outdoor", "Emergency", "Ward", "Referral"].map((src) => (
+              <Pressable key={src} style={[styles.chip, source === src && styles.chipActive]} onPress={() => setSource(src)}>
+                <Text style={[styles.chipText, source === src && styles.chipTextActive]}>{src}</Text>
+              </Pressable>
+            ))}
+          </View>
           <Field label="Search patient (name or MR)" value={search} onChangeText={setSearch} testID="dept-admit-search" />
+          {!patient && (
+            <View style={styles.card}>
+              <Text style={styles.cardTitle}>New outdoor patient (not in logbook yet)</Text>
+              <Field label="Patient name" value={newName} onChangeText={setNewName} testID="dept-admit-new-name" />
+              <Field label="MR number (blank = auto)" value={newMr} onChangeText={setNewMr} testID="dept-admit-new-mr" />
+              <PrimaryButton title="Create and select patient" variant="secondary" testID="dept-admit-create" onPress={() => {
+                try {
+                  const created = createOutdoorPatient({ name: newName, mrNo: newMr, diagnosis, user });
+                  setPatient(created); toast(`${created.name} created. Now admit.`, "success");
+                } catch (e: any) { toast(String(e?.message || "Could not create patient."), "error"); }
+              }} />
+            </View>
+          )}
           {!patient && patients.map((p) => (
             <Pressable key={p.id} style={styles.card} onPress={() => { setPatient(p); setDiagnosis(p.diagnosis); }}>
               <Text style={styles.cardTitle}>{p.name} · MR {p.mrNo}</Text>
@@ -490,6 +652,7 @@ function AdmitModal({ visible, user, onClose, onDone }: {
                     ))}
                   </View>
                 )}
+              <PenField label="Admission pen writing" strokes={pen} onChange={setPen} />
               <PrimaryButton title="Admit and open digital file" testID="dept-admit-submit" onPress={submit} />
             </>
           )}
@@ -505,6 +668,12 @@ const useStyles = makeStyles((colors) => ({
   header: { flexDirection: "row", alignItems: "center", paddingHorizontal: spacing.lg, gap: spacing.md },
   title: { fontFamily: fontFamily.bold, fontSize: fontSize.xl, color: colors.onSurface },
   subtitle: { fontFamily: fontFamily.regular, fontSize: fontSize.sm, color: colors.muted },
+  alertBtn: { position: "relative", padding: spacing.sm },
+  badge: {
+    position: "absolute", top: 0, right: 0, minWidth: 18, textAlign: "center",
+    backgroundColor: colors.error, color: "#FFFFFF", borderRadius: 9,
+    fontFamily: fontFamily.bold, fontSize: 11, overflow: "hidden",
+  },
   scanBtn: {
     flexDirection: "row", alignItems: "center", gap: spacing.xs,
     backgroundColor: colors.brandPrimary, borderRadius: radius.pill,

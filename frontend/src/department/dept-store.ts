@@ -10,7 +10,7 @@
 import * as Crypto from "expo-crypto";
 import { db, initializeDatabase } from "@/src/db/database";
 import {
-  canAllotQr,
+  canAllotQr, canDeleteRecords, resolveDoctorRecipient, validateFormDate, todayIso,
   dcConversionIsValid,
   normalizePrefs,
   notificationVisibleTo,
@@ -269,6 +269,8 @@ export function admitPatient(input: {
       qrCode: qr?.code || "",
       preOp: "",
       postOp: "",
+      penStrokes: (input as any).penStrokes || [],
+      admissionSource: (input as any).source || "",
     },
     user: input.user,
   });
@@ -299,7 +301,7 @@ export function admitPatient(input: {
   return { admission, qr };
 }
 
-export function updateAdmissionSection(admissionId: string, section: "preOp" | "postOp", text: string, user: DeptUser) {
+export function updateAdmissionSection(admissionId: string, section: "preOp" | "postOp", text: string, user: DeptUser, penStrokes?: any[]) {
   const admission = getDeptRecord(admissionId);
   if (!admission) throw new Error("Admission not found.");
   return updateRecord(admissionId, { payload: { ...admission.payload, [section]: text } }, user);
@@ -337,7 +339,8 @@ export function dischargePatient(input: {
       advice: input.advice.trim(),
       followUpDate: input.followUpDate.trim(),
       medicines: input.medicines.trim(),
-      dcCode,
+      dcCode, penStrokes: (input as any).penStrokes || [],
+      dcOptions: (input as any).dcOptions || {},
       reusableQrCode: reusableCode,
       reusableQrNumber: Number(admission.payload.qrNumber) || 0,
     },
@@ -384,7 +387,7 @@ export function addVisitNote(input: {
     kind: "visit_note",
     title: input.noteType || "Doctor visit",
     summary: input.text.trim(),
-    payload: { noteType: input.noteType, text: input.text.trim(), advice: input.advice.trim(), patientName: input.patient.name, mrNo: input.patient.mrNo },
+    payload: { noteType: input.noteType, text: input.text.trim(), advice: input.advice.trim(), penStrokes: (input as any).penStrokes || [], patientName: input.patient.name, mrNo: input.patient.mrNo },
     user: input.user,
   });
   notify({
@@ -437,6 +440,7 @@ export function addLabReport(input: {
       // The report image itself lives with the patient pictures (Drive PDF
       // only, never in backups); this flag records that one was attached.
       photoAdded: input.photoAdded,
+      penStrokes: (input as any).penStrokes || [],
       patientName: input.patient.name,
       mrNo: input.patient.mrNo,
     },
@@ -471,7 +475,7 @@ export function addDosage(input: {
     payload: {
       drug: input.drug.trim(), dose: input.dose.trim(), route: input.route.trim(),
       frequency: input.frequency.trim(), instructions: input.instructions.trim(),
-      startedAt: nowIso(), stoppedAt: "", stoppedByName: "",
+      startedAt: nowIso(), stoppedAt: "", stoppedByName: "", penStrokes: (input as any).penStrokes || [],
       patientName: input.patient.name, mrNo: input.patient.mrNo,
     },
     user: input.user,
@@ -489,8 +493,20 @@ export function stopDosage(recordId: string, user: DeptUser) {
 // ------------------------------------------------------------------ reviews
 export function requestReview(input: {
   patient: DeptPatient; reviewType: string; doctorName: string;
-  doctorEmail: string; requestText: string; user: DeptUser;
+  doctorEmail: string; requestText: string; user: DeptUser; penStrokes?: any[];
 }): DeptRecord {
+  // Fix for "selected doctor not notified": a name-only selection
+  // ("Dr ab rehman", empty email field) must resolve to that doctor's
+  // login email, and a review must never save silently without a
+  // notification recipient.
+  const recipient = resolveDoctorRecipient(
+    { doctorName: input.doctorName, doctorEmail: input.doctorEmail },
+    listDepartmentUsers(),
+  );
+  if (!recipient) {
+    throw new Error("Select the doctor from the list or write the doctor's app login email, so the review notification reaches them.");
+  }
+  input = { ...input, doctorName: recipient.name, doctorEmail: recipient.email };
   const record = insertRecord({
     patientId: input.patient.id,
     kind: "review",
@@ -510,10 +526,10 @@ export function requestReview(input: {
     },
     user: input.user,
   });
-  if (input.doctorEmail.trim()) {
+  {
     notify({
       category: "review",
-      audience: { type: "user", email: input.doctorEmail.trim().toLowerCase() },
+      audience: { type: "user", email: input.doctorEmail.trim().toLowerCase(), name: input.doctorName.trim() },
       title: `${input.reviewType} requested`,
       body: `${input.user.name} requested ${input.reviewType} for ${input.patient.name} (MR ${input.patient.mrNo}).`,
       patientId: input.patient.id,
@@ -613,6 +629,7 @@ export function listNotificationsFor(user: DeptUser): (DeptRecord & { read: bool
       senderEmail: r.payload.senderEmail || r.createdByEmail,
       viewerEmail: user.email,
       viewerRole: user.role,
+      viewerName: user.name,
       prefs,
     }))
     .map((r) => ({ ...r, read: readIds.has(r.id) }));
@@ -634,4 +651,200 @@ export function markNotificationsRead(user: DeptUser, ids: string[]) {
       user,
     });
   }
+}
+
+// ------------------------------------------- professional upgrade additions
+// New kinds ride the same dept_records table, so they sync between phones
+// and are included in Drive master/Changes/phone backups automatically
+// (backup manifest guard enumerates the table). No image bytes anywhere;
+// pen writing is small normalized stroke data.
+export const DEPT_KINDS = [
+  "admission", "qr_pool", "discharge", "visit_note", "followup", "lab_report",
+  "review", "dosage", "notification", "notification_pref", "notification_read",
+  "vitals", "order", "task", "transfer", "operation", "delete_permission",
+] as const;
+
+export function addDeptEntry(input: {
+  patient: DeptPatient; kind: string; title: string; summary?: string;
+  eventDate?: string; payload?: Record<string, any>; user: DeptUser;
+}): DeptRecord {
+  return insertRecord({
+    patientId: input.patient.id, kind: input.kind, title: input.title, eventDate: input.eventDate,
+    summary: input.summary || "",
+    payload: { ...(input.payload || {}), patientName: input.patient.name, mrNo: input.patient.mrNo },
+    user: input.user,
+  });
+}
+
+export function addVitals(input: {
+  patient: DeptPatient; bp: string; pulse: string; temp: string; spo2: string;
+  respiratoryRate: string; painScore: string; note: string; penStrokes?: any[]; user: DeptUser;
+}): DeptRecord {
+  return addDeptEntry({
+    patient: input.patient, kind: "vitals", title: "Vitals",
+    summary: [input.bp && `BP ${input.bp}`, input.pulse && `Pulse ${input.pulse}`,
+      input.temp && `Temp ${input.temp}`, input.spo2 && `SpO2 ${input.spo2}%`].filter(Boolean).join(" · "),
+    payload: { ...input, patient: undefined, user: undefined }, user: input.user,
+  });
+}
+
+export function addOrder(input: {
+  patient: DeptPatient; orderType: string; text: string; priority: string;
+  penStrokes?: any[]; user: DeptUser;
+}): DeptRecord {
+  const record = addDeptEntry({
+    patient: input.patient, kind: "order", title: input.orderType || "Order",
+    summary: input.text.trim(),
+    payload: { orderType: input.orderType, text: input.text.trim(), priority: input.priority, status: "pending", penStrokes: input.penStrokes || [] },
+    user: input.user,
+  });
+  notify({
+    category: "visit", audience: { type: "all_doctors" },
+    title: `New order — ${input.patient.name}`,
+    body: `${input.user.name}: ${input.text.trim().slice(0, 140)}`,
+    patientId: input.patient.id, user: input.user,
+  });
+  return record;
+}
+
+export function completeDeptEntry(recordId: string, user: DeptUser) {
+  const record = getDeptRecord(recordId);
+  if (!record) throw new Error("Record not found.");
+  return updateRecord(recordId, {
+    payload: { ...record.payload, status: "done", doneAt: nowIso(), doneByName: user.name },
+  }, user);
+}
+
+export function addTask(input: {
+  patient: DeptPatient; text: string; dueDate: string; assignedTo: string;
+  penStrokes?: any[]; user: DeptUser;
+}): DeptRecord {
+  const err = validateFormDate(input.dueDate, { label: "Task due date", notBefore: todayIso() });
+  if (err) throw new Error(err);
+  return addDeptEntry({
+    patient: input.patient, kind: "task", title: "Task", summary: input.text.trim(),
+    payload: { text: input.text.trim(), dueDate: input.dueDate, assignedTo: input.assignedTo, status: "pending", penStrokes: input.penStrokes || [] },
+    user: input.user,
+  });
+}
+
+export function addOperation(input: {
+  patient: DeptPatient; procedure: string; operationDate: string; surgeon: string;
+  anesthesia: string; status: string; penStrokes?: any[]; user: DeptUser;
+}): DeptRecord {
+  const err = validateFormDate(input.operationDate, { required: true, label: "Operation date" });
+  if (err) throw new Error(err);
+  return addDeptEntry({
+    patient: input.patient, kind: "operation", title: input.procedure.trim() || "Operation",
+    eventDate: input.operationDate, summary: input.status,
+    payload: {
+      procedure: input.procedure.trim(), operationDate: input.operationDate,
+      surgeon: input.surgeon.trim(), anesthesia: input.anesthesia.trim(),
+      status: input.status || "scheduled", penStrokes: input.penStrokes || [],
+    },
+    user: input.user,
+  });
+}
+
+export function transferPatient(input: {
+  admissionId: string; ward: string; bed: string; reason: string; user: DeptUser;
+}): DeptRecord {
+  const admission = getDeptRecord(input.admissionId);
+  if (!admission || admission.payload.status !== "admitted") throw new Error("This admission is not active.");
+  const from = `${admission.payload.ward || ""} ${admission.payload.bed ? `Bed ${admission.payload.bed}` : ""}`.trim();
+  updateRecord(admission.id, {
+    payload: { ...admission.payload, ward: input.ward.trim(), bed: input.bed.trim() },
+  }, input.user);
+  return insertRecord({
+    patientId: admission.patientId, kind: "transfer", title: "Ward / bed transfer",
+    summary: `${from} → ${input.ward} ${input.bed ? `Bed ${input.bed}` : ""}`,
+    payload: {
+      from, toWard: input.ward.trim(), toBed: input.bed.trim(), reason: input.reason.trim(),
+      patientName: admission.payload.patientName || "", mrNo: admission.payload.mrNo || "",
+    },
+    user: input.user,
+  });
+}
+
+// ------------------------------------------------------- delete permission
+// Admin-only by default. Admin can approve a named user (by login email);
+// the approval is a synced dept record, backed up to Drive like all data.
+// No login/auth/invitation behaviour is changed.
+export function deleteApprovedEmails(): string[] {
+  return listDeptRecords("delete_permission")
+    .filter((r) => r.payload.approved === true)
+    .map((r) => String(r.payload.email || "").trim().toLowerCase())
+    .filter(Boolean);
+}
+
+export function userCanDelete(user: DeptUser): boolean {
+  return canDeleteRecords({
+    role: user.role,
+    deleteApproved: deleteApprovedEmails().includes(user.email.trim().toLowerCase()),
+  });
+}
+
+export function setDeletePermission(input: {
+  email: string; name: string; approved: boolean; user: DeptUser;
+}) {
+  if (String(input.user.role || "").toLowerCase() !== "admin") {
+    throw new Error("Only admin can approve delete permission.");
+  }
+  const email = input.email.trim().toLowerCase();
+  const existing = listDeptRecords("delete_permission")
+    .find((r) => String(r.payload.email || "").trim().toLowerCase() === email);
+  if (existing) {
+    return updateRecord(existing.id, {
+      payload: { email, name: input.name, approved: input.approved, approvedByName: input.user.name },
+    }, input.user);
+  }
+  return insertRecord({
+    kind: "delete_permission", title: `Delete permission — ${input.name || email}`,
+    payload: { email, name: input.name, approved: input.approved, approvedByName: input.user.name },
+    user: input.user,
+  });
+}
+
+/** Soft-delete a department history record; admin/approved only. */
+export function deleteDeptRecord(recordId: string, user: DeptUser) {
+  if (!userCanDelete(user)) {
+    throw new Error("Only admin can delete patient record/history. Ask admin to approve delete permission for you.");
+  }
+  initializeDatabase();
+  db.runSync("UPDATE dept_records SET deleted_at=?, updated_at=?, updated_by=? WHERE id=?",
+    [nowIso(), nowIso(), user.id, recordId]);
+}
+
+/**
+ * Outdoor direct admission: create a minimal logbook patient on the spot
+ * (name + MR) so a free QR scanned/tapped at outdoor can admit immediately.
+ * Full details can be edited later in the patient record.
+ */
+export function createOutdoorPatient(input: {
+  name: string; mrNo: string; gender?: string; age?: string; diagnosis?: string; user: DeptUser;
+}): DeptPatient {
+  initializeDatabase();
+  const name = input.name.trim();
+  if (!name) throw new Error("Write patient name for outdoor admission.");
+  const mrNo = input.mrNo.trim() || `OPD-${Date.now().toString().slice(-6)}`;
+  const existing = db.getFirstSync<any>("SELECT id FROM patients WHERE mr_no=? LIMIT 1", [mrNo]);
+  if (existing) {
+    const found = getPatientForDepartment(String(existing.id));
+    if (found) return found;
+  }
+  const id = Crypto.randomUUID();
+  const at = nowIso();
+  const columns = db.getAllSync<any>("PRAGMA table_info(patients)").map((c: any) => String(c.name));
+  const values: Record<string, any> = {
+    id, mr_no: mrNo, name, gender: input.gender || "", age: input.age || "",
+    diagnosis: input.diagnosis || "", procedure: "", date: today(),
+    created_at: at, updated_at: at, created_by: input.user.id,
+    created_by_name: input.user.name, photos_json: "[]", photo_uri: "",
+  };
+  const cols = Object.keys(values).filter((c) => columns.includes(c));
+  db.runSync(
+    `INSERT INTO patients (${cols.join(",")}) VALUES (${cols.map(() => "?").join(",")})`,
+    cols.map((c) => values[c]),
+  );
+  return getPatientForDepartment(id)!;
 }

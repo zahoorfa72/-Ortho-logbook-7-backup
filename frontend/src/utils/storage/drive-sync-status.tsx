@@ -34,7 +34,7 @@ export function DriveSyncIndicator() {
   const { width, height } = useWindowDimensions();
   // Created once via state initializers (not ref reads during render) so
   // the pill can be dragged; the values never change after first render.
-  const [position] = useState(() => new Animated.ValueXY({ x: Math.max(8, width - 260), y: 48 }));
+  const [position] = useState(() => new Animated.ValueXY({ x: Math.max(8, width - 260), y: Math.max(120, height - 168) })) // bottom area, never covers header/tabs;
   const [panResponder] = useState(() => PanResponder.create({
     onStartShouldSetPanResponder: () => true,
     onMoveShouldSetPanResponder: (_, gesture) => Math.abs(gesture.dx) > 3 || Math.abs(gesture.dy) > 3,

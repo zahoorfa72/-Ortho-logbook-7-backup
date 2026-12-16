@@ -35,6 +35,8 @@ import { Field } from "@/src/components/Field";
 import { PrimaryButton } from "@/src/components/PrimaryButton";
 import { Segmented } from "@/src/components/Segmented";
 import { useToast } from "@/src/components/toast";
+import { PenField, type Stroke } from "@/src/components/PenPad";
+import { addFollowUp, getPatientForDepartment } from "@/src/department/dept-store";
 import { uniqueTempName } from "@/src/utils/unique-temp-name";
 import { formatInventoryLabel } from "@/src/utils/inventory-label";
 import { removeDuplicateProcedureAliases } from "@/src/utils/procedure-names";
@@ -81,6 +83,7 @@ export default function PatientForm() {
   const { id, downloadDriveImages } = useLocalSearchParams<{ id?: string; downloadDriveImages?: string }>();
   const isEdit = !!id;
   const [implantSearch, setImplantSearch] = useState("");
+  const [penNote, setPenNote] = useState<Stroke[]>([]);
 
   const { data: patientsRaw } = useQuery<Patient[]>({ queryKey: ["patients"], queryFn: () => api.get("/patients") });
   // Legacy backups and older API deployments can contain null rows. Normalize at
@@ -2838,6 +2841,17 @@ export default function PatientForm() {
         </GestureHandlerRootView>
       </Modal>
 
+      <View style={{ paddingHorizontal: spacing.lg, paddingBottom: spacing.sm }}>
+        <PenField label="Patient record pen note" strokes={penNote} onChange={setPenNote} testID="patient-pen-note" />
+        {penNote.length > 0 && !!p.id && (
+          <PrimaryButton title="Save pen note to patient timeline" variant="secondary" onPress={() => {
+            const deptPatient = getPatientForDepartment(String(p.id));
+            if (!deptPatient || !user) return;
+            addFollowUp({ patient: deptPatient, text: "Pen note (patient record)", strokes: penNote, nextFollowUpDate: "", user: { id: user.id, email: user.email || "", name: user.name || "User", role: user.role || "staff" } });
+            setPenNote([]);
+          }} />
+        )}
+      </View>
       <View style={[styles.footer, { paddingBottom: insets.bottom + spacing.md }]}>
         {canEditCurrentPatient ? (
           <PrimaryButton title={isEdit ? "Update Record" : "Save Record"} onPress={onSave} testID="save-patient-button" loading={save.isPending} />
