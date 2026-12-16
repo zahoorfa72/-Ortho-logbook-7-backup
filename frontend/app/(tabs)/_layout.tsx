@@ -21,8 +21,13 @@ export default function TabsLayout() {
           <NativeTabs.Trigger.Icon sf="list.bullet.rectangle" />
           <NativeTabs.Trigger.Label>Logbook</NativeTabs.Trigger.Label>
         </NativeTabs.Trigger>
+        <NativeTabs.Trigger name="department">
+          <NativeTabs.Trigger.Icon sf="building.2.fill" />
+          <NativeTabs.Trigger.Label>Department</NativeTabs.Trigger.Label>
+        </NativeTabs.Trigger>
         {fullApp ? (
           <>
+      <Tabs.Screen name="department" options={{ title: "Department", tabBarIcon: ({ color, size, focused }) => (<Ionicons name={focused ? "business" : "business-outline"} size={size} color={color} />) }} />
             <NativeTabs.Trigger name="inventory">
               <NativeTabs.Trigger.Icon sf="shippingbox.fill" />
               <NativeTabs.Trigger.Label>Inventory</NativeTabs.Trigger.Label>
@@ -42,10 +47,6 @@ export default function TabsLayout() {
             <NativeTabs.Trigger name="lab-trends">
               <NativeTabs.Trigger.Icon sf="chart.xyaxis.line" />
               <NativeTabs.Trigger.Label>Lab Trends</NativeTabs.Trigger.Label>
-            </NativeTabs.Trigger>
-            <NativeTabs.Trigger name="intelligence">
-              <NativeTabs.Trigger.Icon sf="brain.head.profile" />
-              <NativeTabs.Trigger.Label>Intelligence</NativeTabs.Trigger.Label>
             </NativeTabs.Trigger>
           </>
         ) : null}
@@ -84,7 +85,6 @@ export default function TabsLayout() {
       <Tabs.Screen name="procedures" options={{ href: fullApp ? undefined : null, title: "Procedures", tabBarIcon: ({ color, size, focused }) => (<Ionicons name={focused ? "medkit" : "medkit-outline"} size={size} color={color} />) }} />
       <Tabs.Screen name="stats" options={{ href: fullApp ? undefined : null, title: "Stats", tabBarIcon: ({ color, size, focused }) => (<Ionicons name={focused ? "stats-chart" : "stats-chart-outline"} size={size} color={color} />) }} />
       <Tabs.Screen name="lab-trends" options={{ href: fullApp ? undefined : null, title: "Lab Trends", tabBarIcon: ({ color, size, focused }) => (<Ionicons name={focused ? "analytics" : "analytics-outline"} size={size} color={color} />) }} />
-      <Tabs.Screen name="intelligence" options={{ href: fullApp ? undefined : null, title: "Intelligence", tabBarIcon: ({ color, size, focused }) => (<Ionicons name={focused ? "medkit" : "medkit-outline"} size={size} color={color} />) }} />
     </Tabs>
   );
 }

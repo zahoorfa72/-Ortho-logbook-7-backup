@@ -152,6 +152,7 @@ export default function RootLayout() {
                     <Stack.Screen name="forgot-password" />
                     <Stack.Screen name="user-management" />
                     <Stack.Screen name="patient-history" />
+                    <Stack.Screen name="patient-file" />
                     <Stack.Screen name="(tabs)" />
 
                     <Stack.Screen

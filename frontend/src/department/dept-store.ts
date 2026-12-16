@@ -1,0 +1,637 @@
+// Digital orthopaedic department data layer.
+//
+// One generic synced table, dept_records (kind + payload_json), mirrors the
+// existing ortho_intelligence_records pattern: rows sync between phones as
+// Supabase records (no storage, no image bytes) and are included in Drive
+// backups without patient pictures. Append-only clinical entries (visit
+// notes, follow-ups, labs, notifications) are never edited in place; state
+// changes (QR allotment, review reply, dosage stop, discharge) update the
+// owning record and keep their history inside the payload.
+import * as Crypto from "expo-crypto";
+import { db, initializeDatabase } from "@/src/db/database";
+import {
+  canAllotQr,
+  dcConversionIsValid,
+  normalizePrefs,
+  notificationVisibleTo,
+  poolNumbersToGenerate,
+  QR_POOL_SIZE,
+  type NotificationAudience,
+  type NotificationCategory,
+  type NotificationPrefs,
+} from "@/src/department/dept-logic";
+
+export type DeptUser = { id: string; email: string; name: string; role: string };
+
+export type DeptRecord = {
+  id: string;
+  patientId: string;
+  kind: string;
+  title: string;
+  eventDate: string;
+  summary: string;
+  payload: Record<string, any>;
+  createdAt: string;
+  createdBy: string;
+  createdByName: string;
+  createdByEmail: string;
+  createdByRole: string;
+  updatedAt: string;
+};
+
+const nowIso = () => new Date().toISOString();
+const today = () => nowIso().slice(0, 10);
+
+function parsePayload(raw: any): Record<string, any> {
+  try {
+    const value = JSON.parse(String(raw || "{}"));
+    return value && typeof value === "object" && !Array.isArray(value) ? value : {};
+  } catch {
+    return {};
+  }
+}
+
+function toRecord(row: any): DeptRecord {
+  return {
+    id: String(row.id),
+    patientId: String(row.patient_id || ""),
+    kind: String(row.kind || ""),
+    title: String(row.title || ""),
+    eventDate: String(row.event_date || ""),
+    summary: String(row.summary || ""),
+    payload: parsePayload(row.payload_json),
+    createdAt: String(row.created_at || ""),
+    createdBy: String(row.created_by || ""),
+    createdByName: String(row.created_by_name || ""),
+    createdByEmail: String(row.created_by_email || ""),
+    createdByRole: String(row.created_by_role || ""),
+    updatedAt: String(row.updated_at || ""),
+  };
+}
+
+export function listDeptRecords(kind?: string, patientId?: string): DeptRecord[] {
+  initializeDatabase();
+  const where: string[] = ["deleted_at IS NULL"];
+  const args: string[] = [];
+  if (kind) { where.push("kind=?"); args.push(kind); }
+  if (patientId) { where.push("patient_id=?"); args.push(patientId); }
+  return db.getAllSync<any>(
+    `SELECT * FROM dept_records WHERE ${where.join(" AND ")} ORDER BY event_date DESC, created_at DESC`,
+    args,
+  ).map(toRecord);
+}
+
+export function getDeptRecord(id: string): DeptRecord | null {
+  initializeDatabase();
+  const row = db.getFirstSync<any>("SELECT * FROM dept_records WHERE id=? AND deleted_at IS NULL LIMIT 1", [id]);
+  return row ? toRecord(row) : null;
+}
+
+function insertRecord(input: {
+  patientId?: string; kind: string; title: string; eventDate?: string;
+  summary?: string; payload?: Record<string, any>; user: DeptUser;
+}): DeptRecord {
+  initializeDatabase();
+  const id = Crypto.randomUUID();
+  const at = nowIso();
+  db.runSync(
+    `INSERT INTO dept_records
+     (id,patient_id,kind,title,event_date,summary,payload_json,created_at,created_by,created_by_name,created_by_email,created_by_role,updated_at,updated_by,deleted_at)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL)`,
+    [
+      id, input.patientId || "", input.kind, input.title, input.eventDate || today(),
+      input.summary || "", JSON.stringify(input.payload || {}), at,
+      input.user.id, input.user.name, input.user.email, input.user.role, at, input.user.id,
+    ],
+  );
+  return getDeptRecord(id)!;
+}
+
+function updateRecord(id: string, patch: { title?: string; summary?: string; eventDate?: string; payload?: Record<string, any> }, user: DeptUser): DeptRecord | null {
+  const current = getDeptRecord(id);
+  if (!current) return null;
+  db.runSync(
+    "UPDATE dept_records SET title=?, summary=?, event_date=?, payload_json=?, updated_at=?, updated_by=? WHERE id=?",
+    [
+      patch.title ?? current.title,
+      patch.summary ?? current.summary,
+      patch.eventDate ?? current.eventDate,
+      JSON.stringify(patch.payload ?? current.payload),
+      nowIso(), user.id, id,
+    ],
+  );
+  return getDeptRecord(id);
+}
+
+// ---------------------------------------------------------------- patients
+export type DeptPatient = {
+  id: string; mrNo: string; name: string; gender: string; age: string;
+  diagnosis: string; procedure: string; date: string; photos: string[];
+};
+
+export function listPatientsForDepartment(search = ""): DeptPatient[] {
+  initializeDatabase();
+  const term = `%${search.trim()}%`;
+  const rows = db.getAllSync<any>(
+    `SELECT id,mr_no,name,gender,age,diagnosis,procedure,date,photos_json,photo_uri
+     FROM patients WHERE name LIKE ? OR mr_no LIKE ? ORDER BY date DESC, created_at DESC LIMIT 200`,
+    [term, term],
+  );
+  return rows.map((r: any) => {
+    let photos: string[] = [];
+    try { const parsed = JSON.parse(String(r.photos_json || "[]")); if (Array.isArray(parsed)) photos = parsed.filter((x: any) => typeof x === "string" && x); } catch {}
+    if (!photos.length && r.photo_uri) photos = [String(r.photo_uri)];
+    return {
+      id: String(r.id), mrNo: String(r.mr_no || ""), name: String(r.name || ""),
+      gender: String(r.gender || ""), age: String(r.age || ""),
+      diagnosis: String(r.diagnosis || ""), procedure: String(r.procedure || ""),
+      date: String(r.date || ""), photos,
+    };
+  });
+}
+
+export function getPatientForDepartment(patientId: string): DeptPatient | null {
+  return listPatientsForDepartment("").find((p) => p.id === patientId) ||
+    (() => {
+      initializeDatabase();
+      const r = db.getFirstSync<any>(
+        "SELECT id,mr_no,name,gender,age,diagnosis,procedure,date,photos_json,photo_uri FROM patients WHERE id=? LIMIT 1",
+        [patientId],
+      );
+      if (!r) return null;
+      let photos: string[] = [];
+      try { const parsed = JSON.parse(String(r.photos_json || "[]")); if (Array.isArray(parsed)) photos = parsed.filter((x: any) => typeof x === "string" && x); } catch {}
+      if (!photos.length && r.photo_uri) photos = [String(r.photo_uri)];
+      return {
+        id: String(r.id), mrNo: String(r.mr_no || ""), name: String(r.name || ""),
+        gender: String(r.gender || ""), age: String(r.age || ""),
+        diagnosis: String(r.diagnosis || ""), procedure: String(r.procedure || ""),
+        date: String(r.date || ""), photos,
+      };
+    })();
+}
+
+export function listDepartmentUsers(): { id: string; email: string; name: string; role: string }[] {
+  initializeDatabase();
+  return db.getAllSync<any>(
+    "SELECT id,email,name,role FROM users WHERE disabled=0 ORDER BY name COLLATE NOCASE",
+  ).map((r: any) => ({ id: String(r.id), email: String(r.email || ""), name: String(r.name || ""), role: String(r.role || "") }));
+}
+
+// ------------------------------------------------------------------- QR pool
+export type QrPoolItem = {
+  recordId: string; number: number; code: string;
+  activePatientId: string; activePatientName: string; activeAdmissionId: string;
+  history: any[];
+};
+
+function shortCode(prefix: string): string {
+  return `${prefix}-${Crypto.randomUUID().replace(/-/g, "").slice(0, 10).toUpperCase()}`;
+}
+
+export function ensureQrPool(user: DeptUser, poolSize: number = QR_POOL_SIZE): QrPoolItem[] {
+  const existing = listDeptRecords("qr_pool");
+  const numbers = existing.map((r) => Number(r.payload.number) || 0);
+  for (const number of poolNumbersToGenerate(numbers, poolSize)) {
+    insertRecord({
+      kind: "qr_pool",
+      title: `QR ${number}`,
+      payload: { number, code: shortCode(`QR${String(number).padStart(2, "0")}`), activePatientId: "", activePatientName: "", activeAdmissionId: "", history: [] },
+      user,
+    });
+  }
+  return listQrPool();
+}
+
+export function listQrPool(): QrPoolItem[] {
+  return listDeptRecords("qr_pool")
+    .map((r) => ({
+      recordId: r.id,
+      number: Number(r.payload.number) || 0,
+      code: String(r.payload.code || ""),
+      activePatientId: String(r.payload.activePatientId || ""),
+      activePatientName: String(r.payload.activePatientName || ""),
+      activeAdmissionId: String(r.payload.activeAdmissionId || ""),
+      history: Array.isArray(r.payload.history) ? r.payload.history : [],
+    }))
+    .sort((a, b) => a.number - b.number);
+}
+
+export function findQrByCode(code: string): QrPoolItem | null {
+  return listQrPool().find((q) => q.code === code) || null;
+}
+
+export function findDcByCode(code: string): DeptRecord | null {
+  return listDeptRecords("discharge").find((r) => String(r.payload.dcCode || "") === code) || null;
+}
+
+// --------------------------------------------------------------- admissions
+export function activeAdmissionForPatient(patientId: string): DeptRecord | null {
+  return listDeptRecords("admission", patientId).find((r) => r.payload.status === "admitted") || null;
+}
+
+export function listAdmissions(status?: "admitted" | "discharged"): DeptRecord[] {
+  const all = listDeptRecords("admission");
+  return status ? all.filter((r) => r.payload.status === status) : all;
+}
+
+export function admitPatient(input: {
+  patient: DeptPatient; ward: string; bed: string; diagnosis: string;
+  admissionDate: string; qrRecordId?: string; user: DeptUser;
+}): { admission: DeptRecord; qr: QrPoolItem | null } {
+  if (activeAdmissionForPatient(input.patient.id)) {
+    throw new Error("This patient is already admitted.");
+  }
+  let qr: QrPoolItem | null = null;
+  if (input.qrRecordId) {
+    qr = listQrPool().find((q) => q.recordId === input.qrRecordId) || null;
+    if (!qr) throw new Error("QR code not found.");
+    if (!canAllotQr(qr.activePatientId)) {
+      throw new Error(`QR ${qr.number} is already allotted to ${qr.activePatientName || "another patient"}. It can be reused only after that patient is discharged.`);
+    }
+  }
+  const admission = insertRecord({
+    patientId: input.patient.id,
+    kind: "admission",
+    title: `Admission — ${input.patient.name}`,
+    eventDate: input.admissionDate || today(),
+    summary: [input.ward, input.bed ? `Bed ${input.bed}` : ""].filter(Boolean).join(" · "),
+    payload: {
+      status: "admitted",
+      patientName: input.patient.name,
+      mrNo: input.patient.mrNo,
+      ward: input.ward.trim(),
+      bed: input.bed.trim(),
+      diagnosis: input.diagnosis.trim() || input.patient.diagnosis,
+      admissionDate: input.admissionDate || today(),
+      qrRecordId: qr?.recordId || "",
+      qrNumber: qr?.number || 0,
+      qrCode: qr?.code || "",
+      preOp: "",
+      postOp: "",
+    },
+    user: input.user,
+  });
+  if (qr) {
+    const poolRecord = getDeptRecord(qr.recordId)!;
+    updateRecord(qr.recordId, {
+      payload: {
+        ...poolRecord.payload,
+        activePatientId: input.patient.id,
+        activePatientName: input.patient.name,
+        activeAdmissionId: admission.id,
+        history: [
+          ...(Array.isArray(poolRecord.payload.history) ? poolRecord.payload.history : []),
+          { patientId: input.patient.id, patientName: input.patient.name, mrNo: input.patient.mrNo, admissionId: admission.id, allottedAt: nowIso(), dischargedAt: "", dcCode: "" },
+        ],
+      },
+    }, input.user);
+    qr = findQrByCode(qr.code);
+  }
+  notify({
+    category: "admission",
+    audience: { type: "all_doctors" },
+    title: "Patient admitted",
+    body: `${input.patient.name} (MR ${input.patient.mrNo}) admitted${input.ward ? ` in ${input.ward}` : ""}${input.bed ? `, bed ${input.bed}` : ""}.`,
+    patientId: input.patient.id,
+    user: input.user,
+  });
+  return { admission, qr };
+}
+
+export function updateAdmissionSection(admissionId: string, section: "preOp" | "postOp", text: string, user: DeptUser) {
+  const admission = getDeptRecord(admissionId);
+  if (!admission) throw new Error("Admission not found.");
+  return updateRecord(admissionId, { payload: { ...admission.payload, [section]: text } }, user);
+}
+
+export function dischargePatient(input: {
+  admissionId: string; dischargeDate: string; condition: string;
+  advice: string; followUpDate: string; medicines: string; user: DeptUser;
+}): { discharge: DeptRecord; dcCode: string; freedQrNumber: number } {
+  const admission = getDeptRecord(input.admissionId);
+  if (!admission || admission.payload.status !== "admitted") {
+    throw new Error("This admission is not active.");
+  }
+  const reusableCode = String(admission.payload.qrCode || "");
+  const existingDcCodes = listDeptRecords("discharge").map((r) => String(r.payload.dcCode || ""));
+  let dcCode = shortCode("DC");
+  while (!dcConversionIsValid(reusableCode, dcCode, existingDcCodes)) dcCode = shortCode("DC");
+
+  const discharge = insertRecord({
+    patientId: admission.patientId,
+    kind: "discharge",
+    title: `DC card — ${admission.payload.patientName || ""}`,
+    eventDate: input.dischargeDate || today(),
+    summary: input.condition.trim(),
+    payload: {
+      admissionId: admission.id,
+      patientName: admission.payload.patientName || "",
+      mrNo: admission.payload.mrNo || "",
+      ward: admission.payload.ward || "",
+      bed: admission.payload.bed || "",
+      diagnosis: admission.payload.diagnosis || "",
+      admissionDate: admission.payload.admissionDate || "",
+      dischargeDate: input.dischargeDate || today(),
+      condition: input.condition.trim(),
+      advice: input.advice.trim(),
+      followUpDate: input.followUpDate.trim(),
+      medicines: input.medicines.trim(),
+      dcCode,
+      reusableQrCode: reusableCode,
+      reusableQrNumber: Number(admission.payload.qrNumber) || 0,
+    },
+    user: input.user,
+  });
+
+  updateRecord(admission.id, {
+    payload: { ...admission.payload, status: "discharged", dischargeDate: input.dischargeDate || today(), dcCode, dischargeId: discharge.id },
+  }, input.user);
+
+  // Free the reusable QR only now, after DC conversion.
+  let freedQrNumber = 0;
+  const qrRecordId = String(admission.payload.qrRecordId || "");
+  if (qrRecordId) {
+    const poolRecord = getDeptRecord(qrRecordId);
+    if (poolRecord && String(poolRecord.payload.activeAdmissionId || "") === admission.id) {
+      freedQrNumber = Number(poolRecord.payload.number) || 0;
+      const history = (Array.isArray(poolRecord.payload.history) ? poolRecord.payload.history : []).map((h: any) =>
+        h && h.admissionId === admission.id ? { ...h, dischargedAt: nowIso(), dcCode } : h,
+      );
+      updateRecord(qrRecordId, {
+        payload: { ...poolRecord.payload, activePatientId: "", activePatientName: "", activeAdmissionId: "", history },
+      }, input.user);
+    }
+  }
+
+  notify({
+    category: "discharge",
+    audience: { type: "all_doctors" },
+    title: "Patient discharged",
+    body: `${admission.payload.patientName || "Patient"} (MR ${admission.payload.mrNo || ""}) discharged. DC card created.`,
+    patientId: admission.patientId,
+    user: input.user,
+  });
+  return { discharge, dcCode, freedQrNumber };
+}
+
+// ------------------------------------------------------------ clinical file
+export function addVisitNote(input: {
+  patient: DeptPatient; noteType: string; text: string; advice: string; user: DeptUser;
+}): DeptRecord {
+  const record = insertRecord({
+    patientId: input.patient.id,
+    kind: "visit_note",
+    title: input.noteType || "Doctor visit",
+    summary: input.text.trim(),
+    payload: { noteType: input.noteType, text: input.text.trim(), advice: input.advice.trim(), patientName: input.patient.name, mrNo: input.patient.mrNo },
+    user: input.user,
+  });
+  notify({
+    category: "visit",
+    audience: { type: "all_doctors" },
+    title: `Doctor visit — ${input.patient.name}`,
+    body: `${input.user.name} visited ${input.patient.name} (MR ${input.patient.mrNo}): ${input.text.trim().slice(0, 140)}`,
+    patientId: input.patient.id,
+    user: input.user,
+  });
+  return record;
+}
+
+export function addFollowUp(input: {
+  patient: DeptPatient; text: string; strokes: { x: number; y: number }[][];
+  nextFollowUpDate: string; user: DeptUser;
+}): DeptRecord {
+  return insertRecord({
+    patientId: input.patient.id,
+    kind: "followup",
+    title: "Follow-up",
+    summary: input.text.trim(),
+    payload: {
+      text: input.text.trim(),
+      strokes: input.strokes,
+      nextFollowUpDate: input.nextFollowUpDate.trim(),
+      patientName: input.patient.name,
+      mrNo: input.patient.mrNo,
+    },
+    user: input.user,
+  });
+}
+
+export function addLabReport(input: {
+  patient: DeptPatient; testName: string; result: string; unit: string;
+  referenceRange: string; labDate: string; photoAdded: boolean; user: DeptUser;
+}): DeptRecord {
+  return insertRecord({
+    patientId: input.patient.id,
+    kind: "lab_report",
+    title: input.testName.trim(),
+    eventDate: input.labDate || today(),
+    summary: [input.result.trim(), input.unit.trim()].filter(Boolean).join(" "),
+    payload: {
+      testName: input.testName.trim(),
+      result: input.result.trim(),
+      unit: input.unit.trim(),
+      referenceRange: input.referenceRange.trim(),
+      labDate: input.labDate || today(),
+      // The report image itself lives with the patient pictures (Drive PDF
+      // only, never in backups); this flag records that one was attached.
+      photoAdded: input.photoAdded,
+      patientName: input.patient.name,
+      mrNo: input.patient.mrNo,
+    },
+    user: input.user,
+  });
+}
+
+/** Attach a lab-report image to the patient pictures (existing PDF path). */
+export function attachPhotoToPatient(patientId: string, uri: string) {
+  initializeDatabase();
+  const row = db.getFirstSync<any>("SELECT photos_json, photo_uri FROM patients WHERE id=? LIMIT 1", [patientId]);
+  if (!row) throw new Error("Patient not found.");
+  let photos: string[] = [];
+  try { const parsed = JSON.parse(String(row.photos_json || "[]")); if (Array.isArray(parsed)) photos = parsed.filter((x: any) => typeof x === "string" && x); } catch {}
+  if (!photos.length && row.photo_uri) photos = [String(row.photo_uri)];
+  if (!photos.includes(uri)) photos.push(uri);
+  db.runSync(
+    "UPDATE patients SET photos_json=?, photo_uri=?, updated_at=? WHERE id=?",
+    [JSON.stringify(photos), photos[0] || uri, nowIso(), patientId],
+  );
+}
+
+export function addDosage(input: {
+  patient: DeptPatient; drug: string; dose: string; route: string;
+  frequency: string; instructions: string; user: DeptUser;
+}): DeptRecord {
+  return insertRecord({
+    patientId: input.patient.id,
+    kind: "dosage",
+    title: input.drug.trim(),
+    summary: [input.dose.trim(), input.route.trim(), input.frequency.trim()].filter(Boolean).join(" · "),
+    payload: {
+      drug: input.drug.trim(), dose: input.dose.trim(), route: input.route.trim(),
+      frequency: input.frequency.trim(), instructions: input.instructions.trim(),
+      startedAt: nowIso(), stoppedAt: "", stoppedByName: "",
+      patientName: input.patient.name, mrNo: input.patient.mrNo,
+    },
+    user: input.user,
+  });
+}
+
+export function stopDosage(recordId: string, user: DeptUser) {
+  const record = getDeptRecord(recordId);
+  if (!record) throw new Error("Dosage entry not found.");
+  return updateRecord(recordId, {
+    payload: { ...record.payload, stoppedAt: nowIso(), stoppedByName: user.name },
+  }, user);
+}
+
+// ------------------------------------------------------------------ reviews
+export function requestReview(input: {
+  patient: DeptPatient; reviewType: string; doctorName: string;
+  doctorEmail: string; requestText: string; user: DeptUser;
+}): DeptRecord {
+  const record = insertRecord({
+    patientId: input.patient.id,
+    kind: "review",
+    title: input.reviewType,
+    summary: input.requestText.trim(),
+    payload: {
+      reviewType: input.reviewType,
+      doctorName: input.doctorName.trim(),
+      doctorEmail: input.doctorEmail.trim().toLowerCase(),
+      requestText: input.requestText.trim(),
+      status: "pending",
+      replyText: "",
+      replyByName: "",
+      repliedAt: "",
+      patientName: input.patient.name,
+      mrNo: input.patient.mrNo,
+    },
+    user: input.user,
+  });
+  if (input.doctorEmail.trim()) {
+    notify({
+      category: "review",
+      audience: { type: "user", email: input.doctorEmail.trim().toLowerCase() },
+      title: `${input.reviewType} requested`,
+      body: `${input.user.name} requested ${input.reviewType} for ${input.patient.name} (MR ${input.patient.mrNo}).`,
+      patientId: input.patient.id,
+      user: input.user,
+    });
+  }
+  return record;
+}
+
+export function replyReview(recordId: string, replyText: string, user: DeptUser) {
+  const record = getDeptRecord(recordId);
+  if (!record) throw new Error("Review not found.");
+  const updated = updateRecord(recordId, {
+    payload: {
+      ...record.payload,
+      status: "done",
+      replyText: replyText.trim(),
+      replyByName: user.name,
+      repliedAt: nowIso(),
+    },
+  }, user);
+  if (record.createdByEmail) {
+    notify({
+      category: "review",
+      audience: { type: "user", email: record.createdByEmail },
+      title: `${record.payload.reviewType || "Review"} done`,
+      body: `${user.name} replied for ${record.payload.patientName || "patient"}: ${replyText.trim().slice(0, 140)}`,
+      patientId: record.patientId,
+      user,
+    });
+  }
+  return updated;
+}
+
+export function listPendingReviews(): DeptRecord[] {
+  return listDeptRecords("review").filter((r) => r.payload.status !== "done");
+}
+
+// -------------------------------------------------------------- notifications
+export function notify(input: {
+  category: NotificationCategory; audience: NotificationAudience;
+  title: string; body: string; patientId: string; user: DeptUser;
+}): DeptRecord {
+  return insertRecord({
+    patientId: input.patientId,
+    kind: "notification",
+    title: input.title,
+    summary: input.body,
+    payload: {
+      category: input.category,
+      audience: input.audience,
+      body: input.body,
+      senderEmail: input.user.email,
+      senderName: input.user.name,
+    },
+    user: input.user,
+  });
+}
+
+export function getNotificationPrefs(user: DeptUser): NotificationPrefs {
+  const record = listDeptRecords("notification_pref").find(
+    (r) => String(r.payload.email || "").toLowerCase() === user.email.trim().toLowerCase(),
+  );
+  return normalizePrefs(record?.payload.prefs);
+}
+
+export function setNotificationPrefs(user: DeptUser, prefs: NotificationPrefs) {
+  const existing = listDeptRecords("notification_pref").find(
+    (r) => String(r.payload.email || "").toLowerCase() === user.email.trim().toLowerCase(),
+  );
+  if (existing) {
+    return updateRecord(existing.id, { payload: { email: user.email.trim().toLowerCase(), prefs } }, user);
+  }
+  return insertRecord({
+    kind: "notification_pref",
+    title: `Notification settings — ${user.name}`,
+    payload: { email: user.email.trim().toLowerCase(), prefs },
+    user,
+  });
+}
+
+function readNotificationIds(user: DeptUser): Set<string> {
+  const record = listDeptRecords("notification_read").find(
+    (r) => String(r.payload.email || "").toLowerCase() === user.email.trim().toLowerCase(),
+  );
+  const ids = record?.payload.readIds;
+  return new Set(Array.isArray(ids) ? ids.map(String) : []);
+}
+
+export function listNotificationsFor(user: DeptUser): (DeptRecord & { read: boolean })[] {
+  const prefs = getNotificationPrefs(user);
+  const readIds = readNotificationIds(user);
+  return listDeptRecords("notification")
+    .filter((r) => notificationVisibleTo({
+      audience: (r.payload.audience || { type: "all_doctors" }) as NotificationAudience,
+      category: (r.payload.category || "visit") as NotificationCategory,
+      senderEmail: r.payload.senderEmail || r.createdByEmail,
+      viewerEmail: user.email,
+      viewerRole: user.role,
+      prefs,
+    }))
+    .map((r) => ({ ...r, read: readIds.has(r.id) }));
+}
+
+export function markNotificationsRead(user: DeptUser, ids: string[]) {
+  if (!ids.length) return;
+  const existing = listDeptRecords("notification_read").find(
+    (r) => String(r.payload.email || "").toLowerCase() === user.email.trim().toLowerCase(),
+  );
+  const merged = Array.from(new Set([...readNotificationIds(user), ...ids])).slice(-500);
+  if (existing) {
+    updateRecord(existing.id, { payload: { email: user.email.trim().toLowerCase(), readIds: merged } }, user);
+  } else {
+    insertRecord({
+      kind: "notification_read",
+      title: `Notifications read — ${user.name}`,
+      payload: { email: user.email.trim().toLowerCase(), readIds: merged },
+      user,
+    });
+  }
+}
