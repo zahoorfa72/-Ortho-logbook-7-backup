@@ -688,7 +688,7 @@ export async function restoreGoogleDriveBackupById(fileId: string, onProgress?: 
         continue;
       }
 
-      const syncTables = ["patients","procedures","inventoryCategories","inventory","patientImplants","patientCustomFields","implantRecords","expenses","users","patientHistory","inventoryMovements","inventoryPurchaseReceipts","stockReceipts","yearlyRequirements","intelligenceRecords","intelligenceRevisions","knowledgeArticles","intelligenceSettings","trash"];
+      const syncTables = ["patients","procedures","inventoryCategories","inventory","patientImplants","patientCustomFields","implantRecords","expenses","users","patientHistory","inventoryMovements","inventoryPurchaseReceipts","stockReceipts","yearlyRequirements","intelligenceRecords","intelligenceRevisions","knowledgeArticles","intelligenceSettings","deptRecords","trash"];
       if (!syncTables.includes(table)) continue;
       if (!Array.isArray(delta[table])) {
         recoveryWarnings.push(String(deltaFile.name || "An incremental backup") + " is missing table data for " + table + ".");
@@ -2269,7 +2269,7 @@ function mergeFullBackupSnapshots(legacy: any, local: any): any {
     "patients", "procedures", "inventoryCategories", "inventory", "patientImplants",
     "patientCustomFields", "implantRecords", "expenses", "users", "patientHistory",
     "inventoryMovements", "inventoryPurchaseReceipts", "stockReceipts", "yearlyRequirements",
-    "intelligenceRecords", "intelligenceRevisions", "knowledgeArticles", "intelligenceSettings", "trash",
+    "intelligenceRecords", "intelligenceRevisions", "knowledgeArticles", "intelligenceSettings", "deptRecords", "trash",
   ];
   for (const table of tables) {
     const oldRows = Array.isArray(legacy?.[table]) ? legacy[table] : [];
@@ -2405,7 +2405,7 @@ function applyIncrementalToMaster(local: any, incoming: any, preserveCurrent = f
     "patients", "procedures", "inventoryCategories", "inventory", "patientImplants",
     "patientCustomFields", "implantRecords", "expenses", "users", "patientHistory",
     "inventoryMovements", "inventoryPurchaseReceipts", "stockReceipts", "yearlyRequirements",
-    "intelligenceRecords", "intelligenceRevisions", "knowledgeArticles", "intelligenceSettings", "trash",
+    "intelligenceRecords", "intelligenceRevisions", "knowledgeArticles", "intelligenceSettings", "deptRecords", "trash",
   ];
   const changed = new Set<string>(Array.isArray(incoming.changedTables) ? incoming.changedTables : []);
   const full = new Set<string>(Array.isArray(incoming.fullTables) ? incoming.fullTables : []);
@@ -2516,7 +2516,7 @@ const REQUIRED_MASTER_TABLES = [
   "patients", "procedures", "inventoryCategories", "inventory", "patientImplants",
   "patientCustomFields", "implantRecords", "expenses", "users", "patientHistory",
   "inventoryMovements", "inventoryPurchaseReceipts", "stockReceipts", "yearlyRequirements",
-    "intelligenceRecords", "intelligenceRevisions", "knowledgeArticles", "intelligenceSettings", "trash",
+    "intelligenceRecords", "intelligenceRevisions", "knowledgeArticles", "intelligenceSettings", "deptRecords", "trash",
 ] as const;
 
 function hasCompleteMasterSnapshot(value: any): boolean {
@@ -3142,7 +3142,7 @@ async function downloadIncrementalWithRecovery(fileId: string, fileName: string)
     if (app !== "Ortho Logbook") {
       throw new Error("Incremental backup " + fileName + " could not be recovered. Its contents are unavailable or corrupted.");
     }
-    const knownTables = ["patients","procedures","inventoryCategories","inventory","patientImplants","patientCustomFields","implantRecords","expenses","users","patientHistory","inventoryMovements","inventoryPurchaseReceipts","stockReceipts","yearlyRequirements","intelligenceRecords","intelligenceRevisions","knowledgeArticles","intelligenceSettings","trash"];
+    const knownTables = ["patients","procedures","inventoryCategories","inventory","patientImplants","patientCustomFields","implantRecords","expenses","users","patientHistory","inventoryMovements","inventoryPurchaseReceipts","stockReceipts","yearlyRequirements","intelligenceRecords","intelligenceRevisions","knowledgeArticles","intelligenceSettings","deptRecords","trash"];
     const recovered: any = { app, incremental: true, _recoveredFromDamage: true, changedTables: Array.isArray(changedTables) ? changedTables : [], _rowDelta: rowDelta, deletedIds: deletedIds && typeof deletedIds === "object" ? deletedIds : {}, fullTables: Array.isArray(fullTables) ? fullTables : [] };
     for (const table of knownTables) {
       const value = extractCompleteJsonProperty(raw, table);
@@ -3170,7 +3170,7 @@ function mergeIncrementalPayloads(previous: any, incoming: any): any {
     "patients", "procedures", "inventoryCategories", "inventory", "patientImplants",
     "patientCustomFields", "implantRecords", "expenses", "users", "patientHistory",
     "inventoryMovements", "inventoryPurchaseReceipts", "stockReceipts", "yearlyRequirements",
-    "intelligenceRecords", "intelligenceRevisions", "knowledgeArticles", "intelligenceSettings", "trash",
+    "intelligenceRecords", "intelligenceRevisions", "knowledgeArticles", "intelligenceSettings", "deptRecords", "trash",
   ];
   const changedTables = Array.from(new Set([
     ...(Array.isArray(previous.changedTables) ? previous.changedTables : []),
@@ -4149,7 +4149,7 @@ export async function restoreLatestFromGoogleDrive(onProgress?: (stage: string) 
         } else {
           recoveryWarnings.push(String(deltaFile.name || "An incremental backup") + " is missing its " + table + " data.");
         }
-      } else if (["patients","procedures","inventoryCategories","inventory","patientImplants","patientCustomFields","implantRecords","expenses","users","patientHistory","inventoryMovements","inventoryPurchaseReceipts","stockReceipts","yearlyRequirements","intelligenceRecords","intelligenceRevisions","knowledgeArticles","intelligenceSettings","trash"].includes(table)) {
+      } else if (["patients","procedures","inventoryCategories","inventory","patientImplants","patientCustomFields","implantRecords","expenses","users","patientHistory","inventoryMovements","inventoryPurchaseReceipts","stockReceipts","yearlyRequirements","intelligenceRecords","intelligenceRevisions","knowledgeArticles","intelligenceSettings","deptRecords","trash"].includes(table)) {
         if (Array.isArray(delta[table])) {
           if (delta._recoveredFromDamage !== true && delta._rowDelta === true && !(Array.isArray(delta.fullTables) && delta.fullTables.includes(table))) {
             // Apply only changed records and explicit deletion tombstones.
@@ -4304,7 +4304,7 @@ const SHARED_ALLOWED_TABLES = new Set([
   "patientCustomFields", "implantRecords", "expenses", "patientHistory",
   "inventoryMovements", "inventoryPurchaseReceipts", "stockReceipts",
   "yearlyRequirements", "trash", "intelligenceRecords", "intelligenceRevisions",
-  "knowledgeArticles", "intelligenceSettings", "branding", "appSettings",
+  "knowledgeArticles", "intelligenceSettings", "deptRecords", "branding", "appSettings",
 ]);
 
 function makeSharedEventId(): string {
@@ -4442,7 +4442,7 @@ async function rebaseSharedWorkspaceDeltaCache(folderId: string, ownerEmail: str
   }
   onProgress?.("Preparing this phone's sync baseline from the latest verified master…");
   const backup: any = await downloadDriveJsonValidated(String(master.id), onProgress);
-  for (const table of ["yearlyRequirements", "intelligenceRecords", "intelligenceRevisions", "knowledgeArticles", "intelligenceSettings"]) {
+  for (const table of ["yearlyRequirements", "intelligenceRecords", "intelligenceRevisions", "knowledgeArticles", "intelligenceSettings", "deptRecords"]) {
     if (!Array.isArray(backup[table])) backup[table] = [];
   }
   if (!hasCompleteMasterSnapshot(backup)) {
@@ -4538,7 +4538,7 @@ export async function initializeOrJoinSharedWorkspace(
       throw new Error("The existing master backup was not created and last modified by the workspace owner. It cannot be used as the trusted shared baseline.");
     }
     const backup = await downloadDriveJsonValidated(String(master.id), onProgress);
-    for (const table of ["yearlyRequirements", "intelligenceRecords", "intelligenceRevisions", "knowledgeArticles", "intelligenceSettings"]) {
+    for (const table of ["yearlyRequirements", "intelligenceRecords", "intelligenceRevisions", "knowledgeArticles", "intelligenceSettings", "deptRecords"]) {
       if (!Array.isArray(backup[table])) backup[table] = [];
     }
     if (!hasCompleteMasterSnapshot(backup)) {
@@ -5057,7 +5057,7 @@ export async function getApprovedSharedWorkspaceBackup(
   }
   onProgress?.("Downloading the verified shared baseline…");
   const baseline: any = await downloadDriveJsonValidated(String(baselineFile.id), onProgress);
-  for (const table of ["yearlyRequirements", "intelligenceRecords", "intelligenceRevisions", "knowledgeArticles", "intelligenceSettings"]) {
+  for (const table of ["yearlyRequirements", "intelligenceRecords", "intelligenceRevisions", "knowledgeArticles", "intelligenceSettings", "deptRecords"]) {
     if (!Array.isArray(baseline[table])) baseline[table] = [];
   }
   if (!hasCompleteMasterSnapshot(baseline)) {

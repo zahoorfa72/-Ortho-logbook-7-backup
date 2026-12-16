@@ -23,7 +23,7 @@ const ALL_SYNC_TABLES = [
   "patients", "procedures", "inventoryCategories", "inventory", "patientImplants",
   "patientCustomFields", "implantRecords", "expenses", "users", "patientHistory",
   "inventoryMovements", "inventoryPurchaseReceipts", "stockReceipts", "yearlyRequirements", "trash",
-  "intelligenceRecords", "intelligenceRevisions", "knowledgeArticles", "intelligenceSettings", "branding", "appSettings",
+  "intelligenceRecords", "intelligenceRevisions", "knowledgeArticles", "intelligenceSettings", "deptRecords", "branding", "appSettings",
 ] as const;
 const DIRTY_TABLES_KEY = "ortho_drive_pending_tables_v1";
 let timer: ReturnType<typeof setTimeout> | null = null;
@@ -106,7 +106,7 @@ const tableMap: Record<string, string> = {
   inventory_movements: "inventoryMovements", inventory_purchase_receipts: "inventoryPurchaseReceipts",
   stock_receipts: "stockReceipts", inventory_yearly_requirements: "yearlyRequirements", deleted_records: "trash",
   ortho_intelligence_records: "intelligenceRecords", ortho_intelligence_revisions: "intelligenceRevisions",
-  ortho_knowledge_articles: "knowledgeArticles", ortho_intelligence_settings: "intelligenceSettings",
+  ortho_knowledge_articles: "knowledgeArticles", ortho_intelligence_settings: "intelligenceSettings", dept_records: "deptRecords",
 };
 
 function persistPendingTables(): Promise<void> {

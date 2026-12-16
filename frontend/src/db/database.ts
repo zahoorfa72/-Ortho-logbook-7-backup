@@ -189,6 +189,29 @@ export function initializeDatabase(options?: { skipInventoryReset?: boolean }) {
       updated_at TEXT NOT NULL,
       updated_by TEXT
     );
+    -- Digital orthopaedic department records (admissions, reusable QR pool,
+    -- discharge/DC cards, labs, doctor visit notes, pen+type follow-ups,
+    -- reviews, dosage, notifications). One generic kind+payload table,
+    -- synced as rows between phones; no image bytes are stored here.
+    CREATE TABLE IF NOT EXISTS dept_records (
+      id TEXT PRIMARY KEY NOT NULL,
+      patient_id TEXT NOT NULL DEFAULT '',
+      kind TEXT NOT NULL,
+      title TEXT NOT NULL DEFAULT '',
+      event_date TEXT NOT NULL DEFAULT '',
+      summary TEXT NOT NULL DEFAULT '',
+      payload_json TEXT NOT NULL DEFAULT '{}',
+      created_at TEXT NOT NULL,
+      created_by TEXT,
+      created_by_name TEXT,
+      created_by_email TEXT,
+      created_by_role TEXT,
+      updated_at TEXT NOT NULL,
+      updated_by TEXT,
+      deleted_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_dept_records_patient ON dept_records(patient_id, kind, event_date);
+    CREATE INDEX IF NOT EXISTS idx_dept_records_kind ON dept_records(kind, event_date);
     CREATE INDEX IF NOT EXISTS idx_patients_date ON patients(date);
     CREATE INDEX IF NOT EXISTS idx_patients_procedure ON patients(procedure);
     CREATE INDEX IF NOT EXISTS idx_patients_mr ON patients(mr_no);
@@ -366,6 +389,7 @@ const ORTHO_SYNC_TABLES: OrthoSyncTable[] = [
   { name: "ortho_intelligence_revisions", key: ["id"] },
   { name: "ortho_knowledge_articles", key: ["id"] },
   { name: "ortho_intelligence_settings", key: ["module_id"] },
+  { name: "dept_records", key: ["id"] },
   { name: "ortho_sync_settings", key: ["key"] },
 ];
 

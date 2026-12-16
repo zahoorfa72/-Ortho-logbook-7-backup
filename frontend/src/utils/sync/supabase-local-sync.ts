@@ -19,7 +19,7 @@ import {
 
 type SyncTable = { key: string[]; omit?: string[] };
 type SyncPermissions = { can_edit_patients: boolean; full_app_access: boolean };
-const PATIENT_ENTITY_TYPES = new Set(["patients", "patient_history", "patient_implants", "ortho_intelligence_records"]);
+const PATIENT_ENTITY_TYPES = new Set(["patients", "patient_history", "patient_implants", "ortho_intelligence_records", "dept_records"]);
 function canWriteEntity(entityType: string, role: OrthoRole, permissions: SyncPermissions) {
   if (role === "admin") return true;
   if (PATIENT_ENTITY_TYPES.has(entityType)) return permissions.can_edit_patients;
@@ -114,6 +114,7 @@ const TABLES: Record<string, SyncTable> = {
   ortho_intelligence_revisions: { key: ["id"] },
   ortho_knowledge_articles: { key: ["id"] },
   ortho_intelligence_settings: { key: ["module_id"] },
+  dept_records: { key: ["id"] },
   ortho_sync_settings: { key: ["key"] },
 };
 
@@ -154,6 +155,7 @@ const DRIVE_TABLE_BY_ENTITY: Record<string, string> = {
   ortho_intelligence_revisions: "intelligenceRevisions",
   ortho_knowledge_articles: "knowledgeArticles",
   ortho_intelligence_settings: "intelligenceSettings",
+  dept_records: "deptRecords",
   ortho_sync_settings: "appSettings",
 };
 

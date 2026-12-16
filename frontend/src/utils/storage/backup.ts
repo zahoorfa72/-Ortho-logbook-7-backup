@@ -17,7 +17,7 @@ type BackupData = {
   version:number; app:string; createdAt:string;
   patients:any[]; procedures:any[]; inventoryCategories:any[]; inventory:any[]; patientImplants:any[]; patientCustomFields:any[]; implantRecords:any[]; expenses:any[]; users:any[];
   patientHistory:any[]; inventoryMovements:any[]; inventoryPurchaseReceipts:any[]; stockReceipts:any[]; yearlyRequirements?:any[]; trash?:any[];
-  intelligenceRecords:any[]; intelligenceRevisions:any[]; knowledgeArticles:any[]; intelligenceSettings:any[];
+  intelligenceRecords:any[]; intelligenceRevisions:any[]; knowledgeArticles:any[]; intelligenceSettings:any[]; deptRecords?:any[];
   // Each unique compressed image is stored once and referenced by its rows.
   photoAssets?: Record<string, string>;
   patientImageArchives?: {patientId:string;patientName:string;mrNo:string;fileName:string;sourceStamp:string;archivedAt:string;imageCount:number;driveFileId?:string}[];
@@ -970,6 +970,9 @@ async function createBackupData(filter: BackupFilter = { type: "all" }, onProgre
   })() : [],
   knowledgeArticles:include("knowledgeArticles") ? db.getAllSync<any>("SELECT * FROM ortho_knowledge_articles ORDER BY category COLLATE NOCASE,title COLLATE NOCASE") : [],
   intelligenceSettings:include("intelligenceSettings") ? db.getAllSync<any>("SELECT * FROM ortho_intelligence_settings ORDER BY module_id") : [],
+  // Digital department records carry no image bytes (lab images live with
+  // patient pictures / Drive PDF), so they back up as plain rows.
+  deptRecords:include("deptRecords") ? db.getAllSync<any>("SELECT * FROM dept_records ORDER BY event_date ASC, created_at ASC") : [],
   // Stock movement history is required to audit every implant deduction and
   // restore. Keep it complete in every backup even when other activity is period-filtered.
   inventoryMovements:(include("inventoryMovements") || include("inventory") || include("stockReceipts")) ? db.getAllSync<any>("SELECT * FROM inventory_movements ORDER BY created_at ASC") : [],
@@ -1309,7 +1312,7 @@ export async function exportIncrementalBackupData(changedTables: string[], onPro
  const allowed = new Set([
   "patients","procedures","inventoryCategories","inventory","patientImplants",
   "patientCustomFields","implantRecords","expenses","users","patientHistory",
-  "inventoryMovements","inventoryPurchaseReceipts","stockReceipts","yearlyRequirements","trash","intelligenceRecords","intelligenceRevisions","knowledgeArticles","intelligenceSettings","branding","appSettings"
+  "inventoryMovements","inventoryPurchaseReceipts","stockReceipts","yearlyRequirements","trash","intelligenceRecords","intelligenceRevisions","knowledgeArticles","intelligenceSettings","deptRecords","branding","appSettings"
  ]);
  const requestedSet = new Set(Array.from(new Set(changedTables)).filter((name) => allowed.has(name)));
  if (!requestedSet.size) throw new Error("There are no changed data tables to sync.");
@@ -1500,7 +1503,7 @@ export async function prepareIncrementalSnapshotCacheFromBackupData(baselineKey:
   "patients", "procedures", "inventoryCategories", "inventory", "patientImplants",
   "patientCustomFields", "implantRecords", "expenses", "users", "patientHistory",
   "inventoryMovements", "inventoryPurchaseReceipts", "stockReceipts", "yearlyRequirements", "trash",
-  "intelligenceRecords", "intelligenceRevisions", "knowledgeArticles", "intelligenceSettings",
+  "intelligenceRecords", "intelligenceRevisions", "knowledgeArticles", "intelligenceSettings", "deptRecords",
  ];
  const tables: Record<string, any> = {};
  const photoSources: Record<string, string> = {};
@@ -1553,6 +1556,7 @@ export async function decryptBackup(text:string,password:string):Promise<BackupD
   data.intelligenceRevisions=Array.isArray((data as any).intelligenceRevisions)?data.intelligenceRevisions:[];
   data.knowledgeArticles=Array.isArray((data as any).knowledgeArticles)?data.knowledgeArticles:[];
   data.intelligenceSettings=Array.isArray((data as any).intelligenceSettings)?data.intelligenceSettings:[];
+  data.deptRecords=Array.isArray((data as any).deptRecords)?data.deptRecords:[];
   return data;
  }
  try{
@@ -1574,6 +1578,7 @@ export async function decryptBackup(text:string,password:string):Promise<BackupD
   data.intelligenceRevisions=Array.isArray((data as any).intelligenceRevisions) ? (data as any).intelligenceRevisions : [];
   data.knowledgeArticles=Array.isArray((data as any).knowledgeArticles) ? (data as any).knowledgeArticles : [];
   data.intelligenceSettings=Array.isArray((data as any).intelligenceSettings) ? (data as any).intelligenceSettings : [];
+  data.deptRecords=Array.isArray((data as any).deptRecords) ? (data as any).deptRecords : [];
   return data;
  }catch(e){if(e instanceof Error&&e.message.includes("Incorrect backup password"))throw e;throw new Error("Unable to decrypt backup. Check the password and backup file.");}
 }
@@ -1696,12 +1701,14 @@ export async function restoreBackup(backup:BackupData, options: { preserveLocalU
  const intelligenceRevisions=restoreArray((backup as any).intelligenceRevisions);
  const knowledgeArticles=restoreArray((backup as any).knowledgeArticles);
  const intelligenceSettings=restoreArray((backup as any).intelligenceSettings);
+ const deptRecords=restoreArray((backup as any).deptRecords);
 withSyncTrackingSuppressed(() => db.withTransactionSync(()=>{
   
   db.runSync("DELETE FROM ortho_intelligence_revisions");
   db.runSync("DELETE FROM ortho_intelligence_records");
   db.runSync("DELETE FROM ortho_knowledge_articles");
   db.runSync("DELETE FROM ortho_intelligence_settings");
+  db.runSync("DELETE FROM dept_records");
   db.runSync("DELETE FROM inventory_movements"); db.runSync("DELETE FROM inventory_purchase_receipts"); db.runSync("DELETE FROM stock_receipts"); db.runSync("DELETE FROM inventory_yearly_requirements"); db.runSync("DELETE FROM patient_implants"); db.runSync("DELETE FROM patient_history"); db.runSync("DELETE FROM expenses"); db.runSync("DELETE FROM patients"); db.runSync("DELETE FROM patient_custom_fields"); db.runSync("DELETE FROM implant_records"); db.runSync("DELETE FROM procedures"); db.runSync("DELETE FROM inventory"); db.runSync("DELETE FROM inventory_categories"); if (!options.preserveLocalUsers) db.runSync("DELETE FROM users"); db.runSync("DELETE FROM deleted_records"); db.runSync("DELETE FROM deleted_patient_photos");
   const usedPatientIds=new Set<string>();
   const patientIdMap=new Map<string,string>();
@@ -1895,6 +1902,18 @@ withSyncTrackingSuppressed(() => db.withTransactionSync(()=>{
     if(!/^(body_map|xray|implant_passport|digital_twin|xray_review|rehab|surgery_checklist|clinical_note|follow_up|research|knowledge|recovery)$/.test(moduleId)) continue;
     db.runSync("INSERT OR REPLACE INTO ortho_intelligence_settings (module_id,enabled,updated_at,updated_by) VALUES (?,?,?,?)",
       [moduleId,restoreReal(setting.enabled,1,0)>0?1:0,restoreText(setting.updated_at,new Date().toISOString()),userIdMap.get(String(setting.updated_by||""))||null]);
+  }
+const usedDeptIds=new Set<string>();
+  for(const record of deptRecords){
+    const kind=restoreText(record.kind);
+    if(!kind) continue;
+    const rawPatientId=restoreText(record.patient_id);
+    db.runSync(
+      "INSERT INTO dept_records (id,patient_id,kind,title,event_date,summary,payload_json,created_at,created_by,created_by_name,created_by_email,created_by_role,updated_at,updated_by,deleted_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+      [restoreRowId(record.id,"dept-record",usedDeptIds),rawPatientId ? (patientIdMap.get(rawPatientId)||rawPatientId) : "",kind,restoreText(record.title),restoreText(record.event_date),restoreText(record.summary),restoreJsonObject(record.payload_json),
+       restoreText(record.created_at,new Date().toISOString()),restoreText(record.created_by)||null,restoreText(record.created_by_name)||null,restoreText(record.created_by_email)||null,restoreText(record.created_by_role)||null,
+       restoreText(record.updated_at,restoreText(record.created_at,new Date().toISOString())),restoreText(record.updated_by)||null,restoreText(record.deleted_at)||null]
+    );
   }
 const usedExpenseIds=new Set<string>();
   for(const e of expenses) db.runSync("INSERT INTO expenses (id,description,amount,belongs_to,doctor_id,date,created_at) VALUES (?,?,?,?,?,?,?)",[restoreRowId(e.id,"expense",usedExpenseIds),restoreText(e.description),restoreReal(e.amount,0,0),restoreText(e.belongs_to,"hospital"),userIdMap.get(String(e.doctor_id||""))||null,restoreText(e.date,new Date().toISOString().slice(0,10)),restoreText(e.created_at,new Date().toISOString())]);
@@ -2211,6 +2230,15 @@ export async function mergeBackup(backup: BackupData) {
     if (!/^(body_map|xray|implant_passport|digital_twin|xray_review|rehab|surgery_checklist|clinical_note|follow_up|research|knowledge|recovery)$/.test(String(setting.module_id||""))) continue;
     db.runSync("INSERT OR IGNORE INTO ortho_intelligence_settings (module_id,enabled,updated_at,updated_by) VALUES (?,?,?,?)",
       [setting.module_id,Number(setting.enabled)>0?1:0,setting.updated_at||new Date().toISOString(),setting.updated_by||null]);
+   }
+for (const record of backup.deptRecords || []) {
+    if (!record.id || has("dept_records", record.id) || !String(record.kind||"").trim()) continue;
+    db.runSync(
+      "INSERT INTO dept_records (id,patient_id,kind,title,event_date,summary,payload_json,created_at,created_by,created_by_name,created_by_email,created_by_role,updated_at,updated_by,deleted_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+      [record.id,String(record.patient_id||""),String(record.kind),String(record.title||""),String(record.event_date||""),String(record.summary||""),restoreJsonObject(record.payload_json),
+       record.created_at||new Date().toISOString(),record.created_by||null,record.created_by_name||null,record.created_by_email||null,record.created_by_role||null,
+       record.updated_at||record.created_at||new Date().toISOString(),record.updated_by||null,record.deleted_at||null]
+    );
    }
 for (const h of backup.patientHistory) {
    if (has("patient_history", h.id)) continue;

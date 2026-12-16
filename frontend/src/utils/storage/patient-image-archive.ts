@@ -7,7 +7,7 @@ import * as Sharing from "expo-sharing";
 import { db, initializeDatabase } from "@/src/db/database";
 import { File as ExpoFile } from "expo-file-system";
 import { Image } from "react-native";
-import { decodeBaselineJpeg } from "@/src/intelligence/fracture-aid";
+import { decodeBaselineJpeg } from "@/src/utils/jpeg-decode";
 import { detectStampedPage } from "./stamped-page-detect";
 
 const ARCHIVE_KEY = "ortho_patient_image_archives_v1";
