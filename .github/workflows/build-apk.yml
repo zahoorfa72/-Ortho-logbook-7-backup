@@ -234,19 +234,16 @@ jobs:
             exit 1
           }
 
-          # Some Expo native subprojects can retain AGP's stale default NDK
-          # (27.0.12077973) instead of inheriting Expo's root NDK (27.1.12297006).
-          # Override module-level values after each Android module is evaluated.
+          # Expo native modules may otherwise retain AGP's stale default NDK.
+          # Set the selected NDK as soon as each Android plugin is applied.
           cat >> frontend/android/build.gradle <<'GRADLE'
 
           subprojects { child ->
-            child.afterEvaluate {
-              if (child.plugins.hasPlugin("com.android.library") ||
-                  child.plugins.hasPlugin("com.android.application")) {
-                child.android {
-                  ndkVersion rootProject.ext.ndkVersion
-                }
-              }
+            child.plugins.withId("com.android.library") {
+              child.extensions.getByName("android").ndkVersion = rootProject.ext.ndkVersion
+            }
+            child.plugins.withId("com.android.application") {
+              child.extensions.getByName("android").ndkVersion = rootProject.ext.ndkVersion
             }
           }
           GRADLE
