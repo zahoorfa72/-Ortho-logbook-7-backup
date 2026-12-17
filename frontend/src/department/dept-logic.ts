@@ -397,6 +397,19 @@ export function filterStrokePoints(points: Stroke, minDist = 0.0015): Stroke {
   return out;
 }
 
+/** Finger point -> ink point. Ink starts exactly where the finger touches
+ * (anchor) and movement is scaled, so writing is smaller than finger travel
+ * but never teleports to a cursor at top-left or clips at the page edge. */
+export function mapFingerPoint(
+  anchor: { x: number; y: number }, startTouch: { x: number; y: number },
+  touch: { x: number; y: number }, box: { width: number; height: number }, scale = 0.65,
+): { x: number; y: number } {
+  return {
+    x: Math.max(0.005, Math.min(0.995, anchor.x + ((touch.x - startTouch.x) / Math.max(1, box.width)) * scale)),
+    y: Math.max(0.005, Math.min(0.995, anchor.y + ((touch.y - startTouch.y) / Math.max(1, box.height)) * scale)),
+  };
+}
+
 /** Per-user handwriting style: same user same style, different users differ. */
 export function handwritingStyleForUser(userKey: string) {
   let h = 2166136261;
@@ -449,11 +462,15 @@ export function textToHandwritingStrokes(text: string, userKey: string): Stroke[
   let cx = 0.03; let cy = 0.018;
   // Natural note size on the ruled lines (LINE_H 0.085 in PenPad): many
   // words per page, never huge block capitals filling the page.
-  const charW = 0.021 * style.spacing; const charH = 0.042; const lineH = 0.085;
+  // Canvas is ~360x380px: x is normalized by width, y by height, so a
+  // square letter needs charW > charH in normalized units or it renders
+  // squashed/unreadable (screenshot "What happened to you"). Advance
+  // 0.040*360=14px per letter, height 0.05*380=19px: readable proportions.
+  const charW = 0.034 * style.spacing; const charH = 0.05; const lineH = 0.085;
   let rng = style.seed || 1;
   const jitter = () => { rng = (Math.imul(rng, 1103515245) + 12345) >>> 0; return ((rng >> 8) & 255) / 255 - 0.5; };
   for (const word of words) {
-    const wordW = word.length * charW * 1.15;
+    const wordW = word.length * charW * 1.18;
     if (cx + wordW > 0.97 && cx > 0.04) { cx = 0.03; cy += lineH; }
     if (cy > 0.9) break;
     for (const rawCh of word) { const ch = rawCh.toUpperCase(); const lower = rawCh !== ch;
@@ -461,12 +478,12 @@ export function textToHandwritingStrokes(text: string, userKey: string): Stroke[
       if (templates) {
         for (const tpl of templates) {
           strokes.push(tpl.map(([x, y]) => ({
-            x: Math.max(0, Math.min(1, cx + x * charW + (1 - y) * style.slant * charW + jitter() * style.wobble)),
-            y: Math.max(0, Math.min(1, cy + (lower ? charH * 0.28 : 0) + y * charH * (lower ? 0.72 : 1) + jitter() * style.wobble)),
+            x: Math.max(0, Math.min(1, cx + x * charW + (1 - y) * style.slant * charW + jitter() * 0.0018)),
+            y: Math.max(0, Math.min(1, cy + (lower ? charH * 0.28 : 0) + y * charH * (lower ? 0.72 : 1) + jitter() * 0.0012)),
           })));
         }
       }
-      cx += charW * 1.15;
+      cx += charW * 1.18;
     }
     cx += charW * 0.9;
   }

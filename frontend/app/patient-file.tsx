@@ -4,6 +4,7 @@ import {
 } from "react-native";
 import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import Ionicons from "@react-native-vector-icons/ionicons";
 import * as ImagePicker from "expo-image-picker";
 import * as Print from "expo-print";
@@ -117,7 +118,10 @@ export default function PatientFileScreen() {
         ))}
       </View>
 
-      <ScrollView contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 140 }]}>
+      <KeyboardAwareScrollView bottomOffset={90} keyboardShouldPersistTaps="handled" contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 140 }]}>
+        {section !== "Note Pages" && (
+          <NotePagesTop patient={patient} pages={data.notePages} user={deptUser} onOpenSection={() => setSection("Note Pages")} />
+        )}
         {section === "Overview" && (
           <Overview
             patient={patient} admission={admission} admissions={data.admissions}
@@ -170,7 +174,7 @@ export default function PatientFileScreen() {
         {section === "DC Card" && (
           <DcCard patient={patient} admission={admission} discharge={dcRecord} user={deptUser} onChanged={reload} />
         )}
-      </ScrollView>
+      </KeyboardAwareScrollView>
     </View>
   );
 }
@@ -348,7 +352,7 @@ function FollowUps({ patient, followUps, user, onChanged }: any) {
             {!!f.payload.text && <Text style={styles.body}>{String(f.payload.text)}</Text>}
             {Array.isArray(f.payload.strokes) && f.payload.strokes.length > 0 && (
               <View style={[styles.penBox, { height: 160 }]}>
-                <StrokeView strokes={f.payload.strokes} width={320} height={160} />
+                <StrokeView strokes={f.payload.strokes} width={320} height={200} />
               </View>
             )}
             {!!f.payload.nextFollowUpDate && <Text style={styles.meta}>Next follow-up: {String(f.payload.nextFollowUpDate)}</Text>}
@@ -459,6 +463,77 @@ function Notes({ patient, notes, user, onChanged }: any) {
             <DeleteRecordButton record={note} user={user} onChanged={onChanged} />
           </View>
         ))}
+    </View>
+  );
+}
+
+/** Note pages directly at the top of the patient file: visible on open,
+ * swipe left/right to change page from here. Add/edit opens the full
+ * Note Pages section below. Doctor/admin add; staff view. */
+function NotePagesTop({ patient, pages, user, onOpenSection }: any) {
+  const styles = useStyles();
+  const [pageIndex, setPageIndex] = useState(0);
+  const [pageWidth, setPageWidth] = useState(320);
+  const [viewer, setViewer] = useState<{ images: string[]; index: number } | null>(null);
+  const pagerRef = useRef<ScrollView>(null);
+  const canAdd = canAddNotePage(user.role);
+  const current = clampPageIndex(pageIndex, pages.length);
+  const goPage = (i: number) => { const next = clampPageIndex(i, pages.length); setPageIndex(next); pagerRef.current?.scrollTo({ x: next * pageWidth, animated: true }); };
+  const pageImages = (page: DeptRecord): string[] => {
+    const uris: string[] = Array.isArray(page.payload.imageUris) ? page.payload.imageUris : [];
+    const indexes: number[] = Array.isArray(page.payload.imageIndexes) ? page.payload.imageIndexes : [];
+    return uris.map((uri, i) => (patient.photos || []).includes(uri) ? uri : (patient.photos || [])[indexes[i]] || uri).filter(Boolean);
+  };
+  return (
+    <View style={{ gap: spacing.sm, marginBottom: spacing.md }} testID="note-pages-top">
+      <View style={{ flexDirection: "row", alignItems: "center", gap: spacing.sm }}>
+        <Text style={[styles.sectionTitle, { flex: 1 }]}>Note Pages{pages.length ? ` (${current + 1} / ${pages.length})` : ""}</Text>
+        {canAdd && <PrimaryButton title="+ Add note page" testID="note-pages-top-add" onPress={onOpenSection} />}
+      </View>
+      {pages.length === 0 ? (
+        <View style={styles.card}>
+          <Text style={styles.body}>{canAdd ? "No note pages yet. Tap + Add note page to write the first page." : "No note pages yet. Only doctor and admin can add note pages."}</Text>
+        </View>
+      ) : (
+        <>
+          <ScrollView
+            ref={pagerRef} horizontal pagingEnabled showsHorizontalScrollIndicator={false}
+            testID="note-pages-top-pager" nestedScrollEnabled
+            onLayout={(e) => setPageWidth(e.nativeEvent.layout.width)}
+            onMomentumScrollEnd={(e) => setPageIndex(pageIndexFromSwipe(e.nativeEvent.contentOffset.x, pageWidth, pages.length))}
+          >
+            {pages.map((page: DeptRecord, i: number) => {
+              const images = pageImages(page);
+              return (
+                <View key={page.id} style={{ width: pageWidth, paddingRight: spacing.sm }}>
+                  <View style={[styles.card, { minHeight: 240 }]}>
+                    <Text style={styles.cardTitle}>{page.title}</Text>
+                    <Text style={styles.meta}>Page {i + 1} of {pages.length} · {page.createdByName} ({page.createdByRole}) · {formatWhen(page.createdAt)} · swipe for next page</Text>
+                    {!!page.payload.text && <Text style={styles.body}>{String(page.payload.text)}</Text>}
+                    <PenPreview strokes={page.payload.penStrokes} />
+                    {images.length > 0 && (
+                      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: spacing.sm }}>
+                        {images.map((uri, imgIdx) => (
+                          <Pressable key={`${uri}-${imgIdx}`} onPress={() => setViewer({ images, index: imgIdx })} accessibilityLabel="Open note image, pinch to zoom">
+                            <Image source={{ uri }} style={styles.photo} resizeMode="cover" />
+                          </Pressable>
+                        ))}
+                      </View>
+                    )}
+                  </View>
+                </View>
+              );
+            })}
+          </ScrollView>
+          <View style={{ flexDirection: "row", gap: spacing.md, alignItems: "center" }}>
+            <View style={{ flex: 1 }}><PrimaryButton title="‹ Previous" variant="secondary" testID="note-pages-top-prev" onPress={() => goPage(current - 1)} /></View>
+            <Text style={styles.meta}>{current + 1} / {pages.length}</Text>
+            <View style={{ flex: 1 }}><PrimaryButton title="Next ›" variant="secondary" testID="note-pages-top-next" onPress={() => goPage(current + 1)} /></View>
+          </View>
+        </>
+      )}
+      <ZoomableImageViewer images={viewer?.images || []} index={viewer ? viewer.index : null}
+        onIndex={(i) => setViewer((v) => (v ? { ...v, index: i } : v))} onClose={() => setViewer(null)} />
     </View>
   );
 }
@@ -943,7 +1018,7 @@ function PenPreview({ strokes }: { strokes: any }) {
   if (!Array.isArray(strokes) || !strokes.length) return null;
   return (
     <View style={[styles.penBox, { height: 140 }]}>
-      <StrokeView strokes={strokes} width={320} height={140} />
+      <StrokeView strokes={strokes} width={320} height={200} />
     </View>
   );
 }

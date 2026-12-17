@@ -5,7 +5,7 @@ import { StatusBar } from "expo-status-bar";
 import { AppState, InteractionManager, KeyboardAvoidingView, LogBox, Platform, Pressable, Text, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { KeyboardProvider } from "react-native-keyboard-controller";
-import { SafeAreaProvider } from "react-native-safe-area-context";
+import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-context";
 import { QueryClientProvider } from "@tanstack/react-query";
 
 import { AuthProvider, useAuth } from "@/src/auth/AuthContext";
@@ -67,6 +67,18 @@ function LowStockAlertBootstrap() {
     };
   }, [toast, user?.id, user?.role]);
   return null;
+}
+
+function StatusRow() {
+  const insets = useSafeAreaInsets();
+  // Below the phone status bar (time/battery), never over it; compact row
+  // in layout flow so it cannot cover screen content either.
+  return (
+    <View style={{ flexDirection: "row", flexWrap: "nowrap", gap: 6, paddingHorizontal: 8, paddingTop: insets.top + 4, paddingBottom: 4 }}>
+      <DriveSyncIndicator />
+      <SupabaseSyncStatus />
+    </View>
+  );
 }
 
 function DatabaseBootstrap({ children }: { children: React.ReactNode }) {
@@ -135,16 +147,13 @@ export default function RootLayout() {
                   <ToastProvider>
                     <LowStockAlertBootstrap />
                     <StatusBar style="dark" />
-                    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, paddingHorizontal: 8, paddingTop: 4 }}>
-                      <DriveSyncIndicator />
-                      <SupabaseSyncStatus />
-                    </View>
+                    <StatusRow />
                     <SupabaseChangeApprovalAlert />
                     <AppUpdatePrompt />
 
                   <KeyboardAvoidingView
                     style={{ flex: 1 }}
-                    behavior={Platform.OS === "ios" ? "padding" : undefined}
+                    behavior={Platform.OS === "ios" ? "padding" : "height"}
                     keyboardVerticalOffset={0}
                   >
                   <Stack initialRouteName="index" screenOptions={{ headerShown: false, freezeOnBlur: true, animation: "simple_push" }}>

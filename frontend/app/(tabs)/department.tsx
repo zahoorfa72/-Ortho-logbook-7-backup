@@ -3,6 +3,7 @@ import {
   Alert, Modal, Pressable, RefreshControl, ScrollView, Switch, Text, View,
 } from "react-native";
 import { router, useFocusEffect } from "expo-router";
+import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Ionicons from "@react-native-vector-icons/ionicons";
 import { CameraView, useCameraPermissions } from "expo-camera";
@@ -198,7 +199,8 @@ export default function DepartmentScreen() {
         </Pressable>
       </View>
 
-      <ScrollView
+      <KeyboardAwareScrollView
+        bottomOffset={90} keyboardShouldPersistTaps="handled"
         contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 140 }]}
         refreshControl={<RefreshControl refreshing={false} onRefresh={reload} />}
       >
@@ -399,7 +401,7 @@ export default function DepartmentScreen() {
               ))}
           </>
         )}
-      </ScrollView>
+      </KeyboardAwareScrollView>
 
       {admitOpen ? <AdmitModal
         visible={admitOpen}
@@ -682,7 +684,7 @@ function AdmitModal({ visible, user, initialQrRecordId, onClose, onDone }: {
     <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
       <View style={[styles.modal, { paddingTop: insets.top + spacing.lg }]}>
         <Text style={styles.title}>Admit patient</Text>
-        <ScrollView contentContainerStyle={{ paddingBottom: insets.bottom + 140 }}>
+        <KeyboardAwareScrollView bottomOffset={90} keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingBottom: insets.bottom + 140 }}>
           <Text style={styles.help}>{initialQrRecordId ? "QR scanned/tapped — this QR will be allotted to the patient you admit now." : "Admit from outdoor or ward. Scan/tap a free QR to allot it directly."}</Text>
           <View style={styles.chipWrap}>
             {["Outdoor", "Emergency", "Ward", "Referral"].map((src) => (
@@ -746,7 +748,7 @@ function AdmitModal({ visible, user, initialQrRecordId, onClose, onDone }: {
             </>
           )}
           <PrimaryButton title="Cancel" variant="secondary" onPress={onClose} />
-        </ScrollView>
+        </KeyboardAwareScrollView>
       </View>
     </Modal>
   );

@@ -19,28 +19,35 @@ export function ZoomableImageViewer({ images, index, onIndex, onClose }: {
   const visible = index !== null && images.length > 0;
   const current = visible ? Math.max(0, Math.min(images.length - 1, index as number)) : 0;
 
-  const reset = () => { setScale(1); setPan({ x: 0, y: 0 }); };
+  // Live refs: PanResponder is created once, so reading scale/pan state in
+  // its handlers froze them at 1x/{0,0} and zoomed image never moved.
+  const scaleRef = useRef(1); const panRef = useRef({ x: 0, y: 0 }); const currentRef = useRef(0);
+  currentRef.current = current;
+  const setZoomPan = (s: number, p2: { x: number; y: number }) => { scaleRef.current = s; panRef.current = p2; setScale(s); setPan(p2); };
+  const reset = () => setZoomPan(1, { x: 0, y: 0 });
   const go = (dir: "prev" | "next") => {
-    const next = dir === "next" ? Math.min(images.length - 1, current + 1) : Math.max(0, current - 1);
-    if (next !== current) { reset(); onIndex(next); }
+    const cur = currentRef.current;
+    const next = dir === "next" ? Math.min(images.length - 1, cur + 1) : Math.max(0, cur - 1);
+    if (next !== cur) { reset(); onIndex(next); }
   };
   const applyZoom = (next: number) => {
     const s = clampZoom(next);
-    setScale(s);
-    setPan((p) => clampPan(p, s, { width, height }));
+    setZoomPan(s, clampPan(panRef.current, s, { width, height }));
   };
 
   const responder = useRef(PanResponder.create({
     onStartShouldSetPanResponder: () => true,
     onMoveShouldSetPanResponder: () => true,
+    onPanResponderTerminationRequest: () => false,
+    onShouldBlockNativeResponder: () => true,
     onPanResponderGrant: (e) => {
       const touches = e.nativeEvent.touches || [];
       if (touches.length >= 2) {
         const dx = touches[0].pageX - touches[1].pageX;
         const dy = touches[0].pageY - touches[1].pageY;
-        gesture.current = { mode: "pinch", startScale: scale, startDist: Math.hypot(dx, dy), startPan: pan, startX: 0, startY: 0 };
+        gesture.current = { mode: "pinch", startScale: scaleRef.current, startDist: Math.hypot(dx, dy), startPan: panRef.current, startX: 0, startY: 0 };
       } else {
-        gesture.current = { mode: "drag", startScale: scale, startDist: 0, startPan: pan, startX: e.nativeEvent.pageX, startY: e.nativeEvent.pageY };
+        gesture.current = { mode: "drag", startScale: scaleRef.current, startDist: 0, startPan: panRef.current, startX: e.nativeEvent.pageX, startY: e.nativeEvent.pageY };
       }
     },
     onPanResponderMove: (e) => {
@@ -50,21 +57,21 @@ export function ZoomableImageViewer({ images, index, onIndex, onClose }: {
         const dx = touches[0].pageX - touches[1].pageX;
         const dy = touches[0].pageY - touches[1].pageY;
         if (g.mode !== "pinch") {
-          gesture.current = { mode: "pinch", startScale: scale, startDist: Math.hypot(dx, dy), startPan: pan, startX: 0, startY: 0 };
+          gesture.current = { mode: "pinch", startScale: scaleRef.current, startDist: Math.hypot(dx, dy), startPan: panRef.current, startX: 0, startY: 0 };
           return;
         }
         applyZoom(pinchScale(g.startScale, g.startDist, Math.hypot(dx, dy)));
-      } else if (g.mode === "drag" && scale > 1.02) {
-        setPan(clampPan(
+      } else if (g.mode === "drag" && scaleRef.current > 1.02) {
+        setZoomPan(scaleRef.current, clampPan(
           { x: g.startPan.x + (e.nativeEvent.pageX - g.startX), y: g.startPan.y + (e.nativeEvent.pageY - g.startY) },
-          scale, { width, height },
+          scaleRef.current, { width, height },
         ));
       }
     },
     onPanResponderRelease: (e) => {
       const g = gesture.current; gesture.current = null;
       if (g?.mode === "drag") {
-        const dir = swipeDirection(e.nativeEvent.pageX - g.startX, scale);
+        const dir = swipeDirection(e.nativeEvent.pageX - g.startX, scaleRef.current);
         if (dir) go(dir);
       }
     },
