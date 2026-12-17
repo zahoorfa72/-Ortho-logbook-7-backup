@@ -1,11 +1,12 @@
 import { useMemo, useRef, useState } from "react";
 import { Modal, PanResponder, Pressable, Text, TextInput, View, useWindowDimensions } from "react-native";
+import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Ionicons from "@react-native-vector-icons/ionicons";
 
 import { PrimaryButton } from "@/src/components/PrimaryButton";
 import { fontFamily, fontSize, makeStyles, radius, spacing, useTheme } from "@/src/theme";
-import { filterStrokePoints, smoothStroke, textToHandwritingStrokes, type Stroke } from "@/src/department/dept-logic";
+import { filterStrokePoints, mapFingerPoint, textToHandwritingStrokes, type Stroke } from "@/src/department/dept-logic";
 import { penStrokesToText } from "@/src/department/pen-ocr";
 import { useAuth } from "@/src/auth/AuthContext";
 
@@ -45,8 +46,8 @@ export function StrokeView({ strokes, width, height, color, yOffset = 0 }: {
         <View
           key={seg.key}
           style={{
-            position: "absolute", left: seg.left, top: seg.top - 1.5,
-            width: seg.length + 3, height: 3, borderRadius: 2, backgroundColor: ink,
+            position: "absolute", left: seg.left, top: seg.top - 1.1,
+            width: seg.length + 2.2, height: 2.2, borderRadius: 2, backgroundColor: ink,
             transform: [{ rotate: `${seg.angle}rad` }],
             transformOrigin: "0 50%",
           } as any}
@@ -76,30 +77,25 @@ export function PenPadModal({ visible, title, initial, onDone, onClose, onText }
   const insets = useSafeAreaInsets();
   const { width, height } = useWindowDimensions();
   const [strokes, setStrokes] = useState<Stroke[]>(initial || []);
-  // Small-writing model: finger movement is scaled down onto ruled lines so
-  // many words fit one page. Cursor advances after each stroke/word.
-  const WRITE_SCALE = 0.42; const LINE_H = 0.085;
-  const cursor = useRef({ x: 0.03, y: 0.035 });
+  // Ink anchors where the finger touches; movement scaled 0.65 so many
+  // words fit, but ink never teleports/clips (old cursor model bug).
+  const WRITE_SCALE = 0.65; const LINE_H = 0.085;
   const gesture = useRef<{ fx: number; fy: number; ax: number; ay: number } | null>(null);
-  const [page, setPage] = useState(0);
-  const newLine = () => { cursor.current = { x: 0.03, y: cursor.current.y + LINE_H }; setPage(Math.floor(cursor.current.y)); };
-  const [box, setBox] = useState(() => ({ width: Math.max(200, width - spacing.lg * 2), height: Math.max(240, height - 260) }));
+  const [box, setBox] = useState(() => ({ width: Math.max(200, width - spacing.lg * 2), height: 380 }));
 
   const pan = useMemo(() => PanResponder.create({
     onStartShouldSetPanResponder: () => true,
     onMoveShouldSetPanResponder: () => true,
     onPanResponderGrant: (event) => {
       const { locationX, locationY } = event.nativeEvent;
-      gesture.current = { fx: locationX, fy: locationY, ax: cursor.current.x, ay: cursor.current.y };
-      setStrokes((prev) => [...prev, [{ x: cursor.current.x, y: cursor.current.y }]]);
+      const anchor = { x: locationX / Math.max(1, box.width), y: locationY / Math.max(1, box.height) };
+      gesture.current = { fx: locationX, fy: locationY, ax: anchor.x, ay: anchor.y };
+      setStrokes((prev) => [...prev, [anchor]]);
     },
     onPanResponderMove: (event) => {
       const g = gesture.current; if (!g) return;
       const { locationX, locationY } = event.nativeEvent;
-      const point = {
-        x: Math.max(0, Math.min(0.99, g.ax + ((locationX - g.fx) / box.width) * WRITE_SCALE)),
-        y: g.ay + ((locationY - g.fy) / box.height) * WRITE_SCALE,
-      };
+      const point = mapFingerPoint({ x: g.ax, y: g.ay }, { x: g.fx, y: g.fy }, { x: locationX, y: locationY }, box, WRITE_SCALE);
       setStrokes((prev) => {
         if (!prev.length) return [[point]];
         const last = prev[prev.length - 1];
@@ -108,27 +104,15 @@ export function PenPadModal({ visible, title, initial, onDone, onClose, onText }
         return [...prev.slice(0, -1), [...last, point]];
       });
     },
-    onPanResponderRelease: () => {
-      setStrokes((prev) => {
-        const last = prev[prev.length - 1];
-        if (last?.length) {
-          const maxX = Math.max(...last.map((pt) => pt.x));
-          cursor.current = maxX > 0.78
-            ? { x: 0.03, y: cursor.current.y + LINE_H }
-            : { x: Math.min(0.9, maxX + 0.018), y: cursor.current.y };
-          setPage(Math.floor(cursor.current.y));
-        }
-        return prev;
-      });
-      gesture.current = null;
-    },
+    onPanResponderRelease: () => { gesture.current = null; },
+    onPanResponderTerminationRequest: () => false,
   }), [box]);
 
   return (
     <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
-      <View style={[styles.page, { paddingTop: insets.top + spacing.md, paddingBottom: insets.bottom + spacing.md }]}>
+      <KeyboardAwareScrollView bottomOffset={90} keyboardShouldPersistTaps="handled" contentContainerStyle={[styles.page, { paddingTop: insets.top + spacing.md, paddingBottom: insets.bottom + spacing.xl }]}>
         <Text style={styles.title}>{title}</Text>
-        <Text style={styles.help}>Write big with finger — writing becomes small on ruled lines, many words per page. Page {page + 1}. Tap New line for next line.</Text>
+        <Text style={styles.help}>Write with finger on the page — ink starts where your finger touches and writes smaller, so many words fit on the ruled lines.</Text>
         <View
           testID="penpad-fullscreen"
           style={styles.canvas}
@@ -141,15 +125,11 @@ export function PenPadModal({ visible, title, initial, onDone, onClose, onText }
           {Array.from({ length: 12 }).map((_, i) => (
             <View key={i} style={{ position: "absolute", left: 0, right: 0, top: ((i + 1) * LINE_H - 0.01) * box.height, height: 1, backgroundColor: "#D7E3DA" }} />
           ))}
-          <StrokeView strokes={strokes} width={box.width} height={box.height} yOffset={page} />
+          <StrokeView strokes={strokes} width={box.width} height={box.height} />
         </View>
         <View style={styles.row}>
-          <View style={{ flex: 1 }}><PrimaryButton title="Clear" variant="secondary" onPress={() => { setStrokes([]); cursor.current = { x: 0.03, y: 0.035 }; setPage(0); }} /></View>
+          <View style={{ flex: 1 }}><PrimaryButton title="Clear" variant="secondary" onPress={() => setStrokes([])} /></View>
           <View style={{ flex: 1 }}><PrimaryButton title="Undo stroke" variant="secondary" onPress={() => setStrokes((p) => p.slice(0, -1))} /></View>
-        </View>
-        <View style={styles.row}>
-          <View style={{ flex: 1 }}><PrimaryButton title="New line" variant="secondary" onPress={newLine} /></View>
-          <View style={{ flex: 1 }}><PrimaryButton title="Space / next word" variant="secondary" onPress={() => { cursor.current = { ...cursor.current, x: Math.min(0.9, cursor.current.x + 0.05) }; }} /></View>
         </View>
         <View style={styles.row}>
           <View style={{ flex: 1 }}><PrimaryButton title={converting ? "Converting…" : "Convert pen to type"} variant="secondary" onPress={async () => {
@@ -160,7 +140,7 @@ export function PenPadModal({ visible, title, initial, onDone, onClose, onText }
           }} /></View>
           <View style={{ flex: 1 }}><PrimaryButton title="Convert type to my handwriting" variant="secondary" onPress={() => {
             if (!typed.trim()) { setConvertError("Type text below first, then convert to handwriting."); return; }
-            setStrokes(textToHandwritingStrokes(typed, user?.email || user?.id || user?.name || "user")); setPage(0); cursor.current = { x: 0.03, y: 0.035 }; setConverted("Handwriting preview is on the page above. Tap Done to attach.");
+            setStrokes(textToHandwritingStrokes(typed, user?.email || user?.id || user?.name || "user")); setConverted("Handwriting preview is on the page above. Tap Done to attach.");
             setConvertError("");
           }} /></View>
         </View>
@@ -169,7 +149,7 @@ export function PenPadModal({ visible, title, initial, onDone, onClose, onText }
         {!!convertError && <Text style={styles.error}>{convertError}</Text>}
         <PrimaryButton title="Done — attach pen writing" testID="penpad-done" onPress={() => onDone(strokes)} />
         <PrimaryButton title="Cancel" variant="secondary" onPress={onClose} />
-      </View>
+      </KeyboardAwareScrollView>
     </Modal>
   );
 }
@@ -198,7 +178,7 @@ export function PenField({ label, strokes, onChange, testID, onText }: {
       </Pressable>
       {has && (
         <View style={styles.preview}>
-          <StrokeView strokes={strokes} width={320} height={120} />
+          <StrokeView strokes={strokes} width={320} height={200} />
         </View>
       )}
       {open && (
@@ -216,11 +196,11 @@ export function PenField({ label, strokes, onChange, testID, onText }: {
 }
 
 const useStyles = makeStyles((colors) => ({
-  page: { flex: 1, backgroundColor: colors.surfaceSecondary, paddingHorizontal: spacing.lg, gap: spacing.md },
+  page: { flexGrow: 1, backgroundColor: colors.surfaceSecondary, paddingHorizontal: spacing.lg, gap: spacing.md },
   title: { fontFamily: fontFamily.bold, fontSize: fontSize.xl, color: colors.onSurface },
   help: { fontFamily: fontFamily.regular, fontSize: fontSize.base, color: colors.muted },
   canvas: {
-    flex: 1, backgroundColor: "#FFFFFF", borderWidth: 1, borderColor: colors.borderStrong,
+    height: 380, backgroundColor: "#FFFFFF", borderWidth: 1, borderColor: colors.borderStrong,
     borderRadius: radius.md, overflow: "hidden",
   },
   row: { flexDirection: "row", gap: spacing.md },
@@ -233,7 +213,7 @@ const useStyles = makeStyles((colors) => ({
   typeBox: { borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingHorizontal: spacing.md, paddingVertical: spacing.sm, backgroundColor: colors.surface, color: colors.onSurface, fontFamily: fontFamily.regular, fontSize: fontSize.base },
   error: { fontFamily: fontFamily.regular, fontSize: fontSize.sm, color: colors.error || colors.muted },
   preview: {
-    height: 120, backgroundColor: "#FFFFFF", borderWidth: 1, borderColor: colors.border,
+    height: 200, backgroundColor: "#FFFFFF", borderWidth: 1, borderColor: colors.border,
     borderRadius: radius.md, overflow: "hidden", alignItems: "center",
   },
 }));

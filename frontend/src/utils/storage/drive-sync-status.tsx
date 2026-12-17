@@ -68,18 +68,21 @@ export function DriveSyncIndicator() {
 
   if (state.phase === "idle") return null;
   // Trivial progress (trash 0/0, master 0.0 MB) never shows as banner.
-  if (/0\/0|0\.0 MB received/.test(state.message || "")) return null;
+  if (/0\/0|0\.0 MB received|0\.0% \(0 KB/.test(state.message || "")) return null;
   const active = state.phase === "waiting" || state.phase === "uploading" || state.phase === "watching";
   const backgroundColor = state.phase === "error" ? "#FEE2E2" : state.phase === "success" ? "#DCFCE7" : "#DBEAFE";
   const color = state.phase === "error" ? "#991B1B" : state.phase === "success" ? "#166534" : "#1D4ED8";
+  const pct = /([0-9]+(?:\.[0-9]+)?)%/.exec(state.message || "")?.[1];
   const label = state.phase === "waiting"
-    ? "Backup waiting to upload"
-    : state.message || (state.phase === "watching" ? "Drive backup is watching for saved changes" : state.phase === "success" ? "Backup uploaded" : "Uploading backup…");
+    ? "Backup waiting"
+    : state.phase === "uploading"
+      ? `Uploading backup${pct ? ` ${Math.round(Number(pct))}%` : "…"}`
+      : state.phase === "watching" ? "Drive backup watching" : state.phase === "success" ? "Backup uploaded" : state.phase === "error" ? (state.message || "Backup error") : "Uploading backup…";
 
   return (
     <Animated.View {...panResponder.panHandlers} style={{ maxWidth: "100%" as any, flexShrink: 1, flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 7, paddingVertical: 4, borderRadius: 14, backgroundColor, opacity: 0.94 }}>
       {active ? <ActivityIndicator size="small" color={color} /> : null}
-      <Text numberOfLines={state.phase === "error" ? 3 : 2} style={{ color, fontSize: 10, fontWeight: "700", flexShrink: 1 }}>{label}</Text>
+      <Text numberOfLines={1} style={{ color, fontSize: 10, fontWeight: "700", flexShrink: 1 }}>{label}</Text>
     </Animated.View>
   );
 }
