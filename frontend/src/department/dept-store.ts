@@ -10,7 +10,7 @@
 import * as Crypto from "expo-crypto";
 import { db, initializeDatabase } from "@/src/db/database";
 import {
-  canAllotQr, canDeleteRecords, resolveDoctorRecipient, validateFormDate, todayIso,
+  canAddNotePage, canAllotQr, canDeleteRecords, canEditNotePage, resolveDoctorRecipient, validateFormDate, todayIso,
   dcConversionIsValid,
   normalizePrefs,
   normalizeEmailPrefs,
@@ -739,7 +739,7 @@ export function markNotificationsRead(user: DeptUser, ids: string[]) {
 export const DEPT_KINDS = [
   "admission", "qr_pool", "discharge", "visit_note", "followup", "lab_report",
   "review", "dosage", "notification", "notification_pref", "notification_read",
-  "vitals", "order", "task", "transfer", "operation", "delete_permission",
+  "vitals", "order", "task", "transfer", "operation", "delete_permission", "note_page",
 ] as const;
 
 export function addDeptEntry(input: {
@@ -995,4 +995,78 @@ export function deletePatientHistory(recordId: string, user: DeptUser) {
   }
   softDeleteDept(record.id, user);
   return { deleted: record.kind };
+}
+
+// ------------------------------------------------------------ note pages
+// Multiple note pages per patient, shown directly in the patient file.
+// Only doctor/admin can add a page; author or admin edits/deletes it.
+// Page text + pen strokes + image metadata sync and Drive-back-up via
+// dept_records; image bytes live only in the patient Drive PDF and the
+// PR #45 15-day non-admin local expiry applies to those patient images.
+export function addNotePage(input: {
+  patient: DeptPatient; title?: string; text: string; penStrokes?: any[];
+  imageUris?: string[]; imageIndexes?: number[]; user: DeptUser;
+}): DeptRecord {
+  if (!canAddNotePage(input.user.role)) {
+    throw new Error("Only doctor and admin can add note pages. Staff can view note pages.");
+  }
+  if (!input.text.trim() && !(input.penStrokes || []).length && !(input.imageUris || []).length) {
+    throw new Error("Write note text, pen writing, or add an image first.");
+  }
+  const existing = listDeptRecords("note_page", input.patient.id);
+  const pageNumber = existing.length + 1;
+  return insertRecord({
+    patientId: input.patient.id,
+    kind: "note_page",
+    title: (input.title || "").trim() || `Note page ${pageNumber}`,
+    summary: input.text.trim().slice(0, 160),
+    payload: {
+      pageNumber,
+      text: input.text.trim(),
+      penStrokes: input.penStrokes || [],
+      // Local URIs help this phone; indexes resolve the same pictures in
+      // patient pictures/PDF on other phones. No image bytes in payload.
+      imageUris: input.imageUris || [],
+      imageIndexes: input.imageIndexes || [],
+      patientName: input.patient.name,
+      mrNo: input.patient.mrNo,
+    },
+    user: input.user,
+  });
+}
+
+export function updateNotePage(input: {
+  id: string; title?: string; text: string; penStrokes?: any[];
+  imageUris?: string[]; imageIndexes?: number[]; user: DeptUser;
+}): DeptRecord {
+  const page = getDeptRecord(input.id);
+  if (!page || page.kind !== "note_page") throw new Error("Note page not found.");
+  if (!canEditNotePage(input.user, page)) {
+    throw new Error("Only the doctor who wrote this note page, or admin, can edit it.");
+  }
+  const payload = {
+    ...page.payload,
+    text: input.text.trim(),
+    penStrokes: input.penStrokes ?? page.payload.penStrokes ?? [],
+    imageUris: input.imageUris ?? page.payload.imageUris ?? [],
+    imageIndexes: input.imageIndexes ?? page.payload.imageIndexes ?? [],
+    editedAt: nowIso(),
+    editedByName: input.user.name,
+  };
+  db.runSync(
+    "UPDATE dept_records SET title=?, summary=?, payload_json=?, updated_at=?, updated_by=? WHERE id=?",
+    [(input.title || "").trim() || page.title, input.text.trim().slice(0, 160),
+     JSON.stringify(payload), nowIso(), input.user.id, input.id],
+  );
+  return getDeptRecord(input.id)!;
+}
+
+export function deleteNotePage(id: string, user: DeptUser) {
+  const page = getDeptRecord(id);
+  if (!page || page.kind !== "note_page") throw new Error("Note page not found.");
+  if (!canEditNotePage(user, page)) {
+    throw new Error("Only the doctor who wrote this note page, or admin, can delete it.");
+  }
+  softDeleteDept(id, user);
+  return { deleted: "note_page" };
 }

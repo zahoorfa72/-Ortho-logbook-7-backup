@@ -264,8 +264,14 @@ test("round 32: archiver, share PDF and download all use content detection", () 
     "manual share PDF must use the same rule");
   assert.ok(pdfArchive.includes("Number(existing.layoutVersion || 0) >= 6"),
     "pre-v6 patients must not be skipped by the unchanged-revision shortcut");
-  assert.ok(form.includes("isStronglyStampedPageImage(uri)"),
+  // Download/import moved to the shared storage module (auto + manual);
+  // it must still drop old page renders even when the marker is stale.
+  const downloadModule = readFileSync(
+    join(root, "frontend/src/utils/storage/patient-image-download.ts"), "utf8");
+  assert.ok(downloadModule.includes("isStronglyStampedPageImage(uri)"),
     "download must drop old page renders even when the marker is stale");
+  assert.ok(form.includes("importPatientImagesFromDrive"),
+    "patient form download must use the shared import path");
 });
 
 // Round 33 — still doubling with the PR #36 build installed (Wahid MR 1269,

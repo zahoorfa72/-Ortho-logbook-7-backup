@@ -7,7 +7,6 @@ import * as ImageManipulator from "expo-image-manipulator";
 import * as Sharing from "expo-sharing";
 import { Asset, requestPermissionsAsync } from "expo-media-library";
 import * as FileSystem from "expo-file-system/legacy";
-import { convert as convertPdfPagesToImages } from "@uzimandias/react-native-pdf-to-image";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { recognizeText } from "expo-ocr-kit";
 import { extractLabReportDate, hasKnownLabTestName, isLikelyLabReportText, parseLabReportRows, recognizeLabText } from "@/src/utils/lab-ocr";
@@ -40,8 +39,30 @@ import { addFollowUp, getPatientForDepartment } from "@/src/department/dept-stor
 import { uniqueTempName } from "@/src/utils/unique-temp-name";
 import { formatInventoryLabel } from "@/src/utils/inventory-label";
 import { removeDuplicateProcedureAliases } from "@/src/utils/procedure-names";
-import { createPatientImagePdfFile, getPatientImageArchive, isStronglyStampedPageImage } from "@/src/utils/storage/patient-image-archive";
-import { deletePatientImagePdfFromDrive, downloadPatientImageArchiveForPatient, ensurePatientImagePdfOnDrive } from "@/src/utils/storage/google-drive";
+import { createPatientImagePdfFile, getPatientImageArchive } from "@/src/utils/storage/patient-image-archive";
+import { deletePatientImagePdfFromDrive, ensurePatientImagePdfOnDrive } from "@/src/utils/storage/google-drive";
+import {
+  PATIENT_IMAGE_META_KEY,
+  canDeleteImage,
+  imageDaysLeft,
+  imageOwnerLabel,
+  isAdminUser,
+  legacyImageMeta,
+  parsePatientImageMeta,
+  serializePatientImageMeta,
+  type PatientImageMeta,
+} from "@/src/utils/patient-image-policy";
+import {
+  getPatientImageLocalState,
+  hashPatientImage,
+  patientImageUserKey,
+} from "@/src/utils/storage/patient-image-local";
+import { expirePatientImagesForUser } from "@/src/utils/storage/patient-image-expiry";
+import {
+  importPatientImagesFromDrive,
+  mergeExpiredImagesForPdfRebuild,
+  removeTemporaryMergedImages,
+} from "@/src/utils/storage/patient-image-download";
 import { fontFamily, fontSize, makeStyles, radius, spacing, useTheme } from "@/src/theme";
 const LAB_OCR_PIPELINE_VERSION = "row-safe-2026-11-04-v16-qualitative-screening-results";
 const CUSTOM_SCREENING_BOXES_KEY = "ortho_custom_screening_boxes_v1";
@@ -52,6 +73,7 @@ type Patient = {
   diagnosis: string; procedure: string; procedureII?: string; implant: string; implantII: string; implants?: SelectedImplant[];
   address: string; fileName: string; photoUri: string; photos: string[]; date: string;
   operationCount?: number; totalOperations?: number; customData?: Record<string,string>;
+  createdBy?: string; createdByName?: string;
   hcvPlus?: boolean; hbaSg?: boolean; hiv?: boolean; mp?: boolean; dengue?: boolean;
 };
 type Procedure = { id: string; name: string };
@@ -233,6 +255,11 @@ export default function PatientForm() {
   const [photoPreviewSize, setPhotoPreviewSize] = useState({ width: 0, height: 0 });
   const [editingPhotoDimensions, setEditingPhotoDimensions] = useState<{ width: number; height: number } | null>(null);
   const [p, setP] = useState<Patient>(empty);
+  // Per-image ownership (Added by X) resolved from synced metadata, and the
+  // soonest local expiry for the non-admin note.
+  const [photoMetaByUri, setPhotoMetaByUri] = useState<Record<string, PatientImageMeta>>({});
+  const [photoExpiryDays, setPhotoExpiryDays] = useState<number | null>(null);
+  const imageOpenRunRef = useRef("");
   const [customScreeningBoxes, setCustomScreeningBoxes] = useState<CustomScreeningBox[]>([]);
   useEffect(() => { AsyncStorage.getItem(CUSTOM_SCREENING_BOXES_KEY).then(raw => { try { const parsed = raw ? JSON.parse(raw) : []; if (Array.isArray(parsed)) setCustomScreeningBoxes(parsed.filter(item => item && typeof item.id === "string" && typeof item.label === "string")); } catch {} }).catch(() => {}); }, []);
   const savedManualLabResults = useMemo(() => {
@@ -1121,6 +1148,27 @@ export default function PatientForm() {
     }
   };
 
+
+  // Faster document scan: process scanned pages in parallel (3 at a time)
+  // with progress, instead of one slow page after another.
+  const [scanProgress, setScanProgress] = useState("");
+  const persistPhotosParallel = async (uris: string[]): Promise<string[]> => {
+    const results: string[] = new Array(uris.length);
+    let next = 0; let done = 0;
+    const worker = async () => {
+      while (next < uris.length) {
+        const i = next; next += 1;
+        results[i] = await persistPhoto(uris[i]);
+        done += 1;
+        setScanProgress(`Processing scanned page ${done} of ${uris.length}…`);
+      }
+    };
+    try {
+      await Promise.all(Array.from({ length: Math.min(3, uris.length) }, () => worker()));
+    } finally { setScanProgress(""); }
+    return results.filter(Boolean);
+  };
+
   // Gallery keeps multi-select. Scan Document detects page edges and straightens paper records.
 
   const addFromLibrary = async () => {
@@ -1276,8 +1324,7 @@ export default function PatientForm() {
     try {
       const scannedUris = await scanPatientDocuments();
       if (!scannedUris.length) return;
-      const permanentUris: string[] = [];
-      for (const uri of scannedUris) permanentUris.push(await persistPhoto(uri));
+      const permanentUris = await persistPhotosParallel(scannedUris);
       setP(previous => ({ ...previous, photos: [...previous.photos, ...permanentUris] }));
       toast(permanentUris.length === 1 ? "Document scanned, edge-corrected and saved." : permanentUris.length + " document pages scanned, edge-corrected and saved.", "success");
     } catch (e: any) {
@@ -1312,8 +1359,7 @@ export default function PatientForm() {
     try {
       const scannedUris = await scanPatientDocuments();
       if (!scannedUris.length) return;
-      const permanentUris: string[] = [];
-      for (const uri of scannedUris) permanentUris.push(await persistPhoto(uri));
+      const permanentUris = await persistPhotosParallel(scannedUris);
       setP(previous => ({ ...previous, photos: [...previous.photos, ...permanentUris] }));
       toast(permanentUris.length === 1
         ? "Photo captured, document edges corrected and saved."
@@ -1369,6 +1415,10 @@ export default function PatientForm() {
     }
   };
 
+  // Manual download (tap) and auto-download (patient open, below) share
+  // one import path. Manual mode brings back images that expired locally
+  // and restarts their 15-day clock; auto mode skips expired images and
+  // only imports what is missing or newer. Any user may download.
   const openOrDownloadPatientArchivePdf = async () => {
     if (photoBusy) return;
     const patientId = String(id || p.id || "");
@@ -1378,65 +1428,25 @@ export default function PatientForm() {
     }
     setPhotoBusy(true);
     try {
-      const archive = await downloadPatientImageArchiveForPatient({ id: patientId, name: p.name, mrNo: p.mrNo });
-      if (archive.imageCount === 0) throw new Error("This patient's Drive PDF contains no images to import.");
-      const oldStamp = String(p.customData?.drivePatientImagePdfSourceStamp || "");
-      const oldUrisRaw = p.customData?.drivePatientImportedImageUris || "[]";
-      let oldImportedUris: string[] = [];
-      try { const parsed = JSON.parse(oldUrisRaw); if (Array.isArray(parsed)) oldImportedUris = parsed.filter((x:any)=>typeof x === "string"); } catch {}
-      // Only skip when the previously imported image files are still actually
-      // attached to this patient. Stale customData alone must never claim that
-      // images exist when the patient file is empty or those files are gone.
-      if (oldStamp === archive.sourceStamp && oldImportedUris.length > 0) {
-        const attached = new Set((p.photos || []).map(uri => String(uri)));
-        const stillPresent = oldImportedUris.every(uri => attached.has(uri));
-        let readable = stillPresent;
-        if (readable) {
-          for (const uri of oldImportedUris) {
-            if (/^(file|content):\/\//i.test(uri)) {
-              const info = await FileSystem.getInfoAsync(uri).catch(() => ({ exists: false } as any));
-              if (!info.exists) { readable = false; break; }
-            }
-          }
-        }
-        if (readable) {
-          toast("These exact Drive images are already saved in this patient's file.", "info");
-          return;
-        }
+      const result = await importPatientImagesFromDrive(patientId, { mode: "manual" });
+      if (result.imported > 0) {
+        setP(previous => ({
+          ...previous,
+          photos: result.photos,
+          photoUri: result.photos[0] || "",
+          customData: {
+            ...(previous.customData || {}),
+            drivePatientImagePdfSourceStamp: result.sourceStamp,
+            drivePatientImportedImageUris: JSON.stringify(result.importedUris),
+          },
+        }));
+        qc.invalidateQueries({ queryKey: ["patients"] });
+        qc.invalidateQueries({ queryKey: ["patients-paged"] });
+        qc.invalidateQueries({ queryKey: ["patient-detail", patientId] });
+        toast("Downloaded " + result.imported + " image page(s) from this patient's Drive PDF and saved them into this patient record.", "success");
+      } else {
+        toast("These exact Drive images are already saved in this patient's file.", "info");
       }
-      const outputDir = String(FileSystem.cacheDirectory || FileSystem.documentDirectory || "") + "ortho-drive-patient-images/";
-      await FileSystem.makeDirectoryAsync(outputDir, { intermediates: true });
-      const pages = await convertPdfPagesToImages(archive.localUri, {
-        format: "jpeg", scale: 2, quality: 0.96, maxWidth: 2400, outputDir,
-        filePrefix: "patient-" + patientId.slice(-16) + "-page",
-      });
-      if (!Array.isArray(pages) || !pages.length) throw new Error("No readable image pages were found in this patient's Drive PDF.");
-      const importedUris: string[] = [];
-      for (const page of pages) importedUris.push(await persistPhoto(page.uri));
-      // Drop previous page renders even when the marker is missing/stale
-      // (existing patients): a strongly-stamped picture is an old render
-      // of this same PDF, and keeping it beside the fresh renders is how
-      // the count grew (6 -> 7) and stamps doubled. Original photos are
-      // never strongly stamped, so they are always preserved.
-      const preserved: string[] = [];
-      for (const uri of p.photos) {
-        if (oldImportedUris.includes(uri)) continue;
-        if (await isStronglyStampedPageImage(uri)) continue;
-        preserved.push(uri);
-      }
-      const mergedPhotos = [...preserved, ...importedUris];
-      const customData = {
-        ...(p.customData || {}),
-        drivePatientImagePdfSourceStamp: archive.sourceStamp,
-        drivePatientImportedImageUris: JSON.stringify(importedUris),
-      };
-      const payload = { ...p, photos: mergedPhotos, photoUri: mergedPhotos[0] || "", customData };
-      await api.put("/patients/" + encodeURIComponent(patientId), payload);
-      setP(previous => ({ ...previous, photos: mergedPhotos, photoUri: mergedPhotos[0] || "", customData }));
-      qc.invalidateQueries({ queryKey: ["patients"] });
-      qc.invalidateQueries({ queryKey: ["patients-paged"] });
-      qc.invalidateQueries({ queryKey: ["patient-detail", patientId] });
-      toast("Downloaded " + importedUris.length + " image page(s) from this patient's Drive PDF and saved them into this patient record.", "success");
     } catch (e: any) {
       toast(e?.message || "Could not download this patient's images from Google Drive.", "error");
     } finally {
@@ -1452,6 +1462,99 @@ export default function PatientForm() {
     driveImportAutoRun.current = patientId;
     void openOrDownloadPatientArchivePdf();
   }, [downloadDriveImages, isEdit, ready, id]);
+
+  // Resolve Added-by labels + expiry countdown for the photo strip.
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const meta = parsePatientImageMeta(p.customData?.[PATIENT_IMAGE_META_KEY]);
+      const savedUris = new Set((detailedExisting?.photos || existing?.photos || []) as string[]);
+      const local = id && user
+        ? await getPatientImageLocalState(patientImageUserKey(user), String(id)).catch(() => null)
+        : null;
+      const byUri: Record<string, PatientImageMeta> = {};
+      let soonest: number | null = null;
+      for (const uri of p.photos) {
+        const hash = await hashPatientImage(uri).catch(() => "");
+        const seen = hash ? local?.seen[hash] : undefined;
+        const entry = meta.find((candidate) => candidate.hash === hash) ||
+          meta.find((candidate) => seen?.metaId && candidate.id === seen.metaId);
+        if (entry) {
+          byUri[uri] = entry;
+        } else if (!savedUris.has(uri) && user) {
+          // Just added on this screen, not saved yet: owned by this user.
+          byUri[uri] = {
+            id: "", hash, addedById: user.id, addedByName: user.name || "You",
+            addedByEmail: user.email || "", addedAt: new Date().toISOString(), source: "upload",
+          };
+        } else {
+          byUri[uri] = legacyImageMeta({
+            createdBy: (p as any).createdBy || (detailedExisting as any)?.createdBy || (existing as any)?.createdBy,
+            createdByName: (p as any).createdByName || (detailedExisting as any)?.createdByName || (existing as any)?.createdByName,
+          });
+        }
+        const days = imageDaysLeft({
+          // Mirror the expiry clock: first-seen, else added time for own
+          // images, else today (first open does not instantly expire).
+          firstSeenAt: seen?.firstSeenAt ||
+            (user && byUri[uri].source !== "legacy" && canDeleteImage(user, byUri[uri])
+              ? byUri[uri].addedAt
+              : new Date().toISOString()),
+          role: user?.role,
+        });
+        if (days !== null) soonest = soonest === null ? days : Math.min(soonest, days);
+      }
+      if (!cancelled) {
+        setPhotoMetaByUri(byUri);
+        setPhotoExpiryDays(soonest);
+      }
+    })().catch(() => {});
+    return () => { cancelled = true; };
+  }, [p.photos, p.customData?.[PATIENT_IMAGE_META_KEY], id, user?.id, detailedExisting, existing]);
+
+  // Patient opened: expire this non-admin user's old local images, then
+  // auto-download missing/newer images from the Drive PDF with no tap,
+  // for any user. Expired images are not re-downloaded (tombstones);
+  // the Drive PDF itself is never deleted or shrunk by expiry.
+  useEffect(() => {
+    if (!isEdit || !ready || !id || !user) return;
+    const key = String(id) + ":" + patientImageUserKey(user);
+    if (imageOpenRunRef.current === key) return;
+    imageOpenRunRef.current = key;
+    let cancelled = false;
+    (async () => {
+      try {
+        const expiry = await expirePatientImagesForUser(String(id), user as any);
+        if (cancelled) return;
+        if (expiry.removed > 0) {
+          setP(previous => ({
+            ...previous,
+            photos: expiry.remainingPhotos,
+            photoUri: expiry.remainingPhotos[0] || "",
+          }));
+          toast(
+            expiry.removed + " image(s) expired on this phone after 15 days (non-admin). The Google Drive PDF still has them.",
+            "info",
+          );
+        }
+        const result = await importPatientImagesFromDrive(String(id), { mode: "auto", user: user as any });
+        if (cancelled || result.imported <= 0) return;
+        setP(previous => ({
+          ...previous,
+          photos: result.photos,
+          photoUri: result.photos[0] || "",
+        }));
+        qc.invalidateQueries({ queryKey: ["patients"] });
+        qc.invalidateQueries({ queryKey: ["patients-paged"] });
+        qc.invalidateQueries({ queryKey: ["patient-detail", String(id)] });
+        toast("Downloaded " + result.imported + " image(s) from this patient's Drive PDF.", "success");
+      } catch {
+        // Drive not connected or folder not shared on this phone: stay
+        // silent here; the manual download button reports the error.
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [isEdit, ready, id, user?.id]);
 
   const createPatientPdf = async () => {
     if (photoBusy) return;
@@ -1517,32 +1620,62 @@ export default function PatientForm() {
   // offline upload can be retried by the normal automatic Drive backup.
   const uploadCurrentPatientImagesToDrive = async (patientId: string, imageCount: number) => {
     if (!patientId || imageCount <= 0) return; // Never replace a valid PDF with an empty one.
+    let temporaryUris: string[] = [];
     try {
+      // If some images expired locally on this non-admin phone, bring the
+      // full set back temporarily so the rebuilt Drive PDF never loses
+      // them, then remove the temporary copies again.
+      try {
+        const merge = await mergeExpiredImagesForPdfRebuild(patientId);
+        temporaryUris = merge.temporaryUris;
+      } catch {}
       await ensurePatientImagePdfOnDrive(patientId);
       toast("Patient image PDF uploaded and verified in the Google Drive Patient Image PDFs folder.", "success");
     } catch (error: any) {
       toast("Patient data and images are saved on this phone. PDF upload to Google Drive is pending and will retry: " +
         String(error?.message || error), "info");
+    } finally {
+      if (temporaryUris.length) {
+        await removeTemporaryMergedImages(patientId, temporaryUris).catch(() => {});
+      }
     }
   };
 
   const removePhoto = async (idx: number) => {
+    // Delete rule: own images only, admin any. The save path enforces the
+    // same rule; this guard just explains it before trying.
+    const removedUri = p.photos[idx];
+    const removedMeta = removedUri ? photoMetaByUri[removedUri] : undefined;
+    if (removedMeta && user && !canDeleteImage(user, removedMeta)) {
+      toast(
+        "You can only delete images you added. This image was added by " +
+        imageOwnerLabel(removedMeta) + ". Only an administrator can delete it.",
+        "error",
+      );
+      return;
+    }
     // Persist removals immediately. If images remain, rebuild and replace the
     // same Drive PDF; if the last image is removed, preserve the previous PDF.
     const photos = p.photos.filter((_, i) => i !== idx);
     if (photos.length === p.photos.length) return;
-    const updatedPatient = { ...p, photos, photoUri: photos[0] || "" };
+    const remainingMeta = parsePatientImageMeta(p.customData?.[PATIENT_IMAGE_META_KEY])
+      .filter((entry) => !removedMeta?.id || entry.id !== removedMeta.id);
+    const customData = {
+      ...(p.customData || {}),
+      [PATIENT_IMAGE_META_KEY]: serializePatientImageMeta(remainingMeta),
+    };
+    const updatedPatient = { ...p, photos, photoUri: photos[0] || "", customData };
     if (isEdit && id) {
       setPhotoBusy(true);
       try {
         const saved = await api.put("/patients/" + encodeURIComponent(String(id)), updatedPatient);
-        setP((current) => ({ ...current, photos, photoUri: photos[0] || "" }));
+        setP((current) => ({ ...current, photos, photoUri: photos[0] || "", customData }));
         if (saved && typeof saved === "object") {
           qc.setQueryData(["patient-detail", id], saved);
           qc.setQueryData<Patient[]>(["patients"], (current) =>
             Array.isArray(current) ? current.map((patient) =>
               String(patient.id) === String(id)
-                ? { ...patient, photos, photoUri: photos[0] || "" }
+                ? { ...patient, photos, photoUri: photos[0] || "", customData }
                 : patient
             ) : current
           );
@@ -1855,9 +1988,21 @@ export default function PatientForm() {
       const updatedImportedUris = importedUris.map((uri) =>
         uri === replacedUri || uri === editingPhotoOriginal ? permanent : uri
       );
+      // Carry the ownership entry to the edited file: editing an image
+      // must not transfer who added it or look like a delete + new add.
+      const editedMeta = photoMetaByUri[replacedUri];
+      let metaEntries = parsePatientImageMeta(p.customData?.[PATIENT_IMAGE_META_KEY]);
+      if (editedMeta?.id) {
+        const newHash = await hashPatientImage(permanent).catch(() => "");
+        if (newHash) {
+          metaEntries = metaEntries.map((entry) =>
+            entry.id === editedMeta.id ? { ...entry, hash: newHash } : entry);
+        }
+      }
       const customData = {
         ...(p.customData || {}),
         drivePatientImportedImageUris: JSON.stringify(updatedImportedUris),
+        [PATIENT_IMAGE_META_KEY]: serializePatientImageMeta(metaEntries),
       };
 
       // For an existing patient, persist the photo change immediately. Previously
@@ -1944,7 +2089,7 @@ export default function PatientForm() {
       });
       reviewedLabResults.forEach(item => mergedReviewed.set(String(item.test).trim().toLowerCase(), item));
       const allReviewedLabResults = [...mergedReviewed.values()];
-      const customData = {
+      const customData: Record<string, string> = {
         ...(p.customData || {}),
         hcvPlus: p.hcvPlus ? "true" : "false",
         hbaSg: p.hbaSg ? "true" : "false",
@@ -1955,7 +2100,26 @@ export default function PatientForm() {
           labOcrManualResults: JSON.stringify(allReviewedLabResults),
         } : {}),
       };
-      const payload = { ...p, customData };
+      // Image-only save (not the record creator/admin): send the saved
+      // record with only photos + image metadata changed, so typed record
+      // edits cannot block saving images. The save path enforces this too.
+      const imageOnlyBase = isEdit && !canEditCurrentPatient
+        ? (detailedExisting || existing)
+        : null;
+      const payload = imageOnlyBase
+        ? {
+            ...imageOnlyBase,
+            photos: p.photos,
+            photoUri: p.photos[0] || "",
+            customData: {
+              ...(imageOnlyBase.customData || {}),
+              [PATIENT_IMAGE_META_KEY]: customData[PATIENT_IMAGE_META_KEY] ||
+                (imageOnlyBase.customData || {})[PATIENT_IMAGE_META_KEY] || "[]",
+              drivePatientImagePdfSourceStamp: customData.drivePatientImagePdfSourceStamp || "",
+              drivePatientImportedImageUris: customData.drivePatientImportedImageUris || "[]",
+            },
+          }
+        : { ...p, customData };
       return isEdit ? api.put("/patients/" + id, payload) : api.post("/patients", payload);
     },
     onSuccess: async (savedPatient: Patient) => {
@@ -2044,12 +2208,15 @@ export default function PatientForm() {
     !isEdit || user?.role === "admin" || (!!(existing as any)?.createdBy && (existing as any).createdBy === user?.id)
   );
   const onSave = () => {
-    if (!canEdit) {
-      toast(isEdit ? "You do not have permission to edit patient records." : "You do not have permission to add patient records.", "error");
+    if (!isEdit && !canEdit) {
+      toast("You do not have permission to add patient records.", "error");
       return;
     }
-    if (isEdit && !canEditCurrentPatient) {
-      toast("You can only edit patients you created.", "error");
+    // Existing patient: any user may save image changes (add images to any
+    // patient, delete their own). The save path rejects record-field
+    // changes from users who cannot edit this record.
+    if (isEdit && !canEditCurrentPatient && !p.photos.length && !(detailedExisting?.photos || []).length) {
+      toast("Add an image first. Record details can only be edited by the patient creator or an administrator.", "info");
       return;
     }
     if (!p.name.trim() && !p.mrNo.trim()) { toast("Enter at least an MRNo or patient name.", "error"); return; }
@@ -2137,31 +2304,42 @@ export default function PatientForm() {
           </View>
         ) : null}
         <Text style={styles.section}>Patient photos</Text>
+        <Text style={styles.hint}>Any user can add images to any patient. You can delete only images you added; an administrator can delete any image.</Text>
+        {user && !isAdminUser(user) ? (
+          <Text style={styles.hint} testID="image-expiry-note">
+            Images expire in {photoExpiryDays === null ? 15 : photoExpiryDays} day{(photoExpiryDays === 1) ? "" : "s"} (non-admin) on this phone. The Google Drive PDF keeps all images.
+          </Text>
+        ) : user ? (
+          <Text style={styles.hint} testID="image-expiry-note">Admin: images are kept on this phone permanently.</Text>
+        ) : null}
         <View style={{ marginTop: spacing.sm, marginBottom: spacing.sm, padding: spacing.md, borderWidth: 1, borderColor: colors.brandPrimary, borderRadius: radius.md, backgroundColor: colors.surfaceSecondary }}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: spacing.sm, marginBottom: spacing.xs }}>
             <Ionicons name="sparkles" size={22} color={colors.brandPrimary} />
-            <Text style={{ color: colors.brandPrimary, fontFamily: fontFamily.bold, fontSize: fontSize.base }}>DOCUMENT SCANNING</Text>
+            <Text style={{ color: colors.brandPrimary, fontFamily: fontFamily.bold, fontSize: fontSize.base }}>NOTE PAGES</Text>
           </View>
           <Text style={{ color: colors.onSurfaceSecondary, fontSize: fontSize.xs, marginBottom: spacing.sm }}>
-            Scan existing patient photos, detect document edges, and correct perspective. Image enhancement AI is disabled to keep the app responsive.
+            Patient note pages in the patient file: swipe page by page, pen + type + images. Only doctor and admin can add note pages.
           </Text>
           <Pressable
-            style={[styles.secondary, { backgroundColor: colors.brandPrimary, justifyContent: "center" }, photoBusy && { opacity: 0.5 }]}
-            onPress={scanDocumentsToPatientPhotos}
-            disabled={photoBusy || cameraOpen}
-            testID="open-ai-image-tools-button"
+            style={[styles.secondary, { backgroundColor: colors.brandPrimary, justifyContent: "center" }]}
+            onPress={() => {
+              if (id) router.push({ pathname: "/patient-file", params: { id, section: "Note Pages" } } as any);
+              else toast("Save the patient first, then add note pages from the patient file.", "error");
+            }}
+            testID="open-note-pages-button"
             accessibilityRole="button"
-            accessibilityLabel="Scan existing patient images"
+            accessibilityLabel="Open patient note pages"
           >
-            <Ionicons name="sparkles" size={19} color={colors.onBrandPrimary} />
-            <Text style={[styles.secondaryText, { color: colors.onBrandPrimary, fontFamily: fontFamily.bold }]}> Scan Existing Images</Text>
+            <Ionicons name="document-text-outline" size={19} color={colors.onBrandPrimary} />
+            <Text style={[styles.secondaryText, { color: colors.onBrandPrimary, fontFamily: fontFamily.bold }]}> Note Pages</Text>
           </Pressable>
         </View>
+        {!!scanProgress && <Text style={styles.hint} testID="scan-progress">{scanProgress}</Text>}
         <View style={styles.photoActions}>
           <PrimaryButton title={"Add from Gallery" + (p.photos.length ? " (+)" : "")} onPress={addFromLibrary} disabled={!imagePickerReady || photoBusy} testID="add-photo-library-button" />
-          <Pressable style={[styles.secondary, photoBusy && { opacity: 0.5 }]} onPress={scanDocumentsToPatientPhotos} disabled={photoBusy || cameraOpen} testID="scan-patient-document-button">
+          <Pressable style={[styles.secondary, photoBusy && { opacity: 0.5 }]} onPress={() => { void scanWithCameraDocuments(); }} disabled={photoBusy || cameraOpen} testID="scan-patient-document-button">
             <Ionicons name="scan-outline" size={18} color={colors.brandPrimary} />
-            <Text style={styles.secondaryText}> {photoBusy ? "Processing…" : (p.photos.length ? "Scan Existing Photo" : "Scan Document")}</Text>
+            <Text style={styles.secondaryText}> {photoBusy ? (scanProgress || "Processing…") : "Scan Document"}</Text>
           </Pressable>
           <Pressable style={[styles.secondary, photoBusy && { opacity: 0.5 }]} onPress={addFromCamera} disabled={photoBusy || cameraOpen} testID="add-photo-camera-button">
             <Ionicons name="camera" size={18} color={colors.onSurface} />
@@ -2188,13 +2366,16 @@ export default function PatientForm() {
         ) : (
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.photoStrip}>
             {p.photos.map((uri, idx) => (
-              <View key={`${uri}-${idx}`} style={styles.photoBox} testID={`patient-photo-${idx}`}>
+              <View key={`${uri}-${idx}`} style={{ width: 140 }} testID={`patient-photo-${idx}`}>
+              <View style={styles.photoBox}>
                 <Pressable style={{ flex: 1 }} onPress={() => setSelectedPhoto(uri)} testID={`open-patient-photo-${idx}`}>
                   <Image source={{ uri }} style={styles.photoThumb} resizeMode="cover" />
                 </Pressable>
-                <Pressable style={styles.photoRemove} onPress={() => removePhoto(idx)} hitSlop={8} testID={`remove-photo-${idx}`}>
-                  <Ionicons name="close" size={16} color="#FFFFFF" />
-                </Pressable>
+                {user && photoMetaByUri[uri] && canDeleteImage(user, photoMetaByUri[uri]) ? (
+                  <Pressable style={styles.photoRemove} onPress={() => removePhoto(idx)} hitSlop={8} testID={`remove-photo-${idx}`} accessibilityRole="button" accessibilityLabel={`Delete image ${idx + 1} added by ${imageOwnerLabel(photoMetaByUri[uri])}`}>
+                    <Ionicons name="close" size={16} color="#FFFFFF" />
+                  </Pressable>
+                ) : null}
                 <Pressable
                   onPress={() => { void savePhotoToDevice(uri); }}
                   disabled={photoBusy}
@@ -2206,6 +2387,10 @@ export default function PatientForm() {
                 >
                   <Ionicons name="download-outline" size={17} color="#FFFFFF" />
                 </Pressable>
+              </View>
+              <Text style={[styles.hint, { marginTop: spacing.xs }]} numberOfLines={2} testID={`photo-added-by-${idx}`}>
+                Added by {photoMetaByUri[uri] ? imageOwnerLabel(photoMetaByUri[uri]) : "…"}
+              </Text>
               </View>
             ))}
           </ScrollView>
@@ -2855,8 +3040,13 @@ export default function PatientForm() {
       <View style={[styles.footer, { paddingBottom: insets.bottom + spacing.md }]}>
         {canEditCurrentPatient ? (
           <PrimaryButton title={isEdit ? "Update Record" : "Save Record"} onPress={onSave} testID="save-patient-button" loading={save.isPending} />
+        ) : isEdit ? (
+          <>
+            <PrimaryButton title="Save images" onPress={onSave} testID="save-patient-images-button" loading={save.isPending} />
+            <Text style={styles.permission}>You can add images to this patient and delete images you added. Record details can only be edited by the patient creator or an administrator.</Text>
+          </>
         ) : (
-          <Text style={styles.permission}>{isEdit ? (canEdit ? "You can only edit patients you created. Patient records from all clinic users remain visible." : "Your account does not have permission to edit patient records.") : "Your account does not have permission to add patient records."}</Text>
+          <Text style={styles.permission}>Your account does not have permission to add patient records.</Text>
         )}
       </View>
     </View>

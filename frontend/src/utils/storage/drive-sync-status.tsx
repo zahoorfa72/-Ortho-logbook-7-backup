@@ -77,7 +77,7 @@ export function DriveSyncIndicator() {
     : state.message || (state.phase === "watching" ? "Drive backup is watching for saved changes" : state.phase === "success" ? "Backup uploaded" : "Uploading backup…");
 
   return (
-    <Animated.View {...panResponder.panHandlers} style={{ position: "absolute", left: 0, top: 0, zIndex: 9999, elevation: 12, maxWidth: Math.min(state.phase === "error" ? 300 : 260, width - 16), flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 7, paddingVertical: 4, borderRadius: 14, backgroundColor, opacity: 0.94, transform: position.getTranslateTransform() }}>
+    <Animated.View {...panResponder.panHandlers} style={{ maxWidth: "100%" as any, flexShrink: 1, flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 7, paddingVertical: 4, borderRadius: 14, backgroundColor, opacity: 0.94 }}>
       {active ? <ActivityIndicator size="small" color={color} /> : null}
       <Text numberOfLines={state.phase === "error" ? 3 : 2} style={{ color, fontSize: 10, fontWeight: "700", flexShrink: 1 }}>{label}</Text>
     </Animated.View>
