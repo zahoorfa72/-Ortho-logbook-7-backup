@@ -215,7 +215,7 @@ jobs:
           print(f"Added Maven Central mirror to {changed} Gradle file(s)")
           PY
 
-      - name: Force NDK version in gradle.properties
+      - name: Force one valid NDK version across Android modules
         run: |
           set -euo pipefail
           PROPS=frontend/android/gradle.properties
@@ -227,6 +227,29 @@ jobs:
             echo "org.gradle.caching=true"
             echo "org.gradle.configureondemand=false"
           } >> "$PROPS"
+
+          NDK_DIR="$ANDROID_HOME/ndk/${NDK_VERSION}"
+          test -s "$NDK_DIR/source.properties" || {
+            echo "::error::Required NDK is incomplete: $NDK_DIR"
+            exit 1
+          }
+
+          # Some Expo native subprojects can retain AGP's stale default NDK
+          # (27.0.12077973) instead of inheriting Expo's root NDK (27.1.12297006).
+          # Override module-level values after each Android module is evaluated.
+          cat >> frontend/android/build.gradle <<'GRADLE'
+
+          subprojects { child ->
+            child.afterEvaluate {
+              if (child.plugins.hasPlugin("com.android.library") ||
+                  child.plugins.hasPlugin("com.android.application")) {
+                child.android {
+                  ndkVersion rootProject.ext.ndkVersion
+                }
+              }
+            }
+          }
+          GRADLE
 
       - name: Make gradlew executable
         run: chmod +x frontend/android/gradlew
