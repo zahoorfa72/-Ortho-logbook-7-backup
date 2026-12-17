@@ -5,8 +5,13 @@ import { smoothStroke, type Stroke } from "@/src/department/dept-logic";
 /** Render strokes to a BMP image in cache and run on-device OCR (expo-ocr-kit).
  * Handwriting recognition quality depends on clear writing; result is
  * always shown editable, never saved silently. No image leaves the phone. */
-export async function penStrokesToText(strokes: Stroke[]): Promise<string> {
-  const W = 1200; const H = 800;
+async function ocrStrokes(strokes: Stroke[]): Promise<string> {
+  const all = (strokes || []).flat();
+  if (!all.length) return "";
+  const minX = Math.min(...all.map((p) => p.x)); const maxX = Math.max(...all.map((p) => p.x));
+  const minY = Math.min(...all.map((p) => p.y)); const maxY = Math.max(...all.map((p) => p.y));
+  const spanX = Math.max(0.05, maxX - minX); const spanY = Math.max(0.03, maxY - minY);
+  const W = 1600; const H = Math.max(300, Math.min(1200, Math.round(1600 * spanY / spanX)));
   const px = new Uint8Array(W * H).fill(255);
   const draw = (x: number, y: number) => {
     for (let dy = -3; dy <= 3; dy += 1) for (let dx = -3; dx <= 3; dx += 1) {
@@ -16,7 +21,7 @@ export async function penStrokesToText(strokes: Stroke[]): Promise<string> {
   };
   for (const stroke of strokes || []) {
     const pts = smoothStroke(stroke || [], 0.004);
-    for (const p of pts) draw(p.x * (W - 40) + 20, p.y * (H - 40) + 20);
+    for (const p of pts) draw(((p.x - minX) / spanX) * (W - 80) + 40, ((p.y - minY) / spanY) * (H - 80) + 40);
   }
   // 24-bit BMP, bottom-up rows padded to 4 bytes.
   const rowSize = Math.ceil((W * 3) / 4) * 4;
@@ -41,9 +46,33 @@ export async function penStrokesToText(strokes: Stroke[]): Promise<string> {
   try {
     const result: any = await recognizeText(uri);
     const text = String(result?.text || result?.fullText || (Array.isArray(result?.blocks) ? result.blocks.map((b: any) => b.text).join("\n") : "") || "").trim();
-    if (!text) throw new Error("Could not read handwriting. Write bigger, clear separate letters, then convert again. You can also type the text below.");
     return text;
   } finally {
     FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => {});
   }
+}
+
+/** Pen -> type: split writing into lines by vertical gaps, OCR each line
+ * cropped/upscaled, join. Editable result; clear error if unreadable. */
+export async function penStrokesToText(strokes: Stroke[]): Promise<string> {
+  const clean = (strokes || []).filter((st) => st.length);
+  if (!clean.length) throw new Error("Write with pen first, then convert to type.");
+  const sorted = [...clean].sort((a, b) => Math.min(...a.map((p) => p.y)) - Math.min(...b.map((p) => p.y)));
+  const lines: Stroke[][] = [];
+  for (const st of sorted) {
+    const top = Math.min(...st.map((p) => p.y)); const bottom = Math.max(...st.map((p) => p.y));
+    const line = lines.find((l) => {
+      const lt = Math.min(...l.flat().map((p) => p.y)); const lb = Math.max(...l.flat().map((p) => p.y));
+      return top < lb && bottom > lt;
+    });
+    if (line) line.push(st); else lines.push([st]);
+  }
+  const parts: string[] = [];
+  for (const line of lines) {
+    const text = await ocrStrokes(line).catch(() => "");
+    if (text) parts.push(text);
+  }
+  const joined = parts.join("\n").trim();
+  if (!joined) throw new Error("Could not read handwriting. Write clear separate letters on the ruled lines, then convert again. You can also type the text below.");
+  return joined;
 }

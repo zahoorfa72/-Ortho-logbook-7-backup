@@ -5,6 +5,24 @@ import { triggerAutomaticDriveBackup } from "@/src/utils/storage/drive-auto-back
 import { removeDuplicateProcedureAliases } from "@/src/utils/procedure-names";
 import { removeCachedRowsById } from "@/src/query-client";
 import { buildPatientListPageQuery } from "@/src/api/patient-list-query";
+import {
+  IMAGE_ONLY_CUSTOM_DATA_KEYS,
+  PATIENT_IMAGE_META_KEY,
+  canDeleteImage,
+  imageOwnerLabel,
+  isImageOnlyChange,
+  legacyImageMeta,
+  parsePatientImageMeta,
+  reconcilePatientImageMeta,
+  serializePatientImageMeta,
+} from "@/src/utils/patient-image-policy";
+import {
+  getAllPatientImageLocalStates,
+  getPatientImageLocalState,
+  hashPatientImage,
+  patientImageUserKey,
+} from "@/src/utils/storage/patient-image-local";
+import { readPatientPhotoRow } from "@/src/utils/storage/patient-image-archive";
 
 const id = () => Crypto.randomUUID();
 const nowIso = () => new Date().toISOString();
@@ -608,6 +626,140 @@ async function assertRecordAccess(recordCreatedBy: string | null | undefined) {
 function serializePhotos(p: Patient): string {
   const list = Array.isArray(p.photos) && p.photos.length ? p.photos : (p.photoUri ? [p.photoUri] : []);
   return JSON.stringify(list);
+}
+
+function patientPhotosOf(p: any): string[] {
+  const list: string[] = Array.isArray(p?.photos)
+    ? p.photos.filter((x: any): x is string => typeof x === "string" && !!x.trim())
+    : [];
+  if (list.length) return [...new Set(list.map((x) => x.trim()))];
+  return p?.photoUri ? [String(p.photoUri)] : [];
+}
+
+function loadPatientForImageCheck(patientId: string): Patient | null {
+  const row = db.getFirstSync<any>(
+    "SELECT id,mr_no,name,gender,age,diagnosis,procedure,procedure_ii,implant,implant_ii,implant_id,implant_ii_id,address,file_name,date,created_at,created_by,created_by_name,updated_at,updated_by,custom_data_json FROM patients WHERE id=? LIMIT 1",
+    [patientId],
+  );
+  if (!row) return null;
+  const photoRow = readPatientPhotoRow(patientId);
+  return hydratePatientImplants(patientId, fromPatient({ ...row, ...photoRow }));
+}
+
+/**
+ * Image permission enforcement for every patient save (not only the form
+ * UI): stamp who added each new image, preserve who added existing ones,
+ * and refuse removal of an image added by somebody else unless admin.
+ * Images that merely expired on this phone are preserved in metadata,
+ * never treated as a deletion.
+ */
+async function preparePatientImageSave(oldPatient: Patient | null, body: any, me: any): Promise<any> {
+  const oldPhotos = oldPatient ? patientPhotosOf(oldPatient) : [];
+  // A payload with no photo fields at all means "photos unchanged", never
+  // "delete every image" (list rows without photos must not wipe them).
+  const newPhotos = oldPatient && body?.photos === undefined && body?.photoUri === undefined
+    ? oldPhotos
+    : patientPhotosOf(body);
+  const diff = (from: string[], against: string[]) => {
+    const pool = [...against];
+    const result: string[] = [];
+    for (const uri of from) {
+      const index = pool.indexOf(uri);
+      if (index >= 0) pool.splice(index, 1);
+      else result.push(uri);
+    }
+    return result;
+  };
+  const addedUris = diff(newPhotos, oldPhotos);
+  const removedUris = diff(oldPhotos, newPhotos);
+  const addedHashes = await Promise.all(addedUris.map((uri) => hashPatientImage(uri).catch(() => "")));
+  const removedHashes = await Promise.all(removedUris.map((uri) => hashPatientImage(uri).catch(() => "")));
+
+  const removedMetaIds: string[] = [];
+  const preservedMetaIds: string[] = [];
+  if (oldPatient && (removedUris.length || addedUris.length)) {
+    const states = await getAllPatientImageLocalStates(oldPatient.id).catch(() => []);
+    for (const hash of removedHashes.filter(Boolean)) {
+      for (const state of states) {
+        const metaId = state.seen[hash]?.metaId;
+        if (metaId && !removedMetaIds.includes(metaId)) removedMetaIds.push(metaId);
+      }
+    }
+    const myState = await getPatientImageLocalState(
+      patientImageUserKey(me), oldPatient.id,
+    ).catch(() => null);
+    for (const stone of myState?.expired || []) {
+      if (stone.metaId && !preservedMetaIds.includes(stone.metaId)) {
+        preservedMetaIds.push(stone.metaId);
+      }
+    }
+  }
+
+  const existingMeta = parsePatientImageMeta((oldPatient as any)?.customData?.[PATIENT_IMAGE_META_KEY]);
+  const clientMeta = parsePatientImageMeta(body?.customData?.[PATIENT_IMAGE_META_KEY]);
+  const reconciled = reconcilePatientImageMeta({
+    existing: existingMeta,
+    client: clientMeta,
+    addedHashes: addedHashes.filter(Boolean),
+    removedHashes: removedHashes.filter(Boolean),
+    removedMetaIds,
+    preservedMetaIds,
+    user: me,
+    nowIso: nowIso(),
+    makeId: id,
+  });
+  for (const entry of reconciled.deleted) {
+    if (!canDeleteImage(me, entry)) {
+      throw new Error(
+        "You can only delete images you added. This image was added by " +
+        imageOwnerLabel(entry) + ". Only an administrator can delete it.",
+      );
+    }
+  }
+  if (reconciled.legacyRemovedCount > 0 && oldPatient &&
+      !canDeleteImage(me, legacyImageMeta(oldPatient))) {
+    throw new Error(
+      "You can only delete images you added. This older image belongs to " +
+      imageOwnerLabel(legacyImageMeta(oldPatient)) +
+      ". Only an administrator can delete it.",
+    );
+  }
+  const customData = { ...((body?.customData && typeof body.customData === "object") ? body.customData : {}) };
+  if (reconciled.entries.length || PATIENT_IMAGE_META_KEY in customData || existingMeta.length) {
+    customData[PATIENT_IMAGE_META_KEY] = serializePatientImageMeta(reconciled.entries);
+  }
+  return { ...body, photos: newPhotos, photoUri: newPhotos[0] || "", customData };
+}
+
+/**
+ * Image-only save for any signed-in user on any patient (added by admin or
+ * anybody else): photos + image metadata only. Record fields, implants and
+ * stock are untouched; those keep the creator/admin/can-edit rules.
+ */
+async function savePatientImagesOnly(oldPatient: Patient, prepared: any, me: any) {
+  const now = nowIso();
+  const photos = patientPhotosOf(prepared);
+  const customData: Record<string, string> = { ...((oldPatient as any).customData || {}) };
+  for (const key of IMAGE_ONLY_CUSTOM_DATA_KEYS) {
+    if (prepared?.customData && key in prepared.customData) {
+      customData[key] = String(prepared.customData[key] ?? "");
+    }
+  }
+  db.withTransactionSync(() => {
+    db.runSync(
+      "UPDATE patients SET photo_uri=?,photos_json=?,custom_data_json=?,updated_at=?,updated_by=? WHERE id=?",
+      [photos[0] || "", JSON.stringify(photos), JSON.stringify(customData), now, me.id, oldPatient.id],
+    );
+    db.runSync(
+      "INSERT INTO patient_history (id,patient_id,user_id,action,snapshot_json,created_at) VALUES (?,?,?,?,?,?)",
+      [id(), oldPatient.id, me.id, "edit", snapshot({ ...oldPatient, photoUri: "", photos: [] }), now],
+    );
+  });
+  try { triggerAutomaticDriveBackup("patients"); } catch {}
+  return {
+    ...oldPatient, photos, photoUri: photos[0] || "", customData,
+    updatedAt: now, updatedBy: me.id,
+  };
 }
 
 async function savePatient(p: Patient, editing: boolean) {
@@ -1493,7 +1645,11 @@ export const api = {
       removeCachedRowsById(ids, [["inventory"], ["inventory-categories"], ["inventory", "stock-picker"]]);
       return { success: true, deleted } as any;
     }
-    if (normalizedPath === "/patients") return (await savePatient(body, false)) as any;
+    if (normalizedPath === "/patients") {
+      const me = await currentUserRow();
+      if (!me) throw new Error("Not signed in.");
+      return (await savePatient(await preparePatientImageSave(null, body, me), false)) as any;
+    }
     if (normalizedPath === "/patients-bulk-delete") {
       const me = await currentUserRow();
       if (!me) throw new Error("Not signed in.");
@@ -1574,10 +1730,21 @@ export const api = {
     }
     const pm = normalizedPath.match(/^\/patients\/(.+)$/);
     if (pm) {
-      const existing = db.getFirstSync<any>("SELECT created_by FROM patients WHERE id=?", [pm[1]]);
-      if (!existing) throw new Error("Patient not found.");
-      await assertRecordAccess(existing.created_by);
-      return (await savePatient(body, true)) as any;
+      const me = await currentUserRow();
+      if (!me) throw new Error("Not signed in.");
+      const oldPatient = loadPatientForImageCheck(decodeURIComponent(pm[1]));
+      if (!oldPatient) throw new Error("Patient not found.");
+      // Any signed-in user may add images to any patient, and delete their
+      // own images. Editing the record itself still needs admin, or the
+      // creator with can-edit permission (unchanged rule).
+      const fullEditor = me.role === "admin" ||
+        (Number(me.can_edit_patients) === 1 && !!oldPatient.createdBy && oldPatient.createdBy === me.id);
+      const prepared = await preparePatientImageSave(oldPatient, body, me);
+      if (fullEditor) return (await savePatient(prepared, true)) as any;
+      if (isImageOnlyChange(oldPatient, prepared)) {
+        return (await savePatientImagesOnly(oldPatient, prepared, me)) as any;
+      }
+      throw new Error("You can only edit patients you created. You can still add images to this patient, and delete images you added.");
     }
     const receiptBatchMatch=normalizedPath.match(/^\/stock-receipt-batches\/(.+)$/);
     if(receiptBatchMatch){

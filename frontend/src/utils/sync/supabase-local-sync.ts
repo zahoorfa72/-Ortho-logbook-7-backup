@@ -6,6 +6,8 @@ import { storage } from "@/src/utils/storage";
 import { supabase } from "@/src/lib/supabase";
 import { queryClient } from "@/src/query-client";
 import { triggerAutomaticDriveBackup } from "@/src/utils/storage/drive-auto-backup";
+import { runPatientImageExpiryCleanup } from "@/src/utils/storage/patient-image-expiry";
+import { autoDownloadMissingPatientImages } from "@/src/utils/storage/patient-image-download";
 import {
   pullApprovedOrthoChanges,
   saveOrthoSyncCursor,
@@ -1395,6 +1397,9 @@ async function runSync(workspaceId: string, deviceId: string, userId: string): P
       // own upload stalls. A push/refresh failure must never skip the pull
       // that already ran, so the outbound phase is guarded on its own.
       await pullApprovedChanges(workspaceId, deviceId);
+      // New patient metadata may have just arrived: expire old local
+      // images and auto-download missing ones (throttled, background).
+      runPatientImageMaintenance();
       try {
         await pushPendingChanges(workspaceId, deviceId, userId, liveRole, livePermissions, isEmptyCloudBaseline);
         await refreshSubmittedRequestStatuses(workspaceId, userId);
@@ -1459,6 +1464,29 @@ async function runSync(workspaceId: string, deviceId: string, userId: string): P
   }
 }
 
+let lastPatientImageMaintenanceAt = 0;
+let patientImageMaintenanceInFlight = false;
+// Launch + sync patient-image maintenance: 15-day non-admin local expiry
+// cleanup (Drive PDF never touched) and bounded auto-download of images
+// that synced metadata says exist but are not on this phone yet. Both are
+// throttled and fire-and-forget so they never delay the sync status.
+function runPatientImageMaintenance() {
+  const now = Date.now();
+  if (patientImageMaintenanceInFlight || now - lastPatientImageMaintenanceAt < 30 * 60 * 1000) return;
+  lastPatientImageMaintenanceAt = now;
+  patientImageMaintenanceInFlight = true;
+  void (async () => {
+    try { await runPatientImageExpiryCleanup(); } catch {}
+    try {
+      const imported = await autoDownloadMissingPatientImages(2);
+      if (imported > 0) {
+        queryClient.invalidateQueries({ queryKey: ["patients"] });
+        queryClient.invalidateQueries({ queryKey: ["patients-paged"] });
+      }
+    } catch {}
+  })().finally(() => { patientImageMaintenanceInFlight = false; });
+}
+
 export function startOrthoCloudSync(workspaceId: string, deviceId: string, role: OrthoRole, userId: string) {
   if (!workspaceId || !deviceId || !userId) return;
   if (runningWorkspace === workspaceId && currentDeviceId === deviceId && currentRole === role && currentUserId === userId && pollTimer) return;
@@ -1467,6 +1495,7 @@ export function startOrthoCloudSync(workspaceId: string, deviceId: string, role:
   currentDeviceId = deviceId;
   currentUserId = userId;
   currentRole = role;
+  runPatientImageMaintenance();
   void runSync(workspaceId, deviceId, userId);
   stopRealtime = subscribeToOrthoApprovedChanges(workspaceId, () => {
     void runSync(workspaceId, currentDeviceId, currentUserId);

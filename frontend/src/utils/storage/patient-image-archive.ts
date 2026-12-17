@@ -9,6 +9,7 @@ import { File as ExpoFile } from "expo-file-system";
 import { Image } from "react-native";
 import { decodeBaselineJpeg } from "@/src/utils/jpeg-decode";
 import { detectStampedPage } from "./stamped-page-detect";
+import { getAllPatientImageLocalStates } from "./patient-image-local";
 
 const ARCHIVE_KEY = "ortho_patient_image_archives_v1";
 const ARCHIVE_DIR = (FileSystem.documentDirectory || "") + "patient-image-archives/";
@@ -574,6 +575,26 @@ export async function archivePatientImagesForPatient(patientId: string, onProgre
   const mrNo = String(patient.mr_no || "");
   const all = await readArchives();
   const existing = all[id];
+
+  // 15-day expiry shrink guard: on a non-admin phone some images may have
+  // expired locally while the Drive PDF still holds all of them. Rebuilding
+  // from the remaining local set would replace the Drive PDF with a smaller
+  // one and lose the expired images for everyone, so preserve the existing
+  // archive instead. The patient form merges the full set back temporarily
+  // before an intentional rebuild (mergeExpiredImagesForPdfRebuild), and
+  // admin/manual download clears the tombstones.
+  if (!allowEmptyReplacement && existing && sources.length > 0 &&
+      Number(existing.imageCount || 0) > sources.length &&
+      (existing.driveFileId || existing.driveSourceStamp)) {
+    const localStates = await getAllPatientImageLocalStates(id).catch(() => []);
+    if (localStates.some((state) => state.expired.length > 0)) {
+      const info = await FileSystem.getInfoAsync(existing.localUri).catch(() => null);
+      if (info?.exists && Number(info.size || 0) > 8) {
+        onProgress?.("Some images expired on this phone; the full Google Drive PDF for " + name + " was preserved unchanged.");
+        return existing;
+      }
+    }
+  }
 
   // Empty replacement is allowed only for the explicit admin-approved
   // "update Drive PDF" action. Routine backup/restore must never interpret

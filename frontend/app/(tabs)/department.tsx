@@ -11,6 +11,7 @@ import * as Sharing from "expo-sharing";
 
 import { useAuth } from "@/src/auth/AuthContext";
 import { Field } from "@/src/components/Field";
+import { SideMenu, SideMenuButton } from "@/src/components/SideMenu";
 import { PrimaryButton } from "@/src/components/PrimaryButton";
 import { EmptyState } from "@/src/components/EmptyState";
 import { useToast } from "@/src/components/toast";
@@ -45,6 +46,7 @@ export default function DepartmentScreen() {
   const { user } = useAuth();
   const toast = useToast();
   const [section, setSection] = useState<Section>("Dashboard");
+  const [sideMenuOpen, setSideMenuOpen] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const [search, setSearch] = useState("");
   const [admitOpen, setAdmitOpen] = useState(false);
@@ -158,6 +160,7 @@ export default function DepartmentScreen() {
   return (
     <View style={[styles.container, { paddingTop: insets.top + spacing.sm }]}>
       <View style={styles.header}>
+        <SideMenuButton onPress={() => setSideMenuOpen(true)} />
         <View style={{ flex: 1 }}>
           <Text style={styles.title}>Ortho Department</Text>
           <Text style={styles.subtitle}>Digital ward · admitted patients · QR files</Text>
@@ -172,6 +175,12 @@ export default function DepartmentScreen() {
         </Pressable>
       </View>
 
+      <SideMenu visible={sideMenuOpen} title="All options" onClose={() => setSideMenuOpen(false)} items={[
+        ...SECTIONS.map((name) => ({ label: name + (name === "Reviews" && data.pendingReviews.length ? ` (${data.pendingReviews.length})` : ""), active: section === name, onPress: () => setSection(name) })),
+        { label: "+ Admit patient", onPress: () => { setAdmitQrRecordId(""); setAdmitOpen(true); } },
+        { label: "Scan QR", onPress: startScan },
+        ...["Overview","Timeline","Vitals","Pre-op","Post-op","Follow-up","Labs","Notes","Dosage","Orders","DC Card"].map((n) => ({ label: `Patient file: ${n}`, onPress: () => setSection("Admitted") })),
+      ]} />
       <View style={styles.menuGrid}>
         {SECTIONS.map((name) => (
           <Pressable key={name} testID={`dept-section-${name.toLowerCase().replace(/\s+/g, "-")}`}
@@ -199,7 +208,7 @@ export default function DepartmentScreen() {
               <StatCard label="Admitted now" value={data.admitted.length} icon="bed-outline" onPress={() => setSection("Admitted")} />
               <StatCard label="Free QR codes" value={data.pool.filter((q) => !q.activePatientId).length} icon="qr-code-outline" onPress={() => setSection("QR Codes")} />
               <StatCard label="Pending reviews" value={data.pendingReviews.length} icon="fitness-outline" onPress={() => setSection("Reviews")} />
-              <StatCard label="Unread alerts" value={unread} icon="notifications-outline" onPress={() => setSection("Alerts")} />
+              <StatCard label="Alerts for you" value={unread} icon="notifications-outline" onPress={() => setSection("Alerts")} />
               <StatCard label="Follow-ups due today" value={data.dueToday.length} icon="calendar-outline" />
               <StatCard label="Doctor visits today" value={data.visitsToday.length} icon="medkit-outline" />
               <StatCard label="Operations listed" value={data.operations.length} icon="pulse-outline" onPress={() => setSection("Operations")} />

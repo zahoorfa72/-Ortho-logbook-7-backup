@@ -12,6 +12,7 @@ import * as Sharing from "expo-sharing";
 import { useAuth } from "@/src/auth/AuthContext";
 import { Field } from "@/src/components/Field";
 import { PrimaryButton } from "@/src/components/PrimaryButton";
+import { SideMenu, SideMenuButton } from "@/src/components/SideMenu";
 import { EmptyState } from "@/src/components/EmptyState";
 import { useToast } from "@/src/components/toast";
 import { fontFamily, fontSize, makeStyles, radius, spacing, useTheme } from "@/src/theme";
@@ -38,6 +39,7 @@ export default function PatientFileScreen() {
   const params = useLocalSearchParams<{ id: string; dcId?: string }>();
   const patientId = String(params.id || "");
   const [section, setSection] = useState<Section>(params.dcId ? "DC Card" : "Overview");
+  const [sideMenuOpen, setSideMenuOpen] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const reload = useCallback(() => setRefresh((n) => n + 1), []);
   useFocusEffect(useCallback(() => { reload(); }, [reload]));
@@ -85,7 +87,8 @@ export default function PatientFileScreen() {
 
   return (
     <View style={[styles.container, { paddingTop: insets.top + spacing.sm }]}>
-      <Header title="Digital patient file" />
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}><SideMenuButton onPress={() => setSideMenuOpen(true)} /><View style={{ flex: 1 }}><Header title="Digital patient file" /></View></View>
+      <SideMenu visible={sideMenuOpen} title="Patient file options" onClose={() => setSideMenuOpen(false)} items={SECTIONS.map((name) => ({ label: name, active: section === name, onPress: () => setSection(name) }))} />
       <View style={styles.patientHead}>
         <View style={{ flex: 1 }}>
           <Text style={styles.patientName}>{patient.name}</Text>

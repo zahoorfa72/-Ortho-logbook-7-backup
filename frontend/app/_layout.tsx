@@ -135,8 +135,10 @@ export default function RootLayout() {
                   <ToastProvider>
                     <LowStockAlertBootstrap />
                     <StatusBar style="dark" />
-                    <DriveSyncIndicator />
-                    <SupabaseSyncStatus />
+                    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, paddingHorizontal: 8, paddingTop: 4 }}>
+                      <DriveSyncIndicator />
+                      <SupabaseSyncStatus />
+                    </View>
                     <SupabaseChangeApprovalAlert />
                     <AppUpdatePrompt />
 
