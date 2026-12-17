@@ -200,18 +200,25 @@ jobs:
                   p.write_text(s)
                   changed += 1
 
-          # RN's included Gradle-plugin build applies Foojay only to download
-          # a JDK toolchain. CI already installs and selects JDK 17, so this
-          # resolver is unnecessary and its plugin marker can fail to resolve
-          # when the Gradle Plugin Portal is rate-limited/unreachable.
+          # The React Native included build applies ktfmt. Its plugin marker
+          # is published through the Gradle Plugin Portal, so explicitly include
+          # that repository for pluginManagement (not only Maven dependencies).
           settings = root / "settings.gradle.kts"
           if settings.exists():
               s = settings.read_text()
               lines = s.splitlines()
               filtered = [line for line in lines if "org.gradle.toolchains.foojay-resolver-convention" not in line]
               if len(filtered) != len(lines):
-                  settings.write_text("\n".join(filtered) + "\n")
-                  print("Removed optional Foojay toolchain resolver; CI uses installed JDK 17")
+                  s = "\n".join(filtered) + "\n"
+                  print("Removed optional Foojay resolver; CI already selects JDK 17")
+              if "pluginManagement" in s and "gradlePluginPortal()" not in s:
+                  import re
+                  pattern = r"(pluginManagement\\s*\\{\\s*repositories\\s*\\{)"
+                  s, count = re.subn(pattern, r"\\1\\n        gradlePluginPortal()", s, count=1)
+                  if count == 0:
+                      raise SystemExit("Could not add Gradle Plugin Portal to included-build pluginManagement")
+                  settings.write_text(s)
+                  print("Added Gradle Plugin Portal to React Native included-build pluginManagement")
           print(f"Added Maven Central mirror to {changed} Gradle file(s)")
           PY
 
