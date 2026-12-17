@@ -446,21 +446,23 @@ export function textToHandwritingStrokes(text: string, userKey: string): Stroke[
   const style = handwritingStyleForUser(userKey);
   const words = String(text || "").replace(/\s+/g, " ").trim().split(" ").filter(Boolean);
   const strokes: Stroke[] = [];
-  let cx = 0.03; let cy = 0.06;
-  const charW = 0.045 * style.spacing; const charH = 0.11; const lineH = 0.16;
+  let cx = 0.03; let cy = 0.018;
+  // Natural note size on the ruled lines (LINE_H 0.085 in PenPad): many
+  // words per page, never huge block capitals filling the page.
+  const charW = 0.021 * style.spacing; const charH = 0.042; const lineH = 0.085;
   let rng = style.seed || 1;
   const jitter = () => { rng = (Math.imul(rng, 1103515245) + 12345) >>> 0; return ((rng >> 8) & 255) / 255 - 0.5; };
   for (const word of words) {
     const wordW = word.length * charW * 1.15;
     if (cx + wordW > 0.97 && cx > 0.04) { cx = 0.03; cy += lineH; }
     if (cy > 0.9) break;
-    for (const ch of word.toUpperCase()) {
+    for (const rawCh of word) { const ch = rawCh.toUpperCase(); const lower = rawCh !== ch;
       const templates = LETTER_STROKES[ch];
       if (templates) {
         for (const tpl of templates) {
           strokes.push(tpl.map(([x, y]) => ({
             x: Math.max(0, Math.min(1, cx + x * charW + (1 - y) * style.slant * charW + jitter() * style.wobble)),
-            y: Math.max(0, Math.min(1, cy + y * charH + jitter() * style.wobble)),
+            y: Math.max(0, Math.min(1, cy + (lower ? charH * 0.28 : 0) + y * charH * (lower ? 0.72 : 1) + jitter() * style.wobble)),
           })));
         }
       }
@@ -469,4 +471,28 @@ export function textToHandwritingStrokes(text: string, userKey: string): Stroke[
     cx += charW * 0.9;
   }
   return strokes;
+}
+
+// ---------------------------------------------------------- note pages
+export function canAddNotePage(role: string | null | undefined): boolean {
+  return role === "doctor" || role === "admin";
+}
+export function canEditNotePage(
+  user: { id?: string; email?: string; role?: string } | null | undefined,
+  page: { createdBy?: string; createdByEmail?: string } | null | undefined,
+): boolean {
+  if (!user || !canAddNotePage(user.role)) return false;
+  if (user.role === "admin") return true;
+  const mine = (user.id && page?.createdBy && user.id === page.createdBy)
+    || (user.email && page?.createdByEmail
+      && String(user.email).toLowerCase() === String(page.createdByEmail).toLowerCase());
+  return !!mine;
+}
+export function clampPageIndex(index: number, count: number): number {
+  if (count <= 0) return 0;
+  return Math.max(0, Math.min(count - 1, Math.round(index) || 0));
+}
+export function pageIndexFromSwipe(offsetX: number, pageWidth: number, count: number): number {
+  if (!pageWidth || pageWidth <= 0) return 0;
+  return clampPageIndex(offsetX / pageWidth, count);
 }

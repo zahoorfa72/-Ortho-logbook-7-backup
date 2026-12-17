@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import {
   Alert, Image, Pressable, ScrollView, Text, View,
 } from "react-native";
@@ -16,19 +16,20 @@ import { SideMenu, SideMenuButton } from "@/src/components/SideMenu";
 import { EmptyState } from "@/src/components/EmptyState";
 import { useToast } from "@/src/components/toast";
 import { fontFamily, fontSize, makeStyles, radius, spacing, useTheme } from "@/src/theme";
-import { followUpHasContent, qrPayload, REVIEW_TYPES, dosageIsActive, validateFormDate, todayIso, DC_CARD_SIZES, emailStatusLabel, type DcCardSize, type Stroke } from "@/src/department/dept-logic";
+import { canAddNotePage, canEditNotePage, clampPageIndex, pageIndexFromSwipe, followUpHasContent, qrPayload, REVIEW_TYPES, dosageIsActive, validateFormDate, todayIso, DC_CARD_SIZES, emailStatusLabel, type DcCardSize, type Stroke } from "@/src/department/dept-logic";
 import { PenField, StrokeView } from "@/src/components/PenPad";
+import { ZoomableImageViewer } from "@/src/components/ZoomableImageViewer";
 import {
   activeAdmissionForPatient, addDosage, addFollowUp, addLabReport, addVisitNote,
   attachPhotoToPatient, dischargePatient, getDeptRecord, getPatientForDepartment,
   listDeptRecords, listDepartmentUsers, replyReview, requestReview, stopDosage,
   updateAdmissionSection, addVitals, addOrder, addTask, addOperation, completeDeptEntry,
-  deletePatientHistory, transferPatient, userCanDelete, type DeptRecord, type DeptUser,
+  addNotePage, deleteNotePage, deletePatientHistory, transferPatient, updateNotePage, userCanDelete, type DeptRecord, type DeptUser,
 } from "@/src/department/dept-store";
 import { QrView, qrHtmlTable, escapeHtmlText } from "@/src/department/qr-view";
 import { processEmailQueue } from "@/src/department/dept-email";
 
-const SECTIONS = ["Overview", "Timeline", "Vitals", "Pre-op", "Post-op", "Follow-up", "Labs", "Notes", "Reviews", "Dosage", "Orders", "Operations", "DC Card"] as const;
+const SECTIONS = ["Overview", "Timeline", "Vitals", "Pre-op", "Post-op", "Follow-up", "Labs", "Notes", "Note Pages", "Reviews", "Dosage", "Orders", "Operations", "DC Card"] as const;
 type Section = (typeof SECTIONS)[number];
 
 export default function PatientFileScreen() {
@@ -36,9 +37,9 @@ export default function PatientFileScreen() {
   const insets = useSafeAreaInsets();
   const { user } = useAuth();
   const toast = useToast();
-  const params = useLocalSearchParams<{ id: string; dcId?: string }>();
+  const params = useLocalSearchParams<{ id: string; dcId?: string; section?: string }>();
   const patientId = String(params.id || "");
-  const [section, setSection] = useState<Section>(params.dcId ? "DC Card" : "Overview");
+  const [section, setSection] = useState<Section>(params.dcId ? "DC Card" : ((SECTIONS as readonly string[]).includes(String(params.section || "")) ? params.section as Section : "Overview"));
   const [sideMenuOpen, setSideMenuOpen] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const reload = useCallback(() => setRefresh((n) => n + 1), []);
@@ -60,6 +61,7 @@ export default function PatientFileScreen() {
       admissions,
       discharges,
       notes: listDeptRecords("visit_note", patientId),
+      notePages: listDeptRecords("note_page", patientId).slice().reverse(),
       followUps: listDeptRecords("followup", patientId),
       labs: listDeptRecords("lab_report", patientId),
       reviews: listDeptRecords("review", patientId),
@@ -156,6 +158,9 @@ export default function PatientFileScreen() {
         {section === "Notes" && (
           <Notes patient={patient} notes={data.notes} user={deptUser} onChanged={reload} />
         )}
+        {section === "Note Pages" && (
+          <NotePages patient={patient} pages={data.notePages} user={deptUser} onChanged={reload} />
+        )}
         {section === "Reviews" && (
           <Reviews patient={patient} reviews={data.reviews} user={deptUser} onChanged={reload} />
         )}
@@ -186,6 +191,7 @@ function Header({ title }: { title: string }) {
 function Overview({ patient, admission, admissions, discharges, user, onChanged }: any) {
   const styles = useStyles();
   const toast = useToast();
+  const [viewerIndex, setViewerIndex] = useState<number | null>(null);
   const [transferWard, setTransferWard] = useState("");
   const [transferBed, setTransferBed] = useState("");
   const [transferReason, setTransferReason] = useState("");
@@ -245,11 +251,14 @@ function Overview({ patient, admission, admissions, discharges, user, onChanged 
           <ScrollView horizontal showsHorizontalScrollIndicator={false}>
             <View style={{ flexDirection: "row", gap: spacing.sm }}>
               {patient.photos.map((uri: string, i: number) => (
-                <Image key={i} source={{ uri }} style={styles.photo} resizeMode="cover" />
+                <Pressable key={i} onPress={() => setViewerIndex(i)} testID={`file-photo-${i}`} accessibilityLabel={`Open image ${i + 1}, pinch to zoom`}>
+                  <Image source={{ uri }} style={styles.photo} resizeMode="cover" />
+                </Pressable>
               ))}
             </View>
           </ScrollView>
-          <Text style={styles.meta}>Pictures stay in the patient PDF on Drive, never inside backup files.</Text>
+          <Text style={styles.meta}>Tap image: pinch zoom in/out, drag zoomed image, swipe between images. Pictures stay in the patient PDF on Drive, never inside backup files.</Text>
+          <ZoomableImageViewer images={patient.photos} index={viewerIndex} onIndex={setViewerIndex} onClose={() => setViewerIndex(null)} />
         </>
       )}
       {discharges.map((d: any) => (
@@ -450,6 +459,146 @@ function Notes({ patient, notes, user, onChanged }: any) {
             <DeleteRecordButton record={note} user={user} onChanged={onChanged} />
           </View>
         ))}
+    </View>
+  );
+}
+
+function NotePages({ patient, pages, user, onChanged }: any) {
+  const styles = useStyles();
+  const toast = useToast();
+  const [pageIndex, setPageIndex] = useState(0);
+  const [pageWidth, setPageWidth] = useState(320);
+  const [title, setTitle] = useState("");
+  const [text, setText] = useState("");
+  const [pen, setPen] = useState<Stroke[]>([]);
+  const [imageUris, setImageUris] = useState<string[]>([]);
+  const [editingId, setEditingId] = useState("");
+  const [viewer, setViewer] = useState<{ images: string[]; index: number } | null>(null);
+  const pagerRef = useRef<ScrollView>(null);
+  const goPage = (i: number) => { const next = clampPageIndex(i, pages.length); setPageIndex(next); pagerRef.current?.scrollTo({ x: next * pageWidth, animated: true }); };
+  const canAdd = canAddNotePage(user.role);
+  const current = clampPageIndex(pageIndex, pages.length);
+
+  const pickImage = async () => {
+    const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!permission.granted) { toast("Photo permission is needed to add image in note page.", "error"); return; }
+    const picked = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ["images"], quality: 0.9 });
+    if (!picked.canceled && picked.assets?.[0]?.uri) setImageUris((prev) => [...prev, picked.assets[0].uri]);
+  };
+
+  const save = () => {
+    try {
+      const indexes: number[] = [];
+      for (const uri of imageUris) {
+        attachPhotoToPatient(patient.id, uri);
+        const idx = (patient.photos || []).indexOf(uri);
+        indexes.push(idx >= 0 ? idx : (patient.photos || []).length + indexes.length);
+      }
+      if (editingId) {
+        updateNotePage({ id: editingId, title, text, penStrokes: pen, imageUris, imageIndexes: indexes, user });
+        toast("Note page updated.", "success");
+      } else {
+        addNotePage({ patient, title, text, penStrokes: pen, imageUris, imageIndexes: indexes, user });
+        toast("Note page added to patient file.", "success");
+      }
+      setTitle(""); setText(""); setPen([]); setImageUris([]); setEditingId("");
+      onChanged();
+    } catch (e: any) { toast(String(e?.message || "Note page could not be saved."), "error"); }
+  };
+
+  const pageImages = (page: DeptRecord): string[] => {
+    const uris: string[] = Array.isArray(page.payload.imageUris) ? page.payload.imageUris : [];
+    const indexes: number[] = Array.isArray(page.payload.imageIndexes) ? page.payload.imageIndexes : [];
+    const resolved = uris.map((uri, i) => (patient.photos || []).includes(uri) ? uri : (patient.photos || [])[indexes[i]] || uri);
+    return resolved.filter(Boolean);
+  };
+
+  return (
+    <View style={{ gap: spacing.md }}>
+      <Text style={styles.sectionTitle}>Note Pages</Text>
+      <Text style={styles.meta}>Patient file note pages. Swipe left/right to change page, or use Previous / Next. Only doctor and admin can add note pages.</Text>
+      {pages.length === 0
+        ? <EmptyState icon="document-text-outline" title="No note pages yet" subtitle={canAdd ? "Add first note page below." : "Only doctor and admin can add note pages."} />
+        : (
+          <>
+            <ScrollView
+              ref={pagerRef}
+              horizontal pagingEnabled showsHorizontalScrollIndicator={false}
+              testID="note-pages-pager"
+              onLayout={(e) => setPageWidth(e.nativeEvent.layout.width)}
+              onMomentumScrollEnd={(e) => setPageIndex(pageIndexFromSwipe(e.nativeEvent.contentOffset.x, pageWidth, pages.length))}
+            >
+              {pages.map((page: DeptRecord, i: number) => {
+                const images = pageImages(page);
+                const mine = canEditNotePage(user, page);
+                return (
+                  <View key={page.id} style={{ width: pageWidth, paddingRight: spacing.sm }}>
+                    <View style={[styles.card, { minHeight: 420 }]}>
+                      <Text style={styles.cardTitle}>{page.title}</Text>
+                      <Text style={styles.meta}>Page {i + 1} of {pages.length} · {page.createdByName} ({page.createdByRole}) · {formatWhen(page.createdAt)}</Text>
+                      {!!page.payload.text && <Text style={styles.body}>{String(page.payload.text)}</Text>}
+                      <PenPreview strokes={page.payload.penStrokes} />
+                      {images.length > 0 && (
+                        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: spacing.sm }}>
+                          {images.map((uri, imgIdx) => (
+                            <Pressable key={`${uri}-${imgIdx}`} onPress={() => setViewer({ images, index: imgIdx })} accessibilityLabel="Open note image, pinch to zoom">
+                              <Image source={{ uri }} style={styles.photo} resizeMode="cover" />
+                            </Pressable>
+                          ))}
+                        </View>
+                      )}
+                      {images.length > 0 && <Text style={styles.meta}>Tap image to zoom. Image is in patient pictures / Drive PDF; non-admin local copy expires after 15 days, PDF remains.</Text>}
+                      {mine ? (
+                        <>
+                          <PrimaryButton title="Edit this note page" variant="secondary" onPress={() => {
+                            setEditingId(page.id); setTitle(page.title);
+                            setText(String(page.payload.text || ""));
+                            setPen(Array.isArray(page.payload.penStrokes) ? page.payload.penStrokes : []);
+                            setImageUris(Array.isArray(page.payload.imageUris) ? page.payload.imageUris : []);
+                          }} />
+                          <PrimaryButton title="Delete this note page" variant="secondary" onPress={() => Alert.alert("Delete note page?", page.title, [
+                            { text: "Cancel", style: "cancel" },
+                            { text: "Delete", style: "destructive", onPress: () => {
+                              try { deleteNotePage(page.id, user); toast("Note page deleted.", "success"); onChanged(); }
+                              catch (e: any) { toast(String(e?.message || "Delete failed."), "error"); }
+                            } },
+                          ])} />
+                        </>
+                      ) : (
+                        <Text style={styles.meta}>Edit/delete: page author doctor or admin only.</Text>
+                      )}
+                    </View>
+                  </View>
+                );
+              })}
+            </ScrollView>
+            <View style={{ flexDirection: "row", gap: spacing.md, alignItems: "center" }}>
+              <View style={{ flex: 1 }}><PrimaryButton title="‹ Previous page" variant="secondary" testID="note-page-prev" onPress={() => goPage(current - 1)} /></View>
+              <Text style={styles.meta}>{current + 1} / {pages.length}</Text>
+              <View style={{ flex: 1 }}><PrimaryButton title="Next page ›" variant="secondary" testID="note-page-next" onPress={() => goPage(current + 1)} /></View>
+            </View>
+          </>
+        )}
+      {canAdd ? (
+        <>
+          <Text style={styles.sectionTitle}>{editingId ? "Edit note page" : "Add note page"}</Text>
+          <Field label="Page title (optional)" value={title} onChangeText={setTitle} placeholder="e.g. Ward round note" testID="note-page-title" />
+          <Field label="Note (type)" value={text} onChangeText={setText} multiline style={{ minHeight: 110, textAlignVertical: "top" }} testID="note-page-text" />
+          <PenField label="Note page pen writing" strokes={pen} onChange={setPen} onText={setText} testID="note-page-pen" />
+          <PrimaryButton title={imageUris.length ? `Add another image in note page (${imageUris.length} selected)` : "Add image in note page"} variant="secondary" testID="note-page-add-image" onPress={pickImage} />
+          {imageUris.length > 0 && (
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: spacing.sm }}>
+              {imageUris.map((uri, i) => <Image key={`${uri}-${i}`} source={{ uri }} style={styles.photo} resizeMode="cover" />)}
+            </View>
+          )}
+          <PrimaryButton title={editingId ? "Save note page changes" : "Save note page"} testID="note-page-save" onPress={save} />
+          {!!editingId && <PrimaryButton title="Cancel edit" variant="secondary" onPress={() => { setEditingId(""); setTitle(""); setText(""); setPen([]); setImageUris([]); }} />}
+        </>
+      ) : (
+        <Text style={styles.body} testID="note-page-staff-message">Only doctor and admin can add note pages. You can view note pages; ask a doctor or admin to add a note.</Text>
+      )}
+      <ZoomableImageViewer images={viewer?.images || []} index={viewer ? viewer.index : null}
+        onIndex={(i) => setViewer((v) => (v ? { ...v, index: i } : v))} onClose={() => setViewer(null)} />
     </View>
   );
 }

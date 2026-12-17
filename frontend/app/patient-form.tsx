@@ -1148,6 +1148,27 @@ export default function PatientForm() {
     }
   };
 
+
+  // Faster document scan: process scanned pages in parallel (3 at a time)
+  // with progress, instead of one slow page after another.
+  const [scanProgress, setScanProgress] = useState("");
+  const persistPhotosParallel = async (uris: string[]): Promise<string[]> => {
+    const results: string[] = new Array(uris.length);
+    let next = 0; let done = 0;
+    const worker = async () => {
+      while (next < uris.length) {
+        const i = next; next += 1;
+        results[i] = await persistPhoto(uris[i]);
+        done += 1;
+        setScanProgress(`Processing scanned page ${done} of ${uris.length}…`);
+      }
+    };
+    try {
+      await Promise.all(Array.from({ length: Math.min(3, uris.length) }, () => worker()));
+    } finally { setScanProgress(""); }
+    return results.filter(Boolean);
+  };
+
   // Gallery keeps multi-select. Scan Document detects page edges and straightens paper records.
 
   const addFromLibrary = async () => {
@@ -1303,8 +1324,7 @@ export default function PatientForm() {
     try {
       const scannedUris = await scanPatientDocuments();
       if (!scannedUris.length) return;
-      const permanentUris: string[] = [];
-      for (const uri of scannedUris) permanentUris.push(await persistPhoto(uri));
+      const permanentUris = await persistPhotosParallel(scannedUris);
       setP(previous => ({ ...previous, photos: [...previous.photos, ...permanentUris] }));
       toast(permanentUris.length === 1 ? "Document scanned, edge-corrected and saved." : permanentUris.length + " document pages scanned, edge-corrected and saved.", "success");
     } catch (e: any) {
@@ -1339,8 +1359,7 @@ export default function PatientForm() {
     try {
       const scannedUris = await scanPatientDocuments();
       if (!scannedUris.length) return;
-      const permanentUris: string[] = [];
-      for (const uri of scannedUris) permanentUris.push(await persistPhoto(uri));
+      const permanentUris = await persistPhotosParallel(scannedUris);
       setP(previous => ({ ...previous, photos: [...previous.photos, ...permanentUris] }));
       toast(permanentUris.length === 1
         ? "Photo captured, document edges corrected and saved."
@@ -2296,28 +2315,31 @@ export default function PatientForm() {
         <View style={{ marginTop: spacing.sm, marginBottom: spacing.sm, padding: spacing.md, borderWidth: 1, borderColor: colors.brandPrimary, borderRadius: radius.md, backgroundColor: colors.surfaceSecondary }}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: spacing.sm, marginBottom: spacing.xs }}>
             <Ionicons name="sparkles" size={22} color={colors.brandPrimary} />
-            <Text style={{ color: colors.brandPrimary, fontFamily: fontFamily.bold, fontSize: fontSize.base }}>DOCUMENT SCANNING</Text>
+            <Text style={{ color: colors.brandPrimary, fontFamily: fontFamily.bold, fontSize: fontSize.base }}>NOTE PAGES</Text>
           </View>
           <Text style={{ color: colors.onSurfaceSecondary, fontSize: fontSize.xs, marginBottom: spacing.sm }}>
-            Scan existing patient photos, detect document edges, and correct perspective. Image enhancement AI is disabled to keep the app responsive.
+            Patient note pages in the patient file: swipe page by page, pen + type + images. Only doctor and admin can add note pages.
           </Text>
           <Pressable
-            style={[styles.secondary, { backgroundColor: colors.brandPrimary, justifyContent: "center" }, photoBusy && { opacity: 0.5 }]}
-            onPress={scanDocumentsToPatientPhotos}
-            disabled={photoBusy || cameraOpen}
-            testID="open-ai-image-tools-button"
+            style={[styles.secondary, { backgroundColor: colors.brandPrimary, justifyContent: "center" }]}
+            onPress={() => {
+              if (id) router.push({ pathname: "/patient-file", params: { id, section: "Note Pages" } } as any);
+              else toast("Save the patient first, then add note pages from the patient file.", "error");
+            }}
+            testID="open-note-pages-button"
             accessibilityRole="button"
-            accessibilityLabel="Scan existing patient images"
+            accessibilityLabel="Open patient note pages"
           >
-            <Ionicons name="sparkles" size={19} color={colors.onBrandPrimary} />
-            <Text style={[styles.secondaryText, { color: colors.onBrandPrimary, fontFamily: fontFamily.bold }]}> Scan Existing Images</Text>
+            <Ionicons name="document-text-outline" size={19} color={colors.onBrandPrimary} />
+            <Text style={[styles.secondaryText, { color: colors.onBrandPrimary, fontFamily: fontFamily.bold }]}> Note Pages</Text>
           </Pressable>
         </View>
+        {!!scanProgress && <Text style={styles.hint} testID="scan-progress">{scanProgress}</Text>}
         <View style={styles.photoActions}>
           <PrimaryButton title={"Add from Gallery" + (p.photos.length ? " (+)" : "")} onPress={addFromLibrary} disabled={!imagePickerReady || photoBusy} testID="add-photo-library-button" />
-          <Pressable style={[styles.secondary, photoBusy && { opacity: 0.5 }]} onPress={scanDocumentsToPatientPhotos} disabled={photoBusy || cameraOpen} testID="scan-patient-document-button">
+          <Pressable style={[styles.secondary, photoBusy && { opacity: 0.5 }]} onPress={() => { void scanWithCameraDocuments(); }} disabled={photoBusy || cameraOpen} testID="scan-patient-document-button">
             <Ionicons name="scan-outline" size={18} color={colors.brandPrimary} />
-            <Text style={styles.secondaryText}> {photoBusy ? "Processing…" : (p.photos.length ? "Scan Existing Photo" : "Scan Document")}</Text>
+            <Text style={styles.secondaryText}> {photoBusy ? (scanProgress || "Processing…") : "Scan Document"}</Text>
           </Pressable>
           <Pressable style={[styles.secondary, photoBusy && { opacity: 0.5 }]} onPress={addFromCamera} disabled={photoBusy || cameraOpen} testID="add-photo-camera-button">
             <Ionicons name="camera" size={18} color={colors.onSurface} />
