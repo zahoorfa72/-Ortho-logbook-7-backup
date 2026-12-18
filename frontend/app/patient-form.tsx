@@ -14,11 +14,8 @@ import { detectScreeningStatuses } from "@/src/utils/screening-status";
 import { scanPatientDocuments } from "@/src/utils/document-scanner";
 import { buildPerspectiveWarpHtml } from "@/src/utils/perspective-warp";
 import { recordDiagnosticError } from "@/src/utils/problem-report";
-import { Dimensions , Alert, Animated, AppState, Image, InteractionManager, Modal, Pressable, ScrollView, Text, View } from "react-native";
+import { Alert, AppState, Image, InteractionManager, Modal, Pressable, ScrollView, Text, View } from "react-native";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Gesture, GestureDetector, GestureHandlerRootView } from "react-native-gesture-handler";
-import Reanimated, { useAnimatedStyle, useSharedValue } from "react-native-reanimated";
-import { runOnJS } from "react-native-worklets";
 import Ionicons from "@react-native-vector-icons/ionicons";
 import { WebView } from "react-native-webview";
 import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
@@ -35,6 +32,7 @@ import { PrimaryButton } from "@/src/components/PrimaryButton";
 import { Segmented } from "@/src/components/Segmented";
 import { useToast } from "@/src/components/toast";
 import { PenField, type Stroke } from "@/src/components/PenPad";
+import { ZoomableImageViewer } from "@/src/components/ZoomableImageViewer";
 import { addFollowUp, getPatientForDepartment } from "@/src/department/dept-store";
 import { uniqueTempName } from "@/src/utils/unique-temp-name";
 import { formatInventoryLabel } from "@/src/utils/inventory-label";
@@ -151,8 +149,6 @@ export default function PatientForm() {
   }, [procedures, patients]);
 
   const [selectedPhoto, setSelectedPhoto] = useState<string | null>(null);
-  const [photoZoomed, setPhotoZoomed] = useState(false);
-  const photoScrollRef = useRef<any>(null);
   const [patientArchiveAvailable, setPatientArchiveAvailable] = useState(false);
   const [patientArchiveOnDrive, setPatientArchiveOnDrive] = useState(false);
   useFocusEffect(useCallback(() => {
@@ -183,54 +179,6 @@ export default function PatientForm() {
   const [labTestTemplates, setLabTestTemplates] = useState<import("@/src/utils/lab-ocr").LabTestDefinition[]>([]);
   const [labDetailsExpanded, setLabDetailsExpanded] = useState(false);
   const [labFindingsExpanded, setLabFindingsExpanded] = useState(false);
-  const screenWidth = Dimensions.get("window").width;
-  const photoScale = useSharedValue(1);
-  const photoStartScale = useSharedValue(1);
-  const photoTranslateX = useSharedValue(0);
-  const photoTranslateY = useSharedValue(0);
-  const photoStartX = useSharedValue(0);
-  const photoStartY = useSharedValue(0);
-  const photoPinchActive = useSharedValue(false);
-  const photoAnimatedStyle = useAnimatedStyle(() => ({
-    transform: [{ translateX: photoTranslateX.value }, { translateY: photoTranslateY.value }, { scale: photoScale.value }],
-  }));
-  const photoSwipeRef = useRef<(dx: number) => void>(() => {});
-  const handlePhotoSwipe = useCallback((dx: number) => photoSwipeRef.current(dx), []);
-  const photoGesture = useMemo(() => {
-    const pinch = Gesture.Pinch().enabled(!!selectedPhoto)
-      .onBegin(() => { photoPinchActive.value = true; photoStartScale.value = photoScale.value; })
-      .onUpdate(e => { photoScale.value = Math.max(1, Math.min(5, photoStartScale.value * e.scale)); })
-      .onEnd(() => {
-        if (photoScale.value <= 1.02) { photoScale.value = 1; photoTranslateX.value = 0; photoTranslateY.value = 0; }
-        runOnJS(setPhotoZoomed)(photoScale.value > 1.02);
-      })
-      .onFinalize(() => { photoPinchActive.value = false; });
-    const pan = Gesture.Pan().enabled(!!selectedPhoto).maxPointers(1).minDistance(1)
-      .onBegin(() => { photoStartX.value = photoTranslateX.value; photoStartY.value = photoTranslateY.value; })
-      .onUpdate(e => {
-        if (photoScale.value <= 1.02 || photoPinchActive.value) return;
-        const maxX = screenWidth * (photoScale.value - 1) / 2 + 40;
-        const maxY = Dimensions.get("window").height * (photoScale.value - 1) / 2 + 40;
-        photoTranslateX.value = Math.max(-maxX, Math.min(maxX, photoStartX.value + e.translationX));
-        photoTranslateY.value = Math.max(-maxY, Math.min(maxY, photoStartY.value + e.translationY));
-      })
-      .onEnd(e => {
-        if (photoScale.value <= 1.02 && Math.abs(e.translationX) > 60) runOnJS(handlePhotoSwipe)(e.translationX);
-      });
-    const doubleTap = Gesture.Tap().enabled(!!selectedPhoto).numberOfTaps(2).maxDuration(300)
-      .onEnd(() => {
-        if (photoScale.value > 1.02) { photoScale.value = 1; photoTranslateX.value = 0; photoTranslateY.value = 0; runOnJS(setPhotoZoomed)(false); }
-        else { photoScale.value = 2.5; runOnJS(setPhotoZoomed)(true); }
-      });
-    return Gesture.Simultaneous(pinch, pan, doubleTap);
-  }, [selectedPhoto, screenWidth, handlePhotoSwipe]);
-  const resetPhotoZoom = useCallback(() => {
-    photoScale.value = 1; photoStartScale.value = 1;
-    photoTranslateX.value = 0; photoTranslateY.value = 0;
-    photoStartX.value = 0; photoStartY.value = 0;
-    photoPinchActive.value = false; setPhotoZoomed(false);
-  }, []);
-  useEffect(() => { resetPhotoZoom(); }, [selectedPhoto, resetPhotoZoom]);
   const [labAddedResults, setLabAddedResults] = useState<{ test: string; unit: string; result: string; reference: string; photoUri: string; reportDate?: string; min?: number; max?: number }[]>([]);
   const [manualTestName, setManualTestName] = useState("");
   const [manualTestUnit, setManualTestUnit] = useState("");
@@ -281,12 +229,9 @@ export default function PatientForm() {
       return [];
     }
   }, [p.customData?.labOcrManualResults]);
-  const allViewerPhotos = [...new Set(p.photos)];
-  photoSwipeRef.current = (dx: number) => {
-    const idx = allViewerPhotos.indexOf(selectedPhoto || "");
-    const next = Math.max(0, Math.min(allViewerPhotos.length - 1, idx + (dx < 0 ? 1 : -1)));
-    if (allViewerPhotos[next] && allViewerPhotos[next] !== selectedPhoto) setSelectedPhoto(allViewerPhotos[next]);
-  };
+  // Edit Patient thumbnails and lab photos open this same viewer; include
+  // a selected lab photo that is not in p.photos so its index resolves.
+  const allViewerPhotos = [...new Set(selectedPhoto && !p.photos.includes(selectedPhoto) ? [...p.photos, selectedPhoto] : p.photos)];
   const [dismissedTrashMatchId, setDismissedTrashMatchId] = useState<string | null>(null);
   const selectedImplants = (Array.isArray(p.implants) ? p.implants : []).filter((value): value is SelectedImplant => !!value && typeof value === "object");
 
@@ -2995,41 +2940,17 @@ export default function PatientForm() {
         </View>
       </Modal>
 
-      <Modal visible={!!selectedPhoto} transparent animationType="fade" onRequestClose={() => setSelectedPhoto(null)}>
-        <GestureHandlerRootView style={{ flex: 1 }}>
-        <View style={styles.photoViewer}>
-          <Pressable style={styles.photoViewerClose} onPress={() => setSelectedPhoto(null)} hitSlop={10}>
-            <Ionicons name="close" size={30} color="#FFFFFF" />
-          </Pressable>
-          {!!selectedPhoto && (
-            <GestureDetector gesture={photoGesture}>
-              <Animated.View collapsable={false} style={{ flex: 1, width: screenWidth, alignItems: "center", justifyContent: "center", overflow: "hidden" }}>
-                <Reanimated.Image source={{ uri: selectedPhoto }} style={[styles.photoFull, photoAnimatedStyle]} resizeMode="contain" />
-              </Animated.View>
-            </GestureDetector>
-          )}
-          {!!selectedPhoto && (
-            <View style={styles.photoViewerToolbar}>
-              <Pressable style={styles.photoViewerAction} onPress={() => selectedPhoto && savePhotoToDevice(selectedPhoto)} disabled={photoBusy}>
-                <Ionicons name="download-outline" size={19} color="#FFFFFF" />
-                <Text style={styles.photoViewerActionText}>{photoBusy ? "Saving..." : "Save to device"}</Text>
-              </Pressable>
-              <Pressable style={styles.photoViewerAction} onPress={() => {
-                const idx = p.photos.indexOf(selectedPhoto);
-                if (idx >= 0) { setSelectedPhoto(null); openPhotoEditor(idx); }
-              }}>
-                <Ionicons name="create-outline" size={19} color="#FFFFFF" />
-                <Text style={styles.photoViewerActionText}>Edit photo</Text>
-              </Pressable>
-              <Pressable style={styles.photoViewerAction} onPress={() => setSelectedPhoto(null)}>
-                <Ionicons name="checkmark" size={19} color="#FFFFFF" />
-                <Text style={styles.photoViewerActionText}>Done</Text>
-              </Pressable>
-            </View>
-          )}
-        </View>
-        </GestureHandlerRootView>
-      </Modal>
+      <ZoomableImageViewer
+        images={allViewerPhotos}
+        index={selectedPhoto ? Math.max(0, allViewerPhotos.indexOf(selectedPhoto)) : null}
+        onIndex={(i) => setSelectedPhoto(allViewerPhotos[i] || null)}
+        onClose={() => setSelectedPhoto(null)}
+        actions={[
+          { label: photoBusy ? "Saving..." : "Save to device", icon: "download-outline", testID: "photo-viewer-save", disabled: photoBusy, onPress: (uri) => { void savePhotoToDevice(uri); } },
+          { label: "Edit photo", icon: "create-outline", testID: "photo-viewer-edit", onPress: (uri) => { const idx = p.photos.indexOf(uri); if (idx >= 0) { setSelectedPhoto(null); openPhotoEditor(idx); } } },
+          { label: "Done", icon: "checkmark", testID: "photo-viewer-done", onPress: () => setSelectedPhoto(null) },
+        ]}
+      />
 
       <View style={{ paddingHorizontal: spacing.lg, paddingBottom: spacing.sm }}>
         <PenField label="Patient record pen note" strokes={penNote} onChange={setPenNote} testID="patient-pen-note" />

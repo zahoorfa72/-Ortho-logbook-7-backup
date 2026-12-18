@@ -42,3 +42,13 @@ export function pinchScale(startScale: number, startDistance: number, distance: 
 
 /** Drag pan from gesture start, clamped. */
 export function dragPan(startPan:{x:number;y:number},dx:number,dy:number,scale:number,box:{width:number;height:number}){return clampPan({x:startPan.x+dx,y:startPan.y+dy},scale,box);}
+
+/** Double-tap toggles between fit (1x) and a readable 2.5x zoom. */
+export function doubleTapZoom(scale: number): number {
+  return clampZoom(scale) > 1.02 ? 1 : 2.5;
+}
+
+/** Two quick, nearly stationary taps count as a double tap. */
+export function isDoubleTap(prevAt: number, nowAt: number, dx: number, dy: number): boolean {
+  return prevAt > 0 && nowAt - prevAt <= 350 && Math.abs(dx) <= 12 && Math.abs(dy) <= 12;
+}

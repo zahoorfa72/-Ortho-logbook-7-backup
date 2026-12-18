@@ -11,10 +11,13 @@ test("zoomed photo viewer drags all directions, pinch, double-tap reset, no pagi
   const form = fs.readFileSync(new URL("../frontend/app/patient-form.tsx", import.meta.url), "utf8");
   assert.match(form, /Save to device/); assert.match(form, /Edit photo/);
   assert.doesNotMatch(form, /scrollEnabled=\{!photoZoomed\}/);
-  assert.match(form, /Gesture\.Pan\(\)[\s\S]*photoTranslateX\.value = Math\.max\(-maxX/);
-  assert.match(form, /photoTranslateY\.value = Math\.max\(-maxY/);
-  assert.match(form, /Gesture\.Tap\(\)[\s\S]*numberOfTaps\(2\)/);
-  assert.match(form, /Gesture\.Simultaneous\(pinch, pan, doubleTap\)/);
+  // Shared PanResponder viewer (worklet Gesture.Pan never moved image on phone: no Babel worklet plugin)
+  assert.match(form, /<ZoomableImageViewer/);
+  assert.doesNotMatch(form, /Gesture\.Pan|useSharedValue/);
+  const viewer = fs.readFileSync(new URL("../frontend/src/components/ZoomableImageViewer.tsx", import.meta.url), "utf8");
+  assert.match(viewer, /dragPan\(g\.startPan/);
+  assert.match(viewer, /doubleTapZoom/);
+  assert.match(viewer, /pinchScale/);
 });
 test("review/follow-up delete only admin or creator, confirm + tombstone", async () => {
   const { canDeleteHistoryRecord } = await import("../frontend/src/department/dept-logic.ts");
