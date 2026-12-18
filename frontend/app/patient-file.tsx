@@ -657,13 +657,13 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
         </View>
       )}
       {editable && fullOpen && (
-        <View style={{ gap: 6 }} testID="note-templates">
+        <View style={{ gap: 8, borderWidth: 1, borderColor: "#D8DEC9", borderRadius: 14, padding: 10, backgroundColor: "#FFFFFF" }} testID="note-templates">
           <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
-            <Text style={styles.meta}>Template:</Text>
+            <Ionicons name="document-text-outline" size={17} color="#2F5D46" /><Text style={[styles.meta, { fontWeight: "700", color: "#2F5D46" }]}>Template</Text>
             {templatesForCategory(noteCategory).map((t) => (
               <Pressable key={t.id} testID={`note-template-${t.id}`}
                 onPress={() => { setTemplate(template?.id === t.id ? null : t); setTemplateLines(t.lines.map((_, i) => i)); }}
-                style={{ paddingHorizontal: 12, paddingVertical: 9, minHeight: 44, borderRadius: 999, justifyContent: "center",
+                style={{ paddingHorizontal: 11, paddingVertical: 7, minHeight: 38, borderRadius: 999, justifyContent: "center", borderWidth: 1, borderColor: template?.id === t.id ? "#2F5D46" : "#C9D4CC",
                   backgroundColor: template?.id === t.id ? "#2F5D46" : "#E7EFE8" }}>
                 <Text style={{ color: template?.id === t.id ? "#fff" : "#2F5D46", fontSize: 13, fontWeight: "600" }}>{t.label}</Text>
               </Pressable>
@@ -676,14 +676,14 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
                 return (
                   <Pressable key={i} testID={`note-template-line-${i}`}
                     onPress={() => setTemplateLines((prev) => checked ? prev.filter((x) => x !== i) : [...prev, i].sort((a, b) => a - b))}
-                    style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 6, minHeight: 44 }}>
-                    <Ionicons name={checked ? "checkbox" : "square-outline"} size={24} color="#2F5D46" />
+                    style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 5, minHeight: 40, borderBottomWidth: 1, borderBottomColor: "#E4EFE6" }}>
+                    <Ionicons name={checked ? "checkbox" : "square-outline"} size={21} color="#2F5D46" />
                     <Text style={{ flex: 1, fontSize: 14, color: "#1E2A22" }}>{line}</Text>
                   </Pressable>
                 );
               })}
               <Pressable testID="note-template-insert" onPress={insertTemplate}
-                style={{ alignSelf: "flex-start", paddingHorizontal: 18, paddingVertical: 12, minHeight: 48, borderRadius: 999, backgroundColor: "#2F5D46", justifyContent: "center" }}>
+                style={{ alignSelf: "flex-start", flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 15, paddingVertical: 10, minHeight: 42, borderRadius: 999, backgroundColor: "#2F5D46", justifyContent: "center" }}>
                 <Text style={{ color: "#fff", fontWeight: "700" }}>Insert ticked lines</Text>
               </Pressable>
             </View>

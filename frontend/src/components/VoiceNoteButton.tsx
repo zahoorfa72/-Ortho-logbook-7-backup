@@ -1,24 +1,23 @@
 import { useEffect, useRef, useState } from "react";
-import { Alert, Pressable, Text, View } from "react-native";
+import { Alert, Pressable, Text, TextInput, View } from "react-native";
 import Ionicons from "@react-native-vector-icons/ionicons";
 
-import { buildVoiceRecognitionOptions, cleanTranscript, voiceLevel01 } from "@/src/department/doctor-tools";
+import {
+  buildVoiceRecognitionOptions, pickVoiceLocale, translateMedicalTranscript,
+  voiceLanguage, voiceLevel01, VOICE_LANGUAGES, type VoiceLanguageId,
+} from "@/src/department/doctor-tools";
 
-// Voice note dictation with the phone's system speech recognizer.
-//
-// Noise cancellation: Android captures through the VOICE_RECOGNITION
-// audio source and the Google speech service applies the phone maker's
-// own noise suppression; iOS uses the system recognizer processing.
-// There is no extra app-level DSP switch to turn on — options in
-// buildVoiceRecognitionOptions (medical contextual strings, longer
-// silence windows, punctuation, continuous + interim) are what the app
-// controls. The native module ships in the APK, so on an older APK
-// (OTA-only update) the button explains a new APK is needed instead of
-// crashing or faking dictation.
+// Voice note: English / Urdu (ur-PK) / Sindhi (sd-PK) dictation.
+// Urdu/Sindhi speech is translated on-device to an English medical draft.
+// Accuracy rule: transcript is NEVER auto-inserted. Doctor sees original
+// words + editable English, fixes any word, then taps Insert. No speech
+// system can promise zero mistakes; review prevents a wrong note.
+// Noise: Android VOICE_RECOGNITION source + phone maker noise suppression
+// (see doctor-tools). Native module ships in APK; old APK explains new
+// APK needed instead of crashing/faking.
 
 function loadSpeechModule(): any | null {
   try {
-    // Dynamic require: old APKs without the native module must not crash.
     const mod = require("expo-speech-recognition");
     return mod?.ExpoSpeechRecognitionModule || null;
   } catch {
@@ -33,13 +32,15 @@ export function VoiceNoteButton({ onTranscript, onInterim, big = false }: {
 }) {
   const [listening, setListening] = useState(false);
   const [level, setLevel] = useState(0);
+  const [language, setLanguage] = useState<VoiceLanguageId>("english");
+  const [fallbackNote, setFallbackNote] = useState("");
+  const [review, setReview] = useState<{ original: string; english: string; untranslated: string[] } | null>(null);
   const moduleRef = useRef<any | null>(undefined);
+  const languageRef = useRef(language); languageRef.current = language;
   const callbacksRef = useRef({ onTranscript, onInterim });
   callbacksRef.current = { onTranscript, onInterim };
 
-  useEffect(() => () => {
-    try { moduleRef.current?.abort?.(); } catch {}
-  }, []);
+  useEffect(() => () => { try { moduleRef.current?.abort?.(); } catch {} }, []);
 
   const toggle = async () => {
     if (moduleRef.current === undefined) moduleRef.current = loadSpeechModule();
@@ -53,8 +54,7 @@ export function VoiceNoteButton({ onTranscript, onInterim, big = false }: {
     }
     if (listening) {
       try { speech.stop(); } catch {}
-      setListening(false);
-      setLevel(0);
+      setListening(false); setLevel(0);
       return;
     }
     try {
@@ -63,13 +63,28 @@ export function VoiceNoteButton({ onTranscript, onInterim, big = false }: {
         Alert.alert("Microphone permission", "Allow microphone permission to dictate voice notes.");
         return;
       }
+      const langId = languageRef.current;
+      let supported: string[] | null = null;
+      try {
+        const result = speech.getSupportedLocales?.();
+        supported = Array.isArray(result) ? result : (result?.locales || null);
+      } catch {}
+      const picked = pickVoiceLocale(langId, supported);
+      setFallbackNote(picked.fallback && langId === "sindhi"
+        ? "Sindhi voice (sd-PK) is not supported on this phone, so Urdu voice is used. Speak Sindhi slowly and check English below before insert."
+        : picked.fallback
+          ? `${voiceLanguage(langId).label} voice (${picked.requested}) is not exact on this phone; using ${picked.locale}. Check English below before insert.`
+          : "");
       const subscriptions: { remove: () => void }[] = [];
       const cleanup = () => subscriptions.forEach((s) => { try { s.remove(); } catch {} });
       subscriptions.push(speech.addListener("result", (event: any) => {
         const transcript = String(event?.results?.[0]?.transcript || "");
         if (!transcript) return;
-        if (event?.isFinal) callbacksRef.current.onTranscript(cleanTranscript(transcript));
-        else callbacksRef.current.onInterim?.(transcript);
+        if (event?.isFinal) {
+          const translated = translateMedicalTranscript(transcript, langId);
+          setReview({ original: translated.original, english: translated.english, untranslated: translated.untranslated });
+          callbacksRef.current.onInterim?.("");
+        } else callbacksRef.current.onInterim?.(transcript);
       }));
       subscriptions.push(speech.addListener("volumechange", (event: any) => {
         setLevel(voiceLevel01(event?.value));
@@ -84,7 +99,7 @@ export function VoiceNoteButton({ onTranscript, onInterim, big = false }: {
       subscriptions.push(speech.addListener("end", () => {
         setListening(false); setLevel(0); cleanup();
       }));
-      speech.start(buildVoiceRecognitionOptions());
+      speech.start(buildVoiceRecognitionOptions(picked.locale, langId));
       setListening(true);
     } catch {
       setListening(false);
@@ -93,24 +108,110 @@ export function VoiceNoteButton({ onTranscript, onInterim, big = false }: {
   };
 
   return (
-    <View style={{ gap: 4 }}>
-      <Pressable
-        testID="voice-note-button"
-        accessibilityLabel={listening ? "Stop voice note" : "Start voice note dictation"}
-        onPress={toggle}
-        style={{
-          flexDirection: "row", alignItems: "center", gap: 8, alignSelf: "flex-start",
-          minHeight: big ? 56 : 44, paddingHorizontal: big ? 20 : 14, borderRadius: 999,
-          backgroundColor: listening ? "#B3261E" : "#2F5D46",
+    <View style={{ gap: 8 }} testID="voice-note">
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, alignItems: "center" }} testID="voice-language-selector">
+        <Ionicons name="language-outline" size={18} color="#2F5D46" />
+        {VOICE_LANGUAGES.map((item) => {
+          const active = language === item.id;
+          return (
+            <Pressable key={item.id} testID={`voice-language-${item.id}`}
+              accessibilityLabel={`Voice language ${item.label}`}
+              onPress={() => { if (!listening) { setLanguage(item.id); setFallbackNote(""); } }}
+              style={{
+                minHeight: 38, paddingHorizontal: 13, borderRadius: 999, justifyContent: "center",
+                borderWidth: 1, borderColor: active ? "#2F5D46" : "#C9D4CC",
+                backgroundColor: active ? "#2F5D46" : "#F4F8F4",
+              }}>
+              <Text style={{ color: active ? "#fff" : "#2F5D46", fontSize: 13, fontWeight: "700" }}>
+                {item.label} · {item.nativeLabel}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </View>
+      {!!fallbackNote && (
+        <Text testID="voice-language-fallback" style={{ fontSize: 12, lineHeight: 17, color: "#8A5A00" }}>{fallbackNote}</Text>
+      )}
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+        <Pressable
+          testID="voice-note-button"
+          accessibilityLabel={listening ? "Stop voice note" : "Start voice note dictation"}
+          onPress={toggle}
+          style={{
+            flexDirection: "row", alignItems: "center", gap: 7, alignSelf: "flex-start",
+            minHeight: big ? 48 : 42, paddingHorizontal: big ? 18 : 14, borderRadius: 999,
+            backgroundColor: listening ? "#B3261E" : "#2F5D46",
+            shadowColor: "#1E3A2A", shadowOpacity: 0.18, shadowRadius: 6,
+            shadowOffset: { width: 0, height: 2 }, elevation: 2,
+          }}>
+          <Ionicons name={listening ? "stop-circle-outline" : "mic-outline"} size={big ? 24 : 20} color="#fff" />
+          <Text style={{ color: "#fff", fontSize: big ? 15 : 14, fontWeight: "700" }}>
+            {listening ? "Listening… tap to stop" : `Voice note · ${voiceLanguage(language).label}`}
+          </Text>
+        </Pressable>
+        {listening && (
+          <View testID="voice-note-level" style={{ height: 6, borderRadius: 3, backgroundColor: "#DCE9DE", overflow: "hidden", flex: 1, maxWidth: 140 }}>
+            <View style={{ height: 6, width: `${Math.round(level * 100)}%`, backgroundColor: "#2F5D46" }} />
+          </View>
+        )}
+      </View>
+      {review && (
+        <View testID="voice-review" style={{
+          borderWidth: 1, borderColor: "#C9D4CC", borderRadius: 14, padding: 12, gap: 8,
+          backgroundColor: "#FFFFFF", shadowColor: "#334155", shadowOpacity: 0.08,
+          shadowRadius: 8, shadowOffset: { width: 0, height: 3 }, elevation: 2,
         }}>
-        <Ionicons name={listening ? "stop-circle-outline" : "mic-outline"} size={big ? 28 : 22} color="#fff" />
-        <Text style={{ color: "#fff", fontSize: big ? 17 : 14, fontWeight: "700" }}>
-          {listening ? "Listening… tap to stop" : "Voice note"}
-        </Text>
-      </Pressable>
-      {listening && (
-        <View testID="voice-note-level" style={{ height: 6, borderRadius: 3, backgroundColor: "#DCE9DE", overflow: "hidden", width: 180 }}>
-          <View style={{ height: 6, width: `${Math.round(level * 100)}%`, backgroundColor: "#2F5D46" }} />
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+            <Ionicons name="checkmark-done-outline" size={18} color="#2F5D46" />
+            <Text style={{ fontSize: 14, fontWeight: "700", color: "#1E2A22", flex: 1 }}>
+              Check English before insert
+            </Text>
+          </View>
+          <Text testID="voice-review-original" style={{ fontSize: 13, lineHeight: 19, color: "#5B6B5E" }}>
+            You said: {review.original}
+          </Text>
+          <TextInput
+            testID="voice-review-english"
+            value={review.english}
+            onChangeText={(english) => setReview((prev) => prev ? { ...prev, english } : prev)}
+            multiline
+            accessibilityLabel="English voice note, edit before insert"
+            style={{
+              borderWidth: 1, borderColor: "#C9D4CC", borderRadius: 10, padding: 10,
+              fontSize: 15, lineHeight: 21, color: "#1E2A22", backgroundColor: "#FFFDF4", minHeight: 56,
+            }}
+          />
+          {review.untranslated.length > 0 && (
+            <Text testID="voice-review-untranslated" style={{ fontSize: 12, lineHeight: 17, color: "#8A5A00" }}>
+              Words in [brackets] were not translated — please type correct English for: {review.untranslated.join(", ")}
+            </Text>
+          )}
+          <View style={{ flexDirection: "row", gap: 8 }}>
+            <Pressable testID="voice-review-insert"
+              accessibilityLabel="Insert checked English into note"
+              onPress={() => {
+                const text = review.english.trim();
+                if (!text) return;
+                setReview(null);
+                callbacksRef.current.onTranscript(text);
+              }}
+              style={{
+                flexDirection: "row", alignItems: "center", gap: 6, minHeight: 44,
+                paddingHorizontal: 16, borderRadius: 999, backgroundColor: "#2F5D46",
+              }}>
+              <Ionicons name="checkmark" size={18} color="#fff" />
+              <Text style={{ color: "#fff", fontWeight: "700", fontSize: 14 }}>Insert in note</Text>
+            </Pressable>
+            <Pressable testID="voice-review-discard"
+              accessibilityLabel="Discard voice note"
+              onPress={() => setReview(null)}
+              style={{
+                minHeight: 44, paddingHorizontal: 16, borderRadius: 999,
+                borderWidth: 1, borderColor: "#C9D4CC", justifyContent: "center", backgroundColor: "#F4F8F4",
+              }}>
+              <Text style={{ color: "#2F5D46", fontWeight: "700", fontSize: 14 }}>Discard</Text>
+            </Pressable>
+          </View>
         </View>
       )}
     </View>

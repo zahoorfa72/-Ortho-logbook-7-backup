@@ -233,14 +233,14 @@ export const VOICE_MEDICAL_TERMS = [
  * metering so the UI can show mic level. True extra noise cancellation
  * beyond the phone's own would need a native audio DSP module + new APK.
  */
-export function buildVoiceRecognitionOptions(lang = "en-PK") {
+export function buildVoiceRecognitionOptions(lang = "en-PK", languageId: VoiceLanguageId = "english") {
   return {
     lang,
     interimResults: true,
     continuous: true,
     maxAlternatives: 1,
     addsPunctuation: true,
-    contextualStrings: VOICE_MEDICAL_TERMS,
+    contextualStrings: voiceContextualStrings(languageId),
     volumeChangeEventOptions: { enabled: true, intervalMillis: 150 },
     androidIntentOptions: {
       EXTRA_LANGUAGE_MODEL: "free_form",
@@ -306,4 +306,180 @@ export function patientQrCardHtml(input: {
       <div style="font-size:14px;color:#444">Scan with Ortho Logbook app to open patient file${input.qrNumber ? ` · QR ${escapeHtml(input.qrNumber)}` : ""}</div>
     </div>
   </body></html>`;
+}
+
+// ------------------------------------------- Urdu / Sindhi voice -> English
+export type VoiceLanguageId = "english" | "urdu" | "sindhi";
+export const VOICE_LANGUAGES: { id: VoiceLanguageId; label: string; nativeLabel: string; locale: string; candidates: string[] }[] = [
+  { id: "english", label: "English", nativeLabel: "English", locale: "en-PK", candidates: ["en-PK", "en-US", "en-GB", "en"] },
+  { id: "urdu", label: "Urdu", nativeLabel: "اردو", locale: "ur-PK", candidates: ["ur-PK", "ur"] },
+  // Sindhi recognition depends on phone/Google service. If sd-PK is not
+  // supported we fall back to Urdu (closest script/language) and tell the
+  // doctor honestly in the UI; review step still protects the note.
+  { id: "sindhi", label: "Sindhi", nativeLabel: "سنڌي", locale: "sd-PK", candidates: ["sd-PK", "sd", "ur-PK", "ur"] },
+];
+export function voiceLanguage(id: VoiceLanguageId) {
+  return VOICE_LANGUAGES.find((l) => l.id === id) || VOICE_LANGUAGES[0];
+}
+/** Pick best supported locale; fallback=true when exact locale unavailable. */
+export function pickVoiceLocale(id: VoiceLanguageId, supported?: string[] | null) {
+  const lang = voiceLanguage(id);
+  if (!supported || !supported.length) return { locale: lang.locale, fallback: false, requested: lang.locale };
+  const normList = supported.map((s) => String(s).replace("_", "-").toLowerCase());
+  for (const candidate of lang.candidates) {
+    const idx = normList.indexOf(candidate.toLowerCase());
+    if (idx >= 0) return { locale: supported[idx], fallback: candidate !== lang.locale, requested: lang.locale };
+  }
+  const prefix = lang.locale.split("-")[0];
+  const idx = normList.findIndex((s) => s.startsWith(prefix));
+  if (idx >= 0) return { locale: supported[idx], fallback: true, requested: lang.locale };
+  return { locale: lang.locale, fallback: true, requested: lang.locale };
+}
+
+export const VOICE_MEDICAL_TERMS_URDU = [
+  "مریض", "درد", "زخم", "بخار", "سوجن", "ہڈی", "فریکچر", "آپریشن", "ٹانگ", "بازو",
+  "گھٹنا", "کولہا", "کندھا", "کمر", "گردن", "ہاتھ", "پاؤں", "خون", "پیپ", "دوائی",
+  "پٹی", "پلستر", "ایکسرے", "دائیں", "بائیں", "اوپر", "نیچے", "نہیں ہے", "ہے",
+];
+export const VOICE_MEDICAL_TERMS_SINDHI = [
+  "مريض", "سور", "زخم", "بخار", "سوج", "هڏي", "فريڪچر", "آپريشن", "ٽنگ", "ٻانهن",
+  "گوڏو", "چيلهه", "ڪلهو", "پٺي", "ڳچي", "هٿ", "پير", "رت", "پونءِ", "دوا",
+  "پٽي", "پلستر", "ايڪسري", "ساڄي", "کاٻي", "آهي", "ناهي",
+];
+export function voiceContextualStrings(id: VoiceLanguageId): string[] {
+  if (id === "urdu") return [...VOICE_MEDICAL_TERMS_URDU, ...VOICE_MEDICAL_TERMS];
+  if (id === "sindhi") return [...VOICE_MEDICAL_TERMS_SINDHI, ...VOICE_MEDICAL_TERMS_URDU, ...VOICE_MEDICAL_TERMS];
+  return VOICE_MEDICAL_TERMS;
+}
+
+// Medical phrase dictionary: longest phrases first so full clinical
+// sentences translate cleanly; single words are fallback. This is an
+// on-device draft only — doctor reviews/edits English before insert, so
+// an untranslated or wrong word can never silently enter the note.
+const PHRASES: [string, string][] = [
+  // Urdu script
+  ["مریض کو درد ہے", "Patient has pain"], ["مریض کو بخار ہے", "Patient has fever"],
+  ["مریض کو بخار نہیں ہے", "Patient has no fever"], ["بخار نہیں ہے", "No fever"], ["بخار ہے", "Fever is present"], ["زخم صاف ہے", "Wound is clean"],
+  ["زخم خشک ہے", "Wound is clean and dry"], ["زخم سے پیپ آ رہی ہے", "Pus is coming from the wound"],
+  ["زخم سے خون بہہ رہا ہے", "Bleeding from the wound"], ["سوجن ہے", "Swelling is present"],
+  ["سوجن کم ہے", "Swelling is reduced"], ["ہڈی ٹوٹی ہے", "Bone is fractured"],
+  ["ہڈی ٹوٹی ہوئی ہے", "Bone is fractured"], ["فریکچر ہے", "Fracture is present"],
+  ["آپریشن ہو گیا ہے", "Operation has been done"], ["آپریشن ہو گیا", "Operation has been done"],
+  ["آپریشن کل ہوگا", "Operation will be done tomorrow"], ["درد کم ہے", "Pain is reduced"],
+  ["درد زیادہ ہے", "Pain is severe"], ["درد کنٹرول میں ہے", "Pain is controlled"],
+  ["مریض ٹھیک ہے", "Patient is well"], ["مریض آرام سے ہے", "Patient is comfortable"],
+  ["دوائی جاری رکھیں", "Continue the medicine"], ["ایکسرے کروائیں", "Get an X-ray done"],
+  ["وزن نہ ڈالیں", "Do not put weight"], ["وزن ڈال سکتے ہیں", "Weight bearing is allowed"],
+  ["پٹی بدلیں", "Change the dressing"], ["کل دوبارہ دیکھیں گے", "Review again tomorrow"],
+  ["دائیں ٹانگ میں درد ہے", "Pain in the right leg"], ["بائیں ٹانگ میں درد ہے", "Pain in the left leg"],
+  ["دائیں بازو میں درد ہے", "Pain in the right arm"], ["بائیں بازو میں درد ہے", "Pain in the left arm"],
+  ["گھٹنے میں سوجن ہے", "Swelling in the knee"], ["چل سکتا ہے", "Patient can walk"],
+  ["چل نہیں سکتا", "Patient cannot walk"], ["ہاتھ ہلا سکتا ہے", "Patient can move the hand"],
+  ["انگلیاں ہلا سکتا ہے", "Patient can move the fingers"], ["خون کی کمی ہے", "Anemia is present"],
+  ["بلڈ پریشر ٹھیک ہے", "Blood pressure is normal"], ["شوگر زیادہ ہے", "Blood sugar is high"],
+  ["ڈسچارج کر دیں", "Discharge the patient"], ["داخل کریں", "Admit the patient"],
+  // Sindhi script
+  ["مريض کي سور آهي", "Patient has pain"], ["مريض کي بخار آهي", "Patient has fever"],
+  ["مريض کي بخار ناهي", "Patient has no fever"], ["بخار ناهي", "No fever"], ["بخار آهي", "Fever is present"], ["زخم صاف آهي", "Wound is clean"],
+  ["زخم سڪل آهي", "Wound is clean and dry"], ["زخم مان پونءِ اچي ٿي", "Pus is coming from the wound"],
+  ["زخم مان رت وهي ٿو", "Bleeding from the wound"], ["سوج آهي", "Swelling is present"],
+  ["سوج گهٽ آهي", "Swelling is reduced"], ["هڏي ڀڳل آهي", "Bone is fractured"],
+  ["فريڪچر آهي", "Fracture is present"], ["آپريشن ٿي ويو آهي", "Operation has been done"],
+  ["آپريشن ٿي ويو", "Operation has been done"], ["آپريشن سڀاڻي ٿيندو", "Operation will be done tomorrow"],
+  ["سور گهٽ آهي", "Pain is reduced"], ["سور گهڻو آهي", "Pain is severe"],
+  ["مريض ٺيڪ آهي", "Patient is well"], ["دوا جاري رکو", "Continue the medicine"],
+  ["ايڪسري ڪرايو", "Get an X-ray done"], ["وزن نه وجهو", "Do not put weight"],
+  ["پٽي بدليو", "Change the dressing"], ["سڀاڻي ٻيهر ڏسنداسين", "Review again tomorrow"],
+  ["ساڄي ٽنگ ۾ سور آهي", "Pain in the right leg"], ["کاٻي ٽنگ ۾ سور آهي", "Pain in the left leg"],
+  ["گوڏي ۾ سوج آهي", "Swelling in the knee"], ["هلي سگهي ٿو", "Patient can walk"],
+  ["هلي نٿو سگهي", "Patient cannot walk"], ["ڊسچارج ڪريو", "Discharge the patient"],
+  // Roman Urdu
+  ["mareez ko dard hai", "Patient has pain"], ["mareez ko bukhar hai", "Patient has fever"],
+  ["mareez ko bukhar nahi hai", "Patient has no fever"], ["bukhar nahi hai", "No fever"], ["bukhar hai", "Fever is present"], ["zakham saaf hai", "Wound is clean"],
+  ["zakham khushk hai", "Wound is clean and dry"], ["zakham se peep aa rahi hai", "Pus is coming from the wound"],
+  ["zakham se khoon beh raha hai", "Bleeding from the wound"], ["soojan hai", "Swelling is present"],
+  ["soojan kam hai", "Swelling is reduced"], ["haddi tooti hai", "Bone is fractured"],
+  ["fracture hai", "Fracture is present"], ["operation ho gaya hai", "Operation has been done"],
+  ["operation ho gaya", "Operation has been done"], ["operation kal hoga", "Operation will be done tomorrow"],
+  ["dard kam hai", "Pain is reduced"], ["dard zyada hai", "Pain is severe"],
+  ["dard control mein hai", "Pain is controlled"], ["mareez theek hai", "Patient is well"],
+  ["mareez aaram se hai", "Patient is comfortable"], ["dawai jari rakhen", "Continue the medicine"],
+  ["xray karwayen", "Get an X-ray done"], ["wazan na dalen", "Do not put weight"],
+  ["wazan daal sakte hain", "Weight bearing is allowed"], ["patti badlen", "Change the dressing"],
+  ["kal dobara dekhenge", "Review again tomorrow"], ["dahini tang mein dard hai", "Pain in the right leg"],
+  ["bayein tang mein dard hai", "Pain in the left leg"], ["ghutne mein soojan hai", "Swelling in the knee"],
+  ["chal sakta hai", "Patient can walk"], ["chal nahi sakta", "Patient cannot walk"],
+  ["discharge kar dein", "Discharge the patient"], ["dakhil karen", "Admit the patient"],
+  // Roman Sindhi
+  ["mareez khe soor ahe", "Patient has pain"], ["mareez khe bukhar ahe", "Patient has fever"],
+  ["mareez khe bukhar nahe", "Patient has no fever"], ["bukhar nahe", "No fever"], ["bukhar ahe", "Fever is present"], ["zakham saaf ahe", "Wound is clean"],
+  ["zakham sukal ahe", "Wound is clean and dry"], ["sooj ahe", "Swelling is present"],
+  ["hadi bhagal ahe", "Bone is fractured"], ["operation thi wayo ahe", "Operation has been done"],
+  ["operation thi wayo", "Operation has been done"], ["soor ghat ahe", "Pain is reduced"],
+  ["soor ghano ahe", "Pain is severe"], ["mareez theek ahe", "Patient is well"],
+  ["dawa jari rakho", "Continue the medicine"], ["xray karayo", "Get an X-ray done"],
+  ["wazan na wajho", "Do not put weight"], ["patti badlayo", "Change the dressing"],
+  ["sajji tang mein soor ahe", "Pain in the right leg"], ["khabbi tang mein soor ahe", "Pain in the left leg"],
+  ["hali saghe tho", "Patient can walk"], ["hali natho saghe", "Patient cannot walk"],
+];
+const WORDS: Record<string, string> = {
+  "مریض": "patient", "مريض": "patient", "درد": "pain", "سور": "pain", "زخم": "wound",
+  "بخار": "fever", "سوجن": "swelling", "سوج": "swelling", "ہڈی": "bone", "هڏي": "bone",
+  "فریکچر": "fracture", "فريڪچر": "fracture", "آپریشن": "operation", "ٽنگ": "leg",
+  "ٹانگ": "leg", "بازو": "arm", "ٻانهن": "arm", "گھٹنا": "knee", "گوڏو": "knee",
+  "کولہا": "hip", "چيلهه": "hip", "کندھا": "shoulder", "ڪلهو": "shoulder", "کمر": "back",
+  "پٺي": "back", "گردن": "neck", "ڳچي": "neck", "ہاتھ": "hand", "هٿ": "hand",
+  "پاؤں": "foot", "پير": "foot", "انگلی": "finger", "خون": "blood", "رت": "blood",
+  "پیپ": "pus", "پونءِ": "pus", "دوائی": "medicine", "دوا": "medicine", "پٹی": "dressing",
+  "پٽي": "dressing", "پلستر": "POP cast", "ایکسرے": "X-ray", "ايڪسري": "X-ray",
+  "دائیں": "right", "ساڄي": "right", "بائیں": "left", "کاٻي": "left", "اوپر": "upper",
+  "نیچے": "lower", "کل": "tomorrow", "سڀاڻي": "tomorrow", "آج": "today", "اڄ": "today",
+  "نہیں": "no", "ناهي": "no", "کم": "reduced", "گهٽ": "reduced", "زیادہ": "severe",
+  "گهڻو": "severe", "ٹھیک": "well", "ٺيڪ": "well", "صاف": "clean", "خشک": "dry",
+  "سڪل": "dry", "ہے": "is present", "آهي": "is present",
+  "کو": "", "کي": "", "میں": "in", "۾": "in", "سے": "from", "مان": "from",
+  mareez: "patient", dard: "pain", soor: "pain", zakham: "wound", bukhar: "fever",
+  soojan: "swelling", sooj: "swelling", haddi: "bone", hadi: "bone", tang: "leg",
+  bazu: "arm", banh: "arm", ghutna: "knee", godo: "knee", kulha: "hip",
+  kandha: "shoulder", kamar: "back", gardan: "neck", haath: "hand", hath: "hand",
+  paon: "foot", pair: "foot", ungli: "finger", khoon: "blood", rat: "blood",
+  peep: "pus", dawai: "medicine", dawa: "medicine", patti: "dressing",
+  plaster: "POP cast", xray: "X-ray", dahina: "right", sajji: "right", baya: "left",
+  khabbi: "left", kal: "tomorrow", subhani: "tomorrow", aaj: "today", nahi: "no",
+  nahe: "no", kam: "reduced", ghat: "reduced", zyada: "severe", ghano: "severe",
+  theek: "well", saaf: "clean", khushk: "dry", sukal: "dry", hai: "is present",
+  ahe: "is present", ko: "", khe: "", mein: "in", man: "from", se: "from",
+};
+export type VoiceTranslation = { english: string; original: string; untranslated: string[]; needsReview: true };
+/**
+ * Translate Urdu/Sindhi (script or Roman) dictation to an English medical
+ * draft on-device. Unknown words are kept in [brackets] and listed, never
+ * dropped or guessed silently. Doctor must review/edit before insert —
+ * no speech/translation system can promise zero mistakes.
+ */
+export function translateMedicalTranscript(raw: string, language: VoiceLanguageId): VoiceTranslation {
+  const original = String(raw || "").replace(/\s+/g, " ").trim();
+  if (!original) return { english: "", original, untranslated: [], needsReview: true };
+  if (language === "english") return { english: cleanTranscript(original), original, untranslated: [], needsReview: true };
+  let text = ` ${original.toLowerCase()} `;
+  const sorted = [...PHRASES].sort((a, b) => b[0].length - a[0].length);
+  for (const [phrase, english] of sorted) {
+    text = text.split(phrase.toLowerCase()).join(` ${english} `);
+  }
+  const untranslated: string[] = [];
+  const out: string[] = [];
+  for (const token of text.split(/\s+/).filter(Boolean)) {
+    const clean = token.replace(/[۔،,.!?;:]+$/g, "");
+    const punct = token.slice(clean.length);
+    if (/^[A-Za-z][A-Za-z-]*$/.test(clean) && !WORDS[clean.toLowerCase()]) { out.push(clean + punct); continue; }
+    const mapped = WORDS[clean] ?? WORDS[clean.toLowerCase()];
+    if (mapped !== undefined) { if (mapped) out.push(mapped + punct); continue; }
+    if (/^\d+$/.test(clean)) { out.push(clean + punct); continue; }
+    untranslated.push(clean);
+    out.push(`[${clean}]${punct}`);
+  }
+  let english = out.join(" ").replace(/\s+([,.!?;:])/g, "$1").replace(/\s+/g, " ").trim();
+  english = english.replace(/(^\w|[.!?]\s+\w)/g, (m) => m.toUpperCase());
+  if (english && !/[.!?]$/.test(english)) english += ".";
+  return { english, original, untranslated, needsReview: true };
 }
