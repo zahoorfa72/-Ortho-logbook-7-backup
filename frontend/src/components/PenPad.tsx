@@ -6,7 +6,7 @@ import Ionicons from "@react-native-vector-icons/ionicons";
 
 import { PrimaryButton } from "@/src/components/PrimaryButton";
 import { fontFamily, fontSize, makeStyles, radius, spacing, useTheme } from "@/src/theme";
-import { filterStrokePoints, mapFingerPoint, textToHandwritingStrokes, type Stroke } from "@/src/department/dept-logic";
+import { filterStrokePoints, mapFingerPoint, penRenderBox, strokeSegmentGeometry, textToHandwritingStrokes, type Stroke } from "@/src/department/dept-logic";
 import { penStrokesToText } from "@/src/department/pen-ocr";
 import { useAuth } from "@/src/auth/AuthContext";
 
@@ -19,23 +19,21 @@ export function StrokeView({ strokes, width, height, color, yOffset = 0 }: {
   const { colors } = useTheme();
   const ink = color || colors.onSurface;
   const segments = useMemo(() => {
+    // Uniform scale only: preview boxes (320x200) must not squash writing
+    // that was captured on the 360x380 canvas.
+    const box = penRenderBox(width, height);
     const out: { key: string; left: number; top: number; length: number; angle: number }[] = [];
     (strokes || []).forEach((stroke, si) => {
       const raw = (stroke || []).map((pt) => ({ x: pt.x, y: pt.y - yOffset })).filter((pt) => pt.y > -0.2 && pt.y < 1.2);
       const step = Math.max(1, Math.ceil(raw.length / 350));
       const pts = raw.filter((_, i) => i % step === 0 || i === raw.length - 1);
       for (let i = 1; i < pts.length; i += 1) {
-        const x1 = pts[i - 1].x * width; const y1 = pts[i - 1].y * height;
-        const x2 = pts[i].x * width; const y2 = pts[i].y * height;
-        const length = Math.hypot(x2 - x1, y2 - y1);
-        if (length < 0.8) continue;
-        out.push({
-          key: `${si}-${i}`, left: x1, top: y1, length,
-          angle: Math.atan2(y2 - y1, x2 - x1),
-        });
+        const g = strokeSegmentGeometry(pts[i - 1].x, pts[i - 1].y, pts[i].x, pts[i].y, box.width, box.height);
+        if (g.length < 0.8) continue;
+        out.push({ key: `${si}-${i}`, left: g.left + box.offsetX, top: g.top + box.offsetY, length: g.length, angle: g.angle });
       }
       if (pts.length === 1) {
-        out.push({ key: `${si}-dot`, left: pts[0].x * width, top: pts[0].y * height, length: 3, angle: 0 });
+        out.push({ key: `${si}-dot`, left: pts[0].x * box.width + box.offsetX, top: pts[0].y * box.height + box.offsetY, length: 3, angle: 0 });
       }
     });
     return out;
@@ -46,10 +44,9 @@ export function StrokeView({ strokes, width, height, color, yOffset = 0 }: {
         <View
           key={seg.key}
           style={{
-            position: "absolute", left: seg.left, top: seg.top - 1.1,
+            position: "absolute", left: seg.left - 1.1, top: seg.top,
             width: seg.length + 2.2, height: 2.2, borderRadius: 2, backgroundColor: ink,
             transform: [{ rotate: `${seg.angle}rad` }],
-            transformOrigin: "0 50%",
           } as any}
         />
       ))}
@@ -82,20 +79,44 @@ export function PenPadModal({ visible, title, initial, onDone, onClose, onText }
   const WRITE_SCALE = 0.65; const LINE_H = 0.085;
   const gesture = useRef<{ fx: number; fy: number; ax: number; ay: number } | null>(null);
   const [box, setBox] = useState(() => ({ width: Math.max(200, width - spacing.lg * 2), height: 380 }));
+  const boxRef = useRef(box);
+  const canvasRef = useRef<View>(null);
+  const originRef = useRef<{ x: number; y: number } | null>(null);
+  const [writing, setWriting] = useState(false);
+  const measureCanvas = () => {
+    canvasRef.current?.measureInWindow((x, y, w, h) => {
+      if (w > 0 && h > 0) {
+        originRef.current = { x, y };
+        if (Math.abs(w - boxRef.current.width) > 1 || Math.abs(h - boxRef.current.height) > 1) {
+          boxRef.current = { width: w, height: h }; setBox(boxRef.current);
+        }
+      }
+    });
+  };
+  // Ink from PAGE coordinates minus the measured canvas origin. Never use
+  // locationX/locationY: they are relative to the touched child (a ruled
+  // line or ink segment), which threw ink into huge vertical spikes.
+  const touchPoint = (event: any) => {
+    const o = originRef.current;
+    if (o) return { x: event.nativeEvent.pageX - o.x, y: event.nativeEvent.pageY - o.y };
+    return { x: event.nativeEvent.locationX, y: event.nativeEvent.locationY };
+  };
 
   const pan = useMemo(() => PanResponder.create({
     onStartShouldSetPanResponder: () => true,
     onMoveShouldSetPanResponder: () => true,
     onPanResponderGrant: (event) => {
-      const { locationX, locationY } = event.nativeEvent;
-      const anchor = { x: locationX / Math.max(1, box.width), y: locationY / Math.max(1, box.height) };
-      gesture.current = { fx: locationX, fy: locationY, ax: anchor.x, ay: anchor.y };
+      measureCanvas();
+      setWriting(true);
+      const b = boxRef.current;
+      const tp = touchPoint(event);
+      const anchor = { x: Math.max(0.005, Math.min(0.995, tp.x / Math.max(1, b.width))), y: Math.max(0.005, Math.min(0.995, tp.y / Math.max(1, b.height))) };
+      gesture.current = { fx: tp.x, fy: tp.y, ax: anchor.x, ay: anchor.y };
       setStrokes((prev) => [...prev, [anchor]]);
     },
     onPanResponderMove: (event) => {
       const g = gesture.current; if (!g) return;
-      const { locationX, locationY } = event.nativeEvent;
-      const point = mapFingerPoint({ x: g.ax, y: g.ay }, { x: g.fx, y: g.fy }, { x: locationX, y: locationY }, box, WRITE_SCALE);
+      const point = mapFingerPoint({ x: g.ax, y: g.ay }, { x: g.fx, y: g.fy }, touchPoint(event), boxRef.current, WRITE_SCALE);
       setStrokes((prev) => {
         if (!prev.length) return [[point]];
         const last = prev[prev.length - 1];
@@ -104,26 +125,25 @@ export function PenPadModal({ visible, title, initial, onDone, onClose, onText }
         return [...prev.slice(0, -1), [...last, point]];
       });
     },
-    onPanResponderRelease: () => { gesture.current = null; },
+    onPanResponderRelease: () => { gesture.current = null; setWriting(false); },
+    onPanResponderTerminate: () => { gesture.current = null; setWriting(false); },
     onPanResponderTerminationRequest: () => false,
-  }), [box]);
+  }), []);
 
   return (
-    <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
-      <KeyboardAwareScrollView bottomOffset={90} keyboardShouldPersistTaps="handled" contentContainerStyle={[styles.page, { paddingTop: insets.top + spacing.md, paddingBottom: insets.bottom + spacing.xl }]}>
+    <Modal visible={visible} animationType="slide" onRequestClose={onClose} statusBarTranslucent>
+      <KeyboardAwareScrollView bottomOffset={90} scrollEnabled={!writing} keyboardShouldPersistTaps="handled" contentContainerStyle={[styles.page, { paddingTop: insets.top + spacing.md, paddingBottom: insets.bottom + spacing.xl }]}>
         <Text style={styles.title}>{title}</Text>
         <Text style={styles.help}>Write with finger on the page — ink starts where your finger touches and writes smaller, so many words fit on the ruled lines.</Text>
         <View
+          ref={canvasRef}
           testID="penpad-fullscreen"
           style={styles.canvas}
-          onLayout={(e) => {
-            const next = { width: e.nativeEvent.layout.width, height: e.nativeEvent.layout.height };
-            setBox(next);
-          }}
+          onLayout={measureCanvas}
           {...pan.panHandlers}
         >
           {Array.from({ length: 12 }).map((_, i) => (
-            <View key={i} style={{ position: "absolute", left: 0, right: 0, top: ((i + 1) * LINE_H - 0.01) * box.height, height: 1, backgroundColor: "#D7E3DA" }} />
+            <View key={i} pointerEvents="none" style={{ position: "absolute", left: 0, right: 0, top: ((i + 1) * LINE_H - 0.01) * box.height, height: 1, backgroundColor: "#D7E3DA" }} />
           ))}
           <StrokeView strokes={strokes} width={box.width} height={box.height} />
         </View>

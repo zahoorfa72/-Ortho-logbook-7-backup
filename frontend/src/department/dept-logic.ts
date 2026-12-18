@@ -410,6 +410,38 @@ export function mapFingerPoint(
   };
 }
 
+/** Reference pen canvas size strokes are normalized against. Rendering at
+ * any other size must scale uniformly (letterbox), never stretch x and y
+ * by different factors or letters distort. */
+export const PEN_REFERENCE = { width: 360, height: 380 };
+
+/** Geometry for one ink segment View. The View is positioned by its
+ * MIDPOINT and rotated about its centre (React Native's default), so the
+ * drawn endpoints are exactly (x1,y1)-(x2,y2) on every platform. The old
+ * left=x1 + transformOrigin "0 50%" relied on origin support; where it was
+ * ignored, long strokes rotated about their centre and appeared as huge
+ * displaced vertical spikes (screenshot 2026-12-18). */
+export function strokeSegmentGeometry(
+  x1: number, y1: number, x2: number, y2: number, width: number, height: number,
+) {
+  const px1 = x1 * width; const py1 = y1 * height;
+  const px2 = x2 * width; const py2 = y2 * height;
+  const length = Math.hypot(px2 - px1, py2 - py1);
+  return {
+    left: (px1 + px2) / 2 - length / 2,
+    top: (py1 + py2) / 2 - 1.1,
+    length,
+    angle: Math.atan2(py2 - py1, px2 - px1),
+  };
+}
+
+/** Uniform (isotropic) render box for strokes inside width x height. */
+export function penRenderBox(width: number, height: number) {
+  const scale = Math.min(width / PEN_REFERENCE.width, height / PEN_REFERENCE.height);
+  const w = PEN_REFERENCE.width * scale; const h = PEN_REFERENCE.height * scale;
+  return { width: w, height: h, offsetX: (width - w) / 2, offsetY: (height - h) / 2 };
+}
+
 /** Per-user handwriting style: same user same style, different users differ. */
 export function handwritingStyleForUser(userKey: string) {
   let h = 2166136261;

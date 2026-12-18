@@ -28,7 +28,8 @@
       },
       "package": "com.orthologbook.com",
       "softwareKeyboardLayoutMode": "resize",
-      "versionCode": 9
+      "versionCode": 9,
+      "edgeToEdgeEnabled": true
     },
     "web": {
       "bundler": "metro",
@@ -105,6 +106,15 @@
       "eas": {
         "projectId": "2b8346dd-e11a-4d00-8d00-e545158f7951"
       }
+    },
+    "androidStatusBar": {
+      "translucent": true,
+      "backgroundColor": "#00000000",
+      "barStyle": "dark-content"
+    },
+    "androidNavigationBar": {
+      "backgroundColor": "#F9F8F6",
+      "barStyle": "dark-content"
     }
   }
 }
