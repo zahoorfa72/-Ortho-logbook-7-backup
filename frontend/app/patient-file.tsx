@@ -402,9 +402,9 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
   const styles = useStyles();
   const toast = useToast();
   const isNew = !page;
-  const editable = isNew ? canAddNotePage(user.role)
-    : canEditNotePage(user, page) || (!!user.id && user.id === page.createdBy)
-      || (!!user.email && !!page.createdByEmail && user.email.toLowerCase() === page.createdByEmail.toLowerCase());
+  // Only the writing doctor, or admin, can edit a saved page; everyone
+  // else (other doctors, staff) is read-only.
+  const editable = isNew ? canAddNotePage(user.role) : canEditNotePage(user, page);
   const userKey = user.email || user.id || user.name || "user";
   // Handwriting only: legacy typed text is converted to cursive strokes
   // for display; the typed words themselves never render on the page.
@@ -534,8 +534,8 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
         {!isNew && page.payload.nextFollowUpDate ? ` · Next follow-up: ${String(page.payload.nextFollowUpDate)}` : ""}
       </Text>
       {editable && (
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} testID="note-category-selector">
-          <View style={{ flexDirection: "row", gap: 6 }}>
+        <View testID="note-category-selector">
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
             {NOTE_CATEGORIES.map((c) => (
               <Pressable key={c.key} testID={`note-category-${c.key}`} onPress={() => setNoteCategory(c.key)}
                 style={{ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 14, backgroundColor: noteCategory === c.key ? "#2F5D46" : "#E7EFE8" }}>
@@ -543,7 +543,10 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
               </Pressable>
             ))}
           </View>
-        </ScrollView>
+        </View>
+      )}
+      {!isNew && !editable && (
+        <Text style={styles.meta} testID="note-page-readonly">Read-only — only {page.createdByName || "the writing doctor"} or admin can edit this page.</Text>
       )}
       <View ref={paperRef} onLayout={measurePaper} testID="note-page-paper"
         style={{ height: NOTE_PAGE_H, backgroundColor: "#FFFDF4", borderWidth: 1, borderColor: "#D8DEC9", borderRadius: 12, overflow: "hidden", shadowColor: "#334155", shadowOpacity: 0.14, shadowRadius: 10, shadowOffset: { width: 0, height: 4 }, elevation: 4 }}
@@ -559,6 +562,12 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
         {typeStyle === "letters" && !!draft && (
           <Text pointerEvents="none" testID="note-page-typed-letters" style={{ position: "absolute", left: 42, top: startLine * NOTE_LINE_H + 3, right: 10, fontSize: 17, lineHeight: NOTE_LINE_H, color: "#1E2A22" }}>{draft}</Text>
         )}
+        <View pointerEvents="none" testID="note-page-author-corner"
+          style={{ position: "absolute", top: 4, right: 6, backgroundColor: "rgba(255,253,244,0.88)", borderRadius: 8, paddingHorizontal: 7, paddingVertical: 2 }}>
+          <Text style={{ fontSize: 11, color: "#2F5D46", fontWeight: "600" }}>
+            {isNew ? `${user.name || "Doctor"} · ${todayIso()}` : `${page.createdByName || "Doctor"} · ${formatWhen(page.createdAt)}`}
+          </Text>
+        </View>
         {!pen.length && !draft && (
           <Text pointerEvents="none" style={{ position: "absolute", left: spacing.md, top: 4, color: "#8A978C", fontSize: 15 }}>
             {editable ? "Tap a line to start there · pen or type" : "Blank note page"}

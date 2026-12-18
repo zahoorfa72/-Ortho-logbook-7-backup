@@ -1162,7 +1162,7 @@ export function updateNotePage(input: {
   }
   const page = getDeptRecord(input.id);
   if (!page || !["note_page", "followup", "visit_note"].includes(page.kind)) throw new Error("Note page not found.");
-  if (!canEditNotePage(input.user, page) && !isRecordCreator(input.user, page)) {
+  if (!canEditNotePage(input.user, page)) {
     throw new Error("Only the doctor who wrote this note page, or admin, can edit it.");
   }
   const noteCategory = normalizeNoteCategory(input.noteCategory || noteCategoryForRecord(page));
@@ -1202,7 +1202,7 @@ export function deleteNotePage(id: string, user: DeptUser) {
   if (!page || !["note_page", "followup", "visit_note"].includes(page.kind)) throw new Error("Note page not found.");
   const allowed = page.kind === "followup"
     ? canDeleteHistoryRecord(user, page)
-    : canEditNotePage(user, page) || isRecordCreator(user, page);
+    : canEditNotePage(user, page);
   if (!allowed) {
     throw new Error("Only the doctor who wrote this note page, or admin, can delete it.");
   }

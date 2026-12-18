@@ -602,14 +602,15 @@ export function notePageIndexAfterSave(savedPageCount: number, canAdd: boolean):
 
 // ---------------------------------------------------------- note pages
 export function canAddNotePage(role: string | null | undefined): boolean {
-  return role === "doctor" || role === "admin";
+  const r = String(role || "").trim().toLowerCase();
+  return r === "doctor" || r === "admin";
 }
 export function canEditNotePage(
   user: { id?: string; email?: string; role?: string } | null | undefined,
   page: { createdBy?: string; createdByEmail?: string } | null | undefined,
 ): boolean {
   if (!user || !canAddNotePage(user.role)) return false;
-  if (user.role === "admin") return true;
+  if (String(user.role).trim().toLowerCase() === "admin") return true;
   const mine = (user.id && page?.createdBy && user.id === page.createdBy)
     || (user.email && page?.createdByEmail
       && String(user.email).toLowerCase() === String(page.createdByEmail).toLowerCase());
