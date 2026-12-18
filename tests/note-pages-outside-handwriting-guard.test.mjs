@@ -14,10 +14,10 @@ test("one outside paper page, no inner pen box or typed text on page", () => {
   assert.match(page, /scrollEnabled=\{!writing\}/);
 });
 
-test("save opens next blank page, pages editable and deletable", () => {
+test("plus creates new page, no auto blank, pages editable and deletable", () => {
   assert.equal(notePageIndexAfterSave(1, true), 1);
   assert.equal(notePageIndexAfterSave(3, true), 3);
-  assert.match(page, /advanceAfterSave\.current = true/);
+  assert.match(page, /note-page-create-plus/);
   assert.match(page, /note-page-delete/);
   assert.match(page, /canEditNotePage\(user, page\)/);
   assert.match(page, /typeStyle === "letters" \? draft\.trim\(\) : ""/);

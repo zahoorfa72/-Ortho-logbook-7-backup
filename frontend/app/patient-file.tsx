@@ -115,7 +115,7 @@ export default function PatientFileScreen() {
         ) : null}
       </View>
 
-      <LinedNotePages key={section} patient={patient} pages={filterNotePagesByCategory(data.notePages, noteCategoryForSection(section))}
+      <LinedNotePages key={section} patient={patient} pages={data.notePages}
         category={noteCategoryForSection(section)} user={deptUser} onChanged={reload} />
       <View style={styles.sectionHead}>
         <Ionicons name={SECTION_ICONS[section] as any} size={18} color="#2F5D46" />
@@ -145,13 +145,13 @@ export default function PatientFileScreen() {
           <Operations patient={patient} operations={data.operations} user={deptUser} onChanged={reload} />
         )}
         {section === "Follow-up" && (
-          <Text style={styles.meta} testID="single-note-pager-hint">Follow-up notes are the Follow-up Note pages in the note pager above — one combined note system, no separate follow-up paper below. Swipe to the blank page to write a new follow-up.</Text>
+          <Text style={styles.meta} testID="single-note-pager-hint">Follow-up notes are the Follow-up Note pages in the note pager above — one combined note system, no separate follow-up paper below. Tap + to create a new follow-up page.</Text>
         )}
         {section === "Labs" && (
           <Labs patient={patient} labs={data.labs} user={deptUser} onChanged={reload} />
         )}
         {section === "Notes" && (
-          <Text style={styles.meta} testID="single-note-pager-hint">General notes are in the note pager above. Overview shows every note type combined; Pre-op, Post-op, Follow-up and Operations filter the same pager.</Text>
+          <Text style={styles.meta} testID="single-note-pager-hint">General notes are in the note pager above. Select a note type above; only that type pages show.</Text>
         )}
         {section === "Reviews" && (
           <Reviews patient={patient} reviews={data.reviews} user={deptUser} onChanged={reload} />
@@ -332,54 +332,73 @@ function Labs({ patient, labs, user, onChanged }: any) {
  * page. The page shows HANDWRITING ONLY — typed text is converted to
  * cursive handwriting strokes and the typed words never show on the page.
  * No inner pen box/button/preview inside the paper. */
-function LinedNotePages({ patient, pages, category, user, onChanged }: any) {
+function LinedNotePages({ patient, pages: allPages, category, user, onChanged }: any) {
   const styles = useStyles();
+  // Strict category: selected chip decides which pages swipe shows.
+  // Selecting Operation Note shows ONLY operation pages (and their images).
+  const [selectedCategory, setSelectedCategory] = useState<NoteCategory>(category || "general");
+  const pages = filterNotePagesByCategory(allPages, selectedCategory) as DeptRecord[];
   const [pageIndex, setPageIndex] = useState(0);
   const [pageWidth, setPageWidth] = useState(320);
   const [writing, setWriting] = useState(false);
   const [viewer, setViewer] = useState<{ images: string[]; index: number } | null>(null);
+  // No auto blank page on swipe: a new page exists only after tapping +.
+  const [creating, setCreating] = useState(false);
   const pagerRef = useRef<ScrollView>(null);
-  const advanceAfterSave = useRef(false);
   const canAdd = canAddNotePage(user.role);
-  const total = pages.length + (canAdd ? 1 : 0);
+  const total = pages.length + (creating ? 1 : 0);
   const current = clampPageIndex(pageIndex, Math.max(total, 1));
   const pageImages = (page: DeptRecord): string[] => {
     const uris: string[] = Array.isArray(page.payload.imageUris) ? page.payload.imageUris : [];
     const indexes: number[] = Array.isArray(page.payload.imageIndexes) ? page.payload.imageIndexes : [];
     return uris.map((uri, i) => (patient.photos || []).includes(uri) ? uri : (patient.photos || [])[indexes[i]] || uri).filter(Boolean);
   };
-  // Save a new page -> automatically open the next blank page.
-  useEffect(() => {
-    if (!advanceAfterSave.current) return;
-    advanceAfterSave.current = false;
-    const next = notePageIndexAfterSave(pages.length, canAdd);
-    setPageIndex(next);
-    pagerRef.current?.scrollTo({ x: next * pageWidth, animated: true });
-  }, [pages.length, canAdd, pageWidth]);
-  if (!total) return (
-    <View style={{ gap: spacing.sm, marginBottom: spacing.md }} testID="note-pages-top">
-      <Text style={styles.meta}>No {category ? noteCategoryLabel(category) : "note"} pages yet. Only doctor and admin can add note pages.</Text>
-    </View>
-  );
+  const selectCategory = (c: NoteCategory) => {
+    setSelectedCategory(c); setCreating(false); setPageIndex(0);
+    pagerRef.current?.scrollTo({ x: 0, animated: false });
+  };
+  const createPage = () => {
+    setCreating(true); setPageIndex(pages.length);
+    setTimeout(() => pagerRef.current?.scrollTo({ x: pages.length * pageWidth, animated: true }), 50);
+  };
+  const afterSaveNew = () => { setCreating(false); setPageIndex(pages.length); onChanged(); };
   return (
     <View style={{ gap: spacing.sm, marginBottom: spacing.md }} testID="note-pages-top">
+      <View testID="note-category-selector" style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
+        {NOTE_CATEGORIES.map((c) => (
+          <Pressable key={c.key} testID={`note-category-${c.key}`} onPress={() => selectCategory(c.key)}
+            style={{ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 14, backgroundColor: selectedCategory === c.key ? "#2F5D46" : "#E7EFE8" }}>
+            <Text style={{ color: selectedCategory === c.key ? "#fff" : "#2F5D46", fontSize: 13 }}>{c.label}</Text>
+          </Pressable>
+        ))}
+        {canAdd && !creating && (
+          <Pressable testID="note-page-create-plus" accessibilityLabel="Create new note page" onPress={createPage}
+            style={{ width: 32, height: 32, borderRadius: 16, backgroundColor: "#2F5D46", alignItems: "center", justifyContent: "center" }}>
+            <Ionicons name="add" size={22} color="#fff" />
+          </Pressable>
+        )}
+      </View>
+      {!total ? (
+        <Text style={styles.meta} testID="note-pages-empty">No {noteCategoryLabel(selectedCategory)} pages yet.{canAdd ? " Tap + to create a page." : " Only doctor and admin can add note pages."}</Text>
+      ) : (
+      <>
       <ScrollView ref={pagerRef} horizontal pagingEnabled showsHorizontalScrollIndicator={false} nestedScrollEnabled
         scrollEnabled={!writing}
         testID="note-pages-pager" keyboardShouldPersistTaps="handled"
         onLayout={(e) => setPageWidth(e.nativeEvent.layout.width)}
         onMomentumScrollEnd={(e) => setPageIndex(pageIndexFromSwipe(e.nativeEvent.contentOffset.x, pageWidth, total))}>
         {pages.map((page: DeptRecord) => (
-          <View key={page.id} style={{ width: pageWidth }}>
+          <View key={`${selectedCategory}-${page.id}`} style={{ width: pageWidth }}>
             <LinedNotePage patient={patient} page={page} user={user} width={pageWidth}
               images={pageImages(page)} onChanged={onChanged} onWritingChange={setWriting}
               onZoom={(images: string[], index: number) => setViewer({ images, index })} />
           </View>
         ))}
-        {canAdd && (
-          <View key={`new-note-page-${category || "all"}-${pages.length}`} style={{ width: pageWidth }}>
-            <LinedNotePage patient={patient} page={null} defaultCategory={category || "general"} user={user} width={pageWidth}
+        {creating && (
+          <View key={`new-note-page-${selectedCategory}`} style={{ width: pageWidth }}>
+            <LinedNotePage patient={patient} page={null} defaultCategory={selectedCategory} user={user} width={pageWidth}
               images={[]} onWritingChange={setWriting}
-              onChanged={() => { advanceAfterSave.current = true; onChanged(); }}
+              onChanged={afterSaveNew}
               onZoom={(images: string[], index: number) => setViewer({ images, index })} />
           </View>
         )}
@@ -389,7 +408,9 @@ function LinedNotePages({ patient, pages, category, user, onChanged }: any) {
           <View key={i} style={{ width: i === current ? 18 : 7, height: 7, borderRadius: 4, backgroundColor: i === current ? "#2F5D46" : "#C9D4CC" }} />
         ))}
       </View>
-      <Text style={[styles.meta, { textAlign: "center" }]}>{current + 1} / {total} · swipe for next page</Text>
+      <Text style={[styles.meta, { textAlign: "center" }]}>{current + 1} / {total} · {noteCategoryLabel(selectedCategory)} only · swipe</Text>
+      </>
+      )}
       <ZoomableImageViewer images={viewer?.images || []} index={viewer ? viewer.index : null}
         onIndex={(i) => setViewer((v) => (v ? { ...v, index: i } : v))} onClose={() => setViewer(null)} />
     </View>
@@ -424,6 +445,8 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
   const [startLine, setStartLine] = useState<number>(Number(page?.payload?.startLine || 0));
   const [draft, setDraft] = useState(page?.payload?.typeStyle === "letters" ? String(page.payload.text || "") : "");
   const [extraImages, setExtraImages] = useState<string[]>([]);
+  const [deletedImages, setDeletedImages] = useState<string[]>([]);
+  const [markOperationDone, setMarkOperationDone] = useState<boolean>(page?.payload?.operationNoteDone === true);
   const [noteCategory, setNoteCategory] = useState<NoteCategory>(isNew ? (defaultCategory || "general") : noteCategoryForRecord(page));
   const [nextFollowUpDate, setNextFollowUpDate] = useState(String(page?.payload?.nextFollowUpDate || ""));
   const basePenRef = useRef<Stroke[]>(initialPen);
@@ -431,7 +454,8 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
   const originRef = useRef<{ x: number; y: number } | null>(null);
   const gestureRef = useRef<{ fx: number; fy: number; ax: number; ay: number } | null>(null);
   const modeRef = useRef(mode); modeRef.current = mode;
-  const dirty = JSON.stringify(pen) !== JSON.stringify(initialPen) || extraImages.length > 0
+  const dirty = JSON.stringify(pen) !== JSON.stringify(initialPen) || extraImages.length > 0 || deletedImages.length > 0
+    || markOperationDone !== (page?.payload?.operationNoteDone === true)
     || (typeStyle === "letters" && draft !== String(page?.payload?.text || ""))
     || (!isNew && noteCategory !== noteCategoryForRecord(page))
     || nextFollowUpDate !== String(page?.payload?.nextFollowUpDate || "");
@@ -499,7 +523,7 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
       if (dateError) { toast(dateError, "error"); return; }
     }
     try {
-      const allUris = [...(isNew ? [] : (Array.isArray(page.payload.imageUris) ? page.payload.imageUris : [])), ...extraImages];
+      const allUris = [...(isNew ? [] : (Array.isArray(page.payload.imageUris) ? page.payload.imageUris : [])), ...extraImages].filter((u: string) => !deletedImages.includes(u));
       const indexes: number[] = [];
       for (const uri of allUris) {
         attachPhotoToPatient(patient.id, uri);
@@ -507,10 +531,10 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
         indexes.push(idx >= 0 ? idx : (patient.photos || []).length + indexes.length);
       }
       // Handwriting only is saved/shown: typed draft already became strokes.
-      if (isNew) addNotePage({ patient, title: noteCategoryLabel(noteCategory), text: typeStyle === "letters" ? draft.trim() : "", penStrokes: pen, imageUris: allUris, imageIndexes: indexes, typeStyle, startLine, noteCategory, nextFollowUpDate: noteCategory === "followup" ? nextFollowUpDate.trim() : "", user });
-      else updateNotePage({ id: page.id, title: noteCategoryLabel(noteCategory), text: typeStyle === "letters" ? draft.trim() : "", penStrokes: pen, imageUris: allUris, imageIndexes: indexes, typeStyle, startLine, noteCategory, nextFollowUpDate: noteCategory === "followup" ? nextFollowUpDate.trim() : "", user });
-      toast(isNew ? "Note page saved. New blank page open." : "Note page saved.", "success");
-      setExtraImages([]); setMode("read");
+      if (isNew) addNotePage({ patient, title: noteCategoryLabel(noteCategory), text: typeStyle === "letters" ? draft.trim() : "", penStrokes: pen, imageUris: allUris, imageIndexes: indexes, typeStyle, startLine, noteCategory, operationNoteDone: markOperationDone, nextFollowUpDate: noteCategory === "followup" ? nextFollowUpDate.trim() : "", user });
+      else updateNotePage({ id: page.id, title: noteCategoryLabel(noteCategory), text: typeStyle === "letters" ? draft.trim() : "", penStrokes: pen, imageUris: allUris, imageIndexes: indexes, typeStyle, startLine, noteCategory, operationNoteDone: markOperationDone, nextFollowUpDate: noteCategory === "followup" ? nextFollowUpDate.trim() : "", user });
+      toast("Note page saved.", "success");
+      setExtraImages([]); setDeletedImages([]); setMode("read");
       if (isNew) { setPen([]); setDraft(""); setStartLine(0); setNextFollowUpDate(""); basePenRef.current = []; }
       else { if (typeStyle === "hand") setDraft(""); basePenRef.current = pen; }
       onChanged();
@@ -522,7 +546,14 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
     const picked = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ["images"], quality: 1 });
     if (!picked.canceled && picked.assets?.[0]?.uri) setExtraImages((prev) => [...prev, picked.assets[0].uri]);
   };
-  const shownImages = [...images, ...extraImages];
+  const shownImages = [...images, ...extraImages].filter((u: string) => !deletedImages.includes(u));
+  const deleteImage = (uri: string) => Alert.alert("Delete note image?", "This image will be removed from this note page.", [
+    { text: "Cancel", style: "cancel" },
+    { text: "Delete", style: "destructive", onPress: () => {
+      if (extraImages.includes(uri)) setExtraImages((prev) => prev.filter((u) => u !== uri));
+      else setDeletedImages((prev) => [...prev, uri]);
+    } },
+  ]);
   const iconBtn = (active: boolean) => ({
     padding: 7, borderRadius: 18, backgroundColor: active ? "#DCE9DE" : "transparent",
   });
@@ -533,18 +564,6 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
           : ` · ${page.createdByName} (${page.createdByRole}) · ${formatWhen(page.createdAt)}`}
         {!isNew && page.payload.nextFollowUpDate ? ` · Next follow-up: ${String(page.payload.nextFollowUpDate)}` : ""}
       </Text>
-      {editable && (
-        <View testID="note-category-selector">
-          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-            {NOTE_CATEGORIES.map((c) => (
-              <Pressable key={c.key} testID={`note-category-${c.key}`} onPress={() => setNoteCategory(c.key)}
-                style={{ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 14, backgroundColor: noteCategory === c.key ? "#2F5D46" : "#E7EFE8" }}>
-                <Text style={{ color: noteCategory === c.key ? "#fff" : "#2F5D46", fontSize: 13 }}>{c.label}</Text>
-              </Pressable>
-            ))}
-          </View>
-        </View>
-      )}
       {!isNew && !editable && (
         <Text style={styles.meta} testID="note-page-readonly">Read-only — only {page.createdByName || "the writing doctor"} or admin can edit this page.</Text>
       )}
@@ -577,9 +596,17 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
       {shownImages.length > 0 && (
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: spacing.sm }}>
           {shownImages.map((uri: string, i: number) => (
-            <Pressable key={`${uri}-${i}`} onPress={() => onZoom(shownImages, i)} accessibilityLabel="Open note image, pinch to zoom">
-              <Image source={{ uri }} style={styles.photo} resizeMode="cover" />
-            </Pressable>
+            <View key={`${uri}-${i}`}>
+              <Pressable onPress={() => onZoom(shownImages, i)} accessibilityLabel="Open note image, pinch to zoom">
+                <Image source={{ uri }} style={styles.photo} resizeMode="cover" />
+              </Pressable>
+              {editable && (
+                <Pressable testID="note-image-delete" accessibilityLabel="Delete note image" onPress={() => deleteImage(uri)}
+                  style={{ position: "absolute", top: 4, right: 4, width: 26, height: 26, borderRadius: 13, backgroundColor: "rgba(0,0,0,0.55)", alignItems: "center", justifyContent: "center" }}>
+                  <Ionicons name="close" size={16} color="#fff" />
+                </Pressable>
+              )}
+            </View>
           ))}
         </View>
       )}
@@ -598,6 +625,14 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
             <Text style={{ color: typeStyle === "letters" ? "#fff" : "#2F5D46", fontSize: 13 }}>Only type letters</Text></Pressable>
           <Text style={[styles.meta, { alignSelf: "center" }]}>Line {startLine + 1}</Text>
         </View>
+      )}
+      {editable && noteCategory === "operation" && shownImages.length > 0 && (
+        <Pressable testID="operation-note-done-checkbox" accessibilityLabel="Mark operation note done"
+          onPress={() => setMarkOperationDone((v) => !v)}
+          style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 4 }}>
+          <Ionicons name={markOperationDone ? "checkbox" : "square-outline"} size={24} color="#2F5D46" />
+          <Text style={{ fontSize: 14, color: "#1E2A22", flex: 1 }}>Operation note done</Text>
+        </Pressable>
       )}
       {editable && noteCategory === "followup" && (
         <Field label="Next follow-up date (YYYY-MM-DD)" value={nextFollowUpDate} onChangeText={setNextFollowUpDate} testID="note-followup-next-date" />

@@ -15,7 +15,7 @@ test("eraser removes touched stroke only",()=>{
  const a=[[{x:.1,y:.1},{x:.2,y:.1}]]; const b=[[{x:.8,y:.8},{x:.9,y:.8}]];
  assert.deepEqual(eraseStrokesNear([...a,...b],{x:.12,y:.1}),b); assert.match(src,/note-page-eraser/);
 });
-test("new page ghost cleared",()=>{ assert.match(src,/new-note-page-\$\{category/); assert.match(src,/if \(isNew\) \{ setPen\(\[\]\)/); });
+test("new page ghost cleared",()=>{ assert.match(src,/new-note-page-\$\{selectedCategory/); assert.match(src,/if \(isNew\) \{ setPen\(\[\]\)/); });
 test("follow-up only in unified top pager, no second paper",()=>{
  assert.doesNotMatch(src,/function FollowUpPaper|function FollowUps|followup-note-paper|New follow-up/);
  assert.match(src,/noteCategoryForSection\(section\)/); assert.match(src,/single-note-pager-hint/);
