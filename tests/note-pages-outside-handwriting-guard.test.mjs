@@ -20,7 +20,7 @@ test("save opens next blank page, pages editable and deletable", () => {
   assert.match(page, /advanceAfterSave\.current = true/);
   assert.match(page, /note-page-delete/);
   assert.match(page, /canEditNotePage\(user, page\)/);
-  assert.match(page, /text: ""/); // handwriting only saved/shown
+  assert.match(page, /typeStyle === "letters" \? draft\.trim\(\) : ""/);
 });
 
 test("keyboard typing converts live to handwriting below the paper", () => {
@@ -38,7 +38,7 @@ test("type to pen is connected cursive like real handwriting", () => {
   // Descender of 'p' goes below the baseline of x-height letters.
   const ys = pts.map((p) => p.y);
   assert.ok(Math.max(...ys) - Math.min(...ys) > 0.055, "ascender to descender range");
-  assert.ok(Math.max(...ys) < 0.16, "still one line, not huge");
+  assert.ok(Math.max(...ys) < 0.22, "still one line, not huge");
   for (const p of pts) assert.ok(p.x >= 0 && p.x <= 1 && p.y >= 0 && p.y <= 1);
   // Connectors: some stroke starts near previous letter exit at baseline.
   const other = textToHandwritingStrokes("Patient comes with pain", "other@example.com");

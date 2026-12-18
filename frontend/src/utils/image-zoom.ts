@@ -39,3 +39,6 @@ export function pinchScale(startScale: number, startDistance: number, distance: 
   if (!startDistance || startDistance <= 0) return clampZoom(startScale);
   return clampZoom(startScale * (distance / startDistance));
 }
+
+/** Drag pan from gesture start, clamped. */
+export function dragPan(startPan:{x:number;y:number},dx:number,dy:number,scale:number,box:{width:number;height:number}){return clampPan({x:startPan.x+dx,y:startPan.y+dy},scale,box);}

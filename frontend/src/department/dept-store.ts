@@ -287,7 +287,7 @@ export function admitPatient(input: {
         activeAdmissionId: admission.id,
         history: [
           ...(Array.isArray(poolRecord.payload.history) ? poolRecord.payload.history : []),
-          { patientId: input.patient.id, patientName: input.patient.name, mrNo: input.patient.mrNo, admissionId: admission.id, allottedAt: nowIso(), dischargedAt: "", dcCode: "" },
+          { patientId: input.patient.id,       patientName: input.patient.name, mrNo: input.patient.mrNo, admissionId: admission.id, allottedAt: nowIso(), dischargedAt: "", dcCode: "" },
         ],
       },
     }, input.user);
@@ -749,7 +749,7 @@ export function addDeptEntry(input: {
   return insertRecord({
     patientId: input.patient.id, kind: input.kind, title: input.title, eventDate: input.eventDate,
     summary: input.summary || "",
-    payload: { ...(input.payload || {}), patientName: input.patient.name, mrNo: input.patient.mrNo },
+    payload: { ...(input.payload || {}),       patientName: input.patient.name, mrNo: input.patient.mrNo },
     user: input.user,
   });
 }
@@ -1005,7 +1005,7 @@ export function deletePatientHistory(recordId: string, user: DeptUser) {
 // PR #45 15-day non-admin local expiry applies to those patient images.
 export function addNotePage(input: {
   patient: DeptPatient; title?: string; text: string; penStrokes?: any[];
-  imageUris?: string[]; imageIndexes?: number[]; user: DeptUser;
+  imageUris?: string[]; imageIndexes?: number[]; typeStyle?: string; startLine?: number; user: DeptUser;
 }): DeptRecord {
   if (!canAddNotePage(input.user.role)) {
     throw new Error("Only doctor and admin can add note pages. Staff can view note pages.");
@@ -1028,6 +1028,7 @@ export function addNotePage(input: {
       // patient pictures/PDF on other phones. No image bytes in payload.
       imageUris: input.imageUris || [],
       imageIndexes: input.imageIndexes || [],
+      typeStyle: input.typeStyle || "hand", startLine: input.startLine || 0,
       patientName: input.patient.name,
       mrNo: input.patient.mrNo,
     },
@@ -1037,7 +1038,7 @@ export function addNotePage(input: {
 
 export function updateNotePage(input: {
   id: string; title?: string; text: string; penStrokes?: any[];
-  imageUris?: string[]; imageIndexes?: number[]; user: DeptUser;
+  imageUris?: string[]; imageIndexes?: number[]; typeStyle?: string; startLine?: number; user: DeptUser;
 }): DeptRecord {
   const page = getDeptRecord(input.id);
   if (!page || page.kind !== "note_page") throw new Error("Note page not found.");
@@ -1050,6 +1051,7 @@ export function updateNotePage(input: {
     penStrokes: input.penStrokes ?? page.payload.penStrokes ?? [],
     imageUris: input.imageUris ?? page.payload.imageUris ?? [],
     imageIndexes: input.imageIndexes ?? page.payload.imageIndexes ?? [],
+    typeStyle: input.typeStyle ?? page.payload.typeStyle ?? "hand", startLine: input.startLine ?? page.payload.startLine ?? 0,
     editedAt: nowIso(),
     editedByName: input.user.name,
   };
