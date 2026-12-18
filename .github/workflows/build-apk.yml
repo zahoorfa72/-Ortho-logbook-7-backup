@@ -206,19 +206,18 @@ jobs:
           settings = root / "settings.gradle.kts"
           if settings.exists():
               s = settings.read_text()
+              # Foojay is only needed for automatic JDK provisioning. This
+              # workflow already installs JDK 17, so remove its plugin request
+              # to avoid a needless external plugin-marker lookup.
               lines = s.splitlines()
               filtered = [line for line in lines if "org.gradle.toolchains.foojay-resolver-convention" not in line]
               if len(filtered) != len(lines):
                   s = "\n".join(filtered) + "\n"
-                  print("Removed optional Foojay resolver; CI already selects JDK 17")
-              if "pluginManagement" in s and "gradlePluginPortal()" not in s:
-                  import re
-                  pattern = r"(pluginManagement\\s*\\{\\s*repositories\\s*\\{)"
-                  s, count = re.subn(pattern, r"\\1\\n        gradlePluginPortal()", s, count=1)
-                  if count == 0:
-                      raise SystemExit("Could not add Gradle Plugin Portal to included-build pluginManagement")
                   settings.write_text(s)
-                  print("Added Gradle Plugin Portal to React Native included-build pluginManagement")
+                  print("Removed Foojay resolver; CI uses installed JDK 17")
+              if "org.gradle.toolchains.foojay-resolver-convention" in settings.read_text():
+                  raise SystemExit("Foojay resolver plugin request remains in React Native settings.gradle.kts")
+          print(f"Added Maven Central mirror to {changed} Gradle file(s)")
           print(f"Added Maven Central mirror to {changed} Gradle file(s)")
           PY
 
