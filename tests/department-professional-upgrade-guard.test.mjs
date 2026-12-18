@@ -31,7 +31,7 @@ test("pen: smooth line not dots, full-screen pad reused in every form", () => {
   assert.match(pad, /penpad-fullscreen/);
   assert.match(pad, /connected smooth line segments/);
   const file = read("frontend/app/patient-file.tsx");
-  for (const label of ["Follow-up pen", "Lab pen", "Visit note pen", "Review request pen",
+  for (const label of ["followup-note-paper", "Lab pen", "Visit note pen", "Review request pen",
     "Dosage pen", "DC pen", "Vitals pen", "Order pen", "Operation pen", "pen writing"]) {
     assert.ok(file.includes(label), `patient-file missing ${label}`);
   }

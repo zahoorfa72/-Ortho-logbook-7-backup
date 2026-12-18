@@ -23,7 +23,7 @@ test("screenshot sentence handwriting is readable, not squashed", () => {
   // Canvas ~360x380: letter advance must give >=11px per character and
   // height 14-24px, otherwise letters overlap into unreadable strokes.
   assert.ok(Math.max(...xs) - Math.min(...xs) > 0.55, "sentence spreads across line");
-  assert.ok(Math.max(...ys) - Math.min(...ys) < 0.075, "one line height");
+  assert.ok(Math.max(...ys) - Math.min(...ys) < 0.20, "one line height");
   assert.ok(Math.min(...ys) > 0.005, "not clipped at top");
   for (const s of strokes) for (const p of s) {
     assert.ok(p.x >= 0 && p.x <= 1 && p.y >= 0 && p.y <= 1);

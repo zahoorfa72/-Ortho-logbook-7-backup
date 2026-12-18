@@ -1,7 +1,7 @@
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { Image, Modal, PanResponder, Pressable, Text, View, useWindowDimensions } from "react-native";
 import Ionicons from "@react-native-vector-icons/ionicons";
-import { clampPan, clampZoom, pinchScale, swipeDirection, zoomBy } from "@/src/utils/image-zoom";
+import { clampPan, clampZoom, dragPan, pinchScale, swipeDirection, zoomBy } from "@/src/utils/image-zoom";
 
 /**
  * Full-screen patient image viewer: pinch zoom in/out, drag to move the
@@ -35,9 +35,11 @@ export function ZoomableImageViewer({ images, index, onIndex, onClose }: {
     setZoomPan(s, clampPan(panRef.current, s, { width, height }));
   };
 
-  const responder = useRef(PanResponder.create({
+  const responder = useMemo(() => PanResponder.create({
     onStartShouldSetPanResponder: () => true,
+    onStartShouldSetPanResponderCapture: () => true,
     onMoveShouldSetPanResponder: () => true,
+    onMoveShouldSetPanResponderCapture: () => true,
     onPanResponderTerminationRequest: () => false,
     onShouldBlockNativeResponder: () => true,
     onPanResponderGrant: (e) => {
@@ -62,10 +64,7 @@ export function ZoomableImageViewer({ images, index, onIndex, onClose }: {
         }
         applyZoom(pinchScale(g.startScale, g.startDist, Math.hypot(dx, dy)));
       } else if (g.mode === "drag" && scaleRef.current > 1.02) {
-        setZoomPan(scaleRef.current, clampPan(
-          { x: g.startPan.x + (e.nativeEvent.pageX - g.startX), y: g.startPan.y + (e.nativeEvent.pageY - g.startY) },
-          scaleRef.current, { width, height },
-        ));
+        setZoomPan(scaleRef.current, dragPan(g.startPan, e.nativeEvent.pageX - g.startX, e.nativeEvent.pageY - g.startY, scaleRef.current, { width, height }));
       }
     },
     onPanResponderRelease: (e) => {
@@ -75,14 +74,14 @@ export function ZoomableImageViewer({ images, index, onIndex, onClose }: {
         if (dir) go(dir);
       }
     },
-  })).current;
+  }), [width, height, images.length]);
 
   if (!visible) return null;
   const btn = { width: 48, height: 48, borderRadius: 24, backgroundColor: "rgba(0,0,0,0.65)", alignItems: "center" as const, justifyContent: "center" as const };
   return (
     <Modal visible transparent animationType="fade" onRequestClose={onClose}>
       <View style={{ flex: 1, backgroundColor: "rgba(0,0,0,0.96)" }} testID="zoomable-image-viewer">
-        <View style={{ flex: 1, overflow: "hidden" }} {...responder.panHandlers}>
+        <View style={{ flex: 1, overflow: "hidden" }} testID="image-zoom-surface" {...responder.panHandlers}>
           <Image
             source={{ uri: images[current] }}
             style={{ width, height: height - 150, transform: [{ translateX: pan.x }, { translateY: pan.y }, { scale }] }}

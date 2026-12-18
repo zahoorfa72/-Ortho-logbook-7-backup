@@ -546,16 +546,16 @@ export function textToHandwritingStrokes(
   const style = handwritingStyleForUser(userKey);
   const words = String(text || "").replace(/\s+/g, " ").trim().split(" ").filter(Boolean);
   const strokes: Stroke[] = [];
-  let cx = 0.03; let cy = Math.max(0.012, options?.startY ?? 0.018);
+  let cx = 0.105; let cy = Math.max(0.012, options?.startY ?? 0.018);
   // Canvas ~360x380: cap height 0.05*380=19px, x-height ~10px, advance
   // ~13px/letter: readable, many words per page, never block capitals.
-  const charW = 0.031 * style.spacing; const charH = 0.047; const lineH = 0.088;
+  const charW = 0.040 * style.spacing; const charH = 0.058; const lineH = 0.10;
   let rng = style.seed || 1;
   const jitter = () => { rng = (Math.imul(rng, 1103515245) + 12345) >>> 0; return ((rng >> 8) & 255) / 255 - 0.5; };
-  const advanceOf = (ch: string) => charW * (LETTER_WIDTH[ch] || 1) * 1.16;
+  const advanceOf = (ch: string) => charW * (LETTER_WIDTH[ch] || 1) * 1.30;
   for (const word of words) {
     const wordW = [...word].reduce((sum, ch) => sum + advanceOf(ch), 0);
-    if (cx + wordW > 0.97 && cx > 0.04) { cx = 0.03; cy += lineH; }
+    if (cx + wordW > 0.97 && cx > 0.11) { cx = 0.105; cy += lineH; }
     if (cy > 0.88) break;
     let prevExit: { x: number; y: number } | null = null;
     for (const rawCh of word) {
@@ -566,8 +566,8 @@ export function textToHandwritingStrokes(
         const sizeX = 0.94 + Math.abs(jitter()) * 0.12;
         const baseWobble = jitter() * 0.004;
         const mapPt = ([x, y]: number[]) => ({
-          x: Math.max(0, Math.min(1, cx + x * charW * sizeX + (1 - y) * style.slant * charW + jitter() * 0.0012)),
-          y: Math.max(0, Math.min(1, cy + baseWobble + y * charH * sizeY + jitter() * 0.0009)),
+          x: Math.max(0, Math.min(1, cx + x * charW * sizeX + (1 - y) * style.slant * charW + jitter() * 0.0006)),
+          y: Math.max(0, Math.min(1, cy + baseWobble + y * charH * sizeY + jitter() * 0.0005)),
         });
         // Cursive connector from previous letter exit to this entry.
         const entry = mapPt(templates[0][0]);
@@ -590,7 +590,7 @@ export function textToHandwritingStrokes(
       }
       cx += adv;
     }
-    cx += charW * 0.95;
+    cx += charW * 1.25;
   }
   return strokes;
 }
@@ -623,3 +623,10 @@ export function pageIndexFromSwipe(offsetX: number, pageWidth: number, count: nu
   if (!pageWidth || pageWidth <= 0) return 0;
   return clampPageIndex(offsetX / pageWidth, count);
 }
+
+/** Eraser: remove whole strokes touched within radius (normalized). */
+export function eraseStrokesNear(strokes: Stroke[], point: {x:number;y:number}, radius = 0.045): Stroke[] {
+  return (strokes||[]).filter((st)=>!st.some((pt)=>Math.hypot(pt.x-point.x,(pt.y-point.y)*1.3)<=radius));
+}
+/** Start Y for a selected note line (0=top). */
+export function noteStartLineY(line:number):number{const l=Math.max(0,Math.min(8,Math.round(line)||0));return l*0.10+0.014;}

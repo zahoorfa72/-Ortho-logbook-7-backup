@@ -17,7 +17,7 @@ import { SideMenu, SideMenuButton } from "@/src/components/SideMenu";
 import { EmptyState } from "@/src/components/EmptyState";
 import { useToast } from "@/src/components/toast";
 import { fontFamily, fontSize, makeStyles, radius, spacing, useTheme } from "@/src/theme";
-import { canAddNotePage, canEditNotePage, clampPageIndex, mapFingerPoint, notePageIndexAfterSave, pageIndexFromSwipe, textToHandwritingStrokes, followUpHasContent, qrPayload, REVIEW_TYPES, dosageIsActive, validateFormDate, todayIso, DC_CARD_SIZES, emailStatusLabel, type DcCardSize, type Stroke } from "@/src/department/dept-logic";
+import { canAddNotePage, canEditNotePage, clampPageIndex, mapFingerPoint, notePageIndexAfterSave, pageIndexFromSwipe, textToHandwritingStrokes, eraseStrokesNear, noteStartLineY, followUpHasContent, qrPayload, REVIEW_TYPES, dosageIsActive, validateFormDate, todayIso, DC_CARD_SIZES, emailStatusLabel, type DcCardSize, type Stroke } from "@/src/department/dept-logic";
 import { PenField, StrokeView } from "@/src/components/PenPad";
 import { ZoomableImageViewer } from "@/src/components/ZoomableImageViewer";
 import {
@@ -314,6 +314,51 @@ function OpSection({ title, admission, value, onSave }: any) {
   );
 }
 
+/** Follow-up uses the same lined note paper: type choice + pen + eraser on one page. */
+function FollowUpPaper({ text, onText, strokes, onStrokes, user }: any) {
+  const [mode, setMode] = useState<"pen"|"type"|"eraser">("type");
+  const [style, setStyle] = useState<"hand"|"letters">("letters");
+  const [startLine, setStartLine] = useState(0);
+  const [w, setW] = useState(340);
+  const origin = useRef<{x:number;y:number}|null>(null); const paperRef = useRef<View>(null);
+  const gesture = useRef<any>(null); const modeRef = useRef(mode); modeRef.current = mode;
+  const userKey = user?.email || user?.id || "user";
+  const shown = style === "hand" && text.trim() ? [...strokes, ...textToHandwritingStrokes(text, userKey, { startY: noteStartLineY(startLine) })] : strokes;
+  const tp = (e:any)=> origin.current ? {x:e.nativeEvent.pageX-origin.current.x,y:e.nativeEvent.pageY-origin.current.y} : {x:e.nativeEvent.locationX,y:e.nativeEvent.locationY};
+  const pan = useMemo(()=>PanResponder.create({
+    onStartShouldSetPanResponder:()=>modeRef.current!=="type", onMoveShouldSetPanResponder:()=>modeRef.current!=="type",
+    onPanResponderTerminationRequest:()=>false,
+    onPanResponderGrant:(e)=>{ paperRef.current?.measureInWindow((x,y)=>{origin.current={x,y};}); const t=tp(e); const a={x:Math.max(.005,Math.min(.995,t.x/Math.max(1,w))),y:Math.max(.005,Math.min(.995,t.y/NOTE_PAGE_H))};
+      if(modeRef.current==="eraser"){ onStrokes(eraseStrokesNear(strokes,a)); return; }
+      gesture.current={fx:t.x,fy:t.y,ax:a.x,ay:a.y}; onStrokes([...strokes,[a]]); },
+    onPanResponderMove:(e)=>{ const t=tp(e); const a={x:t.x/Math.max(1,w),y:t.y/NOTE_PAGE_H};
+      if(modeRef.current==="eraser"){ onStrokes((prev:Stroke[])=>eraseStrokesNear(prev,a)); return; }
+      const g=gesture.current; if(!g) return; const pt=mapFingerPoint({x:g.ax,y:g.ay},{x:g.fx,y:g.fy},t,{width:w,height:NOTE_PAGE_H},0.8);
+      onStrokes((prev:Stroke[])=>prev.length?[...prev.slice(0,-1),[...prev[prev.length-1],pt]]:[[pt]]); },
+    onPanResponderRelease:()=>{gesture.current=null;},
+  }),[w,strokes]);
+  const btn=(active:boolean)=>({padding:7,borderRadius:18,backgroundColor:active?"#DCE9DE":"transparent"});
+  return (<View style={{gap:6}} testID="followup-note-paper">
+    <View ref={paperRef} onLayout={(e)=>{setW(e.nativeEvent.layout.width); paperRef.current?.measureInWindow((x,y)=>{origin.current={x,y};});}}
+      onTouchEnd={(e)=>{ if(mode==="type") setStartLine(Math.max(0,Math.min(8,Math.floor(tp(e).y/NOTE_LINE_H)))); }}
+      style={{height:NOTE_PAGE_H,backgroundColor:"#FFFDF4",borderWidth:1,borderColor:"#D8DEC9",borderRadius:12,overflow:"hidden"}} {...pan.panHandlers}>
+      {Array.from({length:10}).map((_,i)=>(<View key={i} pointerEvents="none" style={{position:"absolute",left:0,right:0,top:(i+1)*NOTE_LINE_H-1,height:1,backgroundColor:i===startLine?"#9DBFA6":"#CFE0D2"}}/>))}
+      <View pointerEvents="none" style={{position:"absolute",left:34,top:0,bottom:0,width:1,backgroundColor:"#F0C4C4"}}/>
+      <View pointerEvents="none" style={{position:"absolute",left:0,right:0,top:0,bottom:0}}><StrokeView strokes={shown} width={w} height={NOTE_PAGE_H} fill color="#1D4ED8"/></View>
+      {style==="letters" && !!text && <Text pointerEvents="none" style={{position:"absolute",left:42,top:startLine*NOTE_LINE_H+3,right:10,fontSize:17,lineHeight:NOTE_LINE_H,color:"#1E2A22"}}>{text}</Text>}
+    </View>
+    {mode==="type" && <TextInput value={text} onChangeText={onText} multiline testID="file-followup-text" placeholder="Type follow-up — tap a line first for start line" placeholderTextColor="#8A978C" style={{borderWidth:1,borderColor:"#C9D4CC",borderRadius:12,padding:10,fontSize:16,backgroundColor:"#fff"}}/>}
+    <View style={{flexDirection:"row",gap:4,alignItems:"center"}}>
+      <Pressable testID="file-followup-pen" accessibilityLabel="Pen" style={btn(mode==="pen")} onPress={()=>setMode("pen")}><Ionicons name="create-outline" size={22} color="#2F5D46"/></Pressable>
+      <Pressable accessibilityLabel="Type" style={btn(mode==="type")} onPress={()=>setMode("type")}><Ionicons name="keypad-outline" size={22} color="#2F5D46"/></Pressable>
+      <Pressable testID="followup-eraser" accessibilityLabel="Eraser" style={btn(mode==="eraser")} onPress={()=>setMode("eraser")}><Ionicons name="bandage-outline" size={22} color="#2F5D46"/></Pressable>
+      {mode==="type" && (<>
+        <Pressable testID="followup-type-hand" onPress={()=>setStyle("hand")} style={{paddingHorizontal:10,paddingVertical:6,borderRadius:14,backgroundColor:style==="hand"?"#2F5D46":"#E7EFE8"}}><Text style={{color:style==="hand"?"#fff":"#2F5D46",fontSize:13}}>Type to handwriting</Text></Pressable>
+        <Pressable testID="followup-type-letters" onPress={()=>setStyle("letters")} style={{paddingHorizontal:10,paddingVertical:6,borderRadius:14,backgroundColor:style==="letters"?"#2F5D46":"#E7EFE8"}}><Text style={{color:style==="letters"?"#fff":"#2F5D46",fontSize:13}}>Only type letters</Text></Pressable>
+      </>)}
+    </View>
+  </View>);
+}
 function FollowUps({ patient, followUps, user, onChanged }: any) {
   const styles = useStyles();
   const toast = useToast();
@@ -337,8 +382,7 @@ function FollowUps({ patient, followUps, user, onChanged }: any) {
   return (
     <View style={{ gap: spacing.md }}>
       <Text style={styles.sectionTitle}>New follow-up — type, pen mark, or both</Text>
-      <Field label="Follow-up note (type)" value={text} onChangeText={setText} multiline style={{ minHeight: 90, textAlignVertical: "top" }} testID="file-followup-text" />
-      <PenField label="Follow-up pen writing" strokes={strokes} onChange={setStrokes} testID="file-followup-pen" />
+      <FollowUpPaper text={text} onText={setText} strokes={strokes} onStrokes={setStrokes} user={user} />
       <Field label="Next follow-up date (YYYY-MM-DD)" value={nextDate} onChangeText={setNextDate} testID="file-followup-next" />
       <PrimaryButton title="Save follow-up" testID="file-followup-save" onPress={save} />
       <Text style={styles.sectionTitle}>Follow-up history</Text>
@@ -515,7 +559,7 @@ function LinedNotePages({ patient, pages, user, onChanged }: any) {
           </View>
         ))}
         {canAdd && (
-          <View key="new-note-page" style={{ width: pageWidth }}>
+          <View key={`new-note-page-${pages.length}`} style={{ width: pageWidth }}>
             <LinedNotePage patient={patient} page={null} user={user} width={pageWidth}
               images={[]} onWritingChange={setWriting}
               onChanged={() => { advanceAfterSave.current = true; onChanged(); }}
@@ -549,34 +593,36 @@ function LinedNotePage({ patient, page, user, width, images, onChanged, onZoom, 
     if (isNew) return [];
     const pen: Stroke[] = Array.isArray(page.payload.penStrokes) ? page.payload.penStrokes : [];
     const legacyText = String(page.payload.text || "").trim();
-    if (!legacyText) return pen;
+    if (!legacyText || page.payload.typeStyle === "letters") return pen;
     const maxY = pen.flat().reduce((m: number, pt: any) => Math.max(m, pt.y), 0);
     const converted = textToHandwritingStrokes(legacyText, page.createdByEmail || userKey,
-      { startY: pen.length ? Math.min(0.8, maxY + 0.06) : 0.018 });
+      { startY: noteStartLineY(Number(page.payload.startLine || 0)) });
     return [...pen, ...converted];
   }, [isNew, page, userKey]);
   const [pen, setPen] = useState<Stroke[]>(initialPen);
-  const [mode, setMode] = useState<"read" | "pen" | "type">("read");
-  const [draft, setDraft] = useState("");
+  const [mode, setMode] = useState<"read" | "pen" | "type" | "eraser">("read");
+  const [typeStyle, setTypeStyle] = useState<"hand" | "letters">(page?.payload?.typeStyle === "letters" ? "letters" : "hand");
+  const [startLine, setStartLine] = useState<number>(Number(page?.payload?.startLine || 0));
+  const [draft, setDraft] = useState(page?.payload?.typeStyle === "letters" ? String(page.payload.text || "") : "");
   const [extraImages, setExtraImages] = useState<string[]>([]);
   const basePenRef = useRef<Stroke[]>(initialPen);
   const paperRef = useRef<View>(null);
   const originRef = useRef<{ x: number; y: number } | null>(null);
   const gestureRef = useRef<{ fx: number; fy: number; ax: number; ay: number } | null>(null);
   const modeRef = useRef(mode); modeRef.current = mode;
-  const dirty = JSON.stringify(pen) !== JSON.stringify(initialPen) || extraImages.length > 0;
+  const dirty = JSON.stringify(pen) !== JSON.stringify(initialPen) || extraImages.length > 0 || (typeStyle === "letters" && draft !== String(page?.payload?.text || ""));
 
   // Keyboard typing converts LIVE to cursive handwriting on the same page.
   const onDraftChange = (value: string) => {
     setDraft(value);
     const base = basePenRef.current;
-    const maxY = base.flat().reduce((m: number, pt: any) => Math.max(m, pt.y), 0);
+    if (typeStyle === "letters") { setPen(base); return; }
     const converted = value.trim()
-      ? textToHandwritingStrokes(value, userKey, { startY: base.length ? Math.min(0.8, maxY + 0.06) : 0.018 })
+      ? textToHandwritingStrokes(value, userKey, { startY: noteStartLineY(startLine) })
       : [];
     setPen([...base, ...converted]);
   };
-  const finishTyping = () => { basePenRef.current = pen; setDraft(""); setMode("read"); };
+  const finishTyping = () => { basePenRef.current = pen; if (typeStyle === "hand") setDraft(""); setMode("read"); };
 
   const measurePaper = () => {
     paperRef.current?.measureInWindow((x, y) => { originRef.current = { x, y }; });
@@ -590,8 +636,8 @@ function LinedNotePage({ patient, page, user, width, images, onChanged, onZoom, 
   // where the finger touches; page coordinates only, never locationX/Y of
   // a ruled line child (that caused the vertical-spike bug).
   const pan = useMemo(() => PanResponder.create({
-    onStartShouldSetPanResponder: () => modeRef.current === "pen",
-    onMoveShouldSetPanResponder: () => modeRef.current === "pen",
+    onStartShouldSetPanResponder: () => modeRef.current === "pen" || modeRef.current === "eraser",
+    onMoveShouldSetPanResponder: () => modeRef.current === "pen" || modeRef.current === "eraser",
     onPanResponderGrant: (event) => {
       measurePaper();
       onWritingChange?.(true);
@@ -601,9 +647,11 @@ function LinedNotePage({ patient, page, user, width, images, onChanged, onZoom, 
         y: Math.max(0.005, Math.min(0.995, tp.y / NOTE_PAGE_H)),
       };
       gestureRef.current = { fx: tp.x, fy: tp.y, ax: anchor.x, ay: anchor.y };
-      setPen((prev) => [...prev, [anchor]]);
+      if (modeRef.current === "eraser") setPen((prev) => eraseStrokesNear(prev, anchor));
+      else setPen((prev) => [...prev, [anchor]]);
     },
     onPanResponderMove: (event) => {
+      if (modeRef.current === "eraser") { const tp2 = touchPoint(event); setPen((prev) => eraseStrokesNear(prev, { x: tp2.x / Math.max(1, width), y: tp2.y / NOTE_PAGE_H })); return; }
       const g = gestureRef.current; if (!g) return;
       const point = mapFingerPoint({ x: g.ax, y: g.ay }, { x: g.fx, y: g.fy },
         touchPoint(event), { width, height: NOTE_PAGE_H }, 0.8);
@@ -631,11 +679,12 @@ function LinedNotePage({ patient, page, user, width, images, onChanged, onZoom, 
         indexes.push(idx >= 0 ? idx : (patient.photos || []).length + indexes.length);
       }
       // Handwriting only is saved/shown: typed draft already became strokes.
-      if (isNew) addNotePage({ patient, title: "", text: "", penStrokes: pen, imageUris: allUris, imageIndexes: indexes, user });
-      else updateNotePage({ id: page.id, title: page.title, text: "", penStrokes: pen, imageUris: allUris, imageIndexes: indexes, user });
+      if (isNew) addNotePage({ patient, title: "", text: typeStyle === "letters" ? draft.trim() : "", penStrokes: pen, imageUris: allUris, imageIndexes: indexes, typeStyle, startLine, user });
+      else updateNotePage({ id: page.id, title: page.title, text: typeStyle === "letters" ? draft.trim() : "", penStrokes: pen, imageUris: allUris, imageIndexes: indexes, typeStyle, startLine, user });
       toast(isNew ? "Note page saved. New blank page open." : "Note page saved.", "success");
-      setExtraImages([]); setDraft(""); setMode("read");
-      basePenRef.current = pen;
+      setExtraImages([]); setMode("read");
+      if (isNew) { setPen([]); setDraft(""); setStartLine(0); basePenRef.current = []; }
+      else { if (typeStyle === "hand") setDraft(""); basePenRef.current = pen; }
       onChanged();
     } catch (e: any) { toast(String(e?.message || "Note page could not be saved."), "error"); }
   };
@@ -647,7 +696,7 @@ function LinedNotePage({ patient, page, user, width, images, onChanged, onZoom, 
   };
   const shownImages = [...images, ...extraImages];
   const iconBtn = (active: boolean) => ({
-    padding: 10, borderRadius: 22, backgroundColor: active ? "#DCE9DE" : "transparent",
+    padding: 7, borderRadius: 18, backgroundColor: active ? "#DCE9DE" : "transparent",
   });
   return (
     <View style={{ gap: spacing.sm }} testID={isNew ? "note-page-new" : "note-page-lined"}>
@@ -657,17 +706,21 @@ function LinedNotePage({ patient, page, user, width, images, onChanged, onZoom, 
       </Text>
       <View ref={paperRef} onLayout={measurePaper} testID="note-page-paper"
         style={{ height: NOTE_PAGE_H, backgroundColor: "#FFFDF4", borderWidth: 1, borderColor: "#D8DEC9", borderRadius: 12, overflow: "hidden", shadowColor: "#334155", shadowOpacity: 0.14, shadowRadius: 10, shadowOffset: { width: 0, height: 4 }, elevation: 4 }}
+        onTouchEnd={(e) => { if (mode === "read" || mode === "type") { const tp = touchPoint(e); setStartLine(Math.max(0, Math.min(8, Math.floor(tp.y / NOTE_LINE_H)))); } }}
         {...pan.panHandlers}>
         {Array.from({ length: 10 }).map((_, i) => (
-          <View key={i} pointerEvents="none" style={{ position: "absolute", left: 0, right: 0, top: (i + 1) * NOTE_LINE_H - 1, height: 1, backgroundColor: "#CFE0D2" }} />
+          <View key={i} pointerEvents="none" style={{ position: "absolute", left: 0, right: 0, top: (i + 1) * NOTE_LINE_H - 1, height: 1, backgroundColor: i === startLine ? "#9DBFA6" : "#CFE0D2" }} />
         ))}
         <View pointerEvents="none" style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: 0 }}>
           <View pointerEvents="none" style={{ position: "absolute", left: 34, top: 0, bottom: 0, width: 1, backgroundColor: "#F0C4C4" }} />
           <StrokeView strokes={pen} width={width} height={NOTE_PAGE_H} fill color="#1D4ED8" />
         </View>
-        {!pen.length && (
+        {typeStyle === "letters" && !!draft && (
+          <Text pointerEvents="none" testID="note-page-typed-letters" style={{ position: "absolute", left: 42, top: startLine * NOTE_LINE_H + 3, right: 10, fontSize: 17, lineHeight: NOTE_LINE_H, color: "#1E2A22" }}>{draft}</Text>
+        )}
+        {!pen.length && !draft && (
           <Text pointerEvents="none" style={{ position: "absolute", left: spacing.md, top: 4, color: "#8A978C", fontSize: 15 }}>
-            {editable ? "Tap pen to write, or keyboard to type — handwriting appears here" : "Blank note page"}
+            {editable ? "Tap a line to start there · pen or type" : "Blank note page"}
           </Text>
         )}
       </View>
@@ -683,19 +736,32 @@ function LinedNotePage({ patient, page, user, width, images, onChanged, onZoom, 
       {editable && mode === "type" && (
         <TextInput value={draft} onChangeText={onDraftChange} autoFocus multiline
           testID="note-page-type-to-handwriting"
-          placeholder="Type here — it becomes your handwriting on the page above…"
+          placeholder={typeStyle === "hand" ? "Type here — becomes handwriting from selected line…" : "Type here — letters show on selected line…"}
           placeholderTextColor="#8A978C" returnKeyType="done" onSubmitEditing={finishTyping}
           style={{ borderWidth: 1, borderColor: "#C9D4CC", borderRadius: 12, padding: spacing.md, fontSize: 16, color: "#1E2A22", backgroundColor: "#FFFFFF" }} />
       )}
+      {editable && mode === "type" && (
+        <View style={{ flexDirection: "row", gap: 6 }}>
+          <Pressable testID="note-type-hand" onPress={() => { setTypeStyle("hand"); basePenRef.current = pen; setDraft(""); }} style={{ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 14, backgroundColor: typeStyle === "hand" ? "#2F5D46" : "#E7EFE8" }}>
+            <Text style={{ color: typeStyle === "hand" ? "#fff" : "#2F5D46", fontSize: 13 }}>Type to handwriting</Text></Pressable>
+          <Pressable testID="note-type-letters" onPress={() => { setTypeStyle("letters"); setPen(basePenRef.current); }} style={{ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 14, backgroundColor: typeStyle === "letters" ? "#2F5D46" : "#E7EFE8" }}>
+            <Text style={{ color: typeStyle === "letters" ? "#fff" : "#2F5D46", fontSize: 13 }}>Only type letters</Text></Pressable>
+          <Text style={[styles.meta, { alignSelf: "center" }]}>Line {startLine + 1}</Text>
+        </View>
+      )}
       {editable && (
-        <View style={{ flexDirection: "row", gap: spacing.sm, alignItems: "center" }}>
+        <View style={{ flexDirection: "row", gap: 4, alignItems: "center" }}>
           <Pressable testID="note-page-pen-mode" accessibilityLabel="Write with pen on note page"
             style={iconBtn(mode === "pen")} onPress={() => setMode(mode === "pen" ? "read" : "pen")}>
-            <Ionicons name="create-outline" size={26} color="#2F5D46" />
+            <Ionicons name="create-outline" size={22} color="#2F5D46" />
           </Pressable>
           <Pressable testID="note-page-type-mode" accessibilityLabel="Type to convert to handwriting"
             style={iconBtn(mode === "type")} onPress={() => { if (mode === "type") finishTyping(); else { basePenRef.current = pen; setMode("type"); } }}>
-            <Ionicons name="keypad-outline" size={26} color="#2F5D46" />
+            <Ionicons name="keypad-outline" size={22} color="#2F5D46" />
+          </Pressable>
+          <Pressable testID="note-page-eraser" accessibilityLabel="Eraser" style={iconBtn(mode === "eraser")}
+            onPress={() => setMode(mode === "eraser" ? "read" : "eraser")}>
+            <Ionicons name="bandage-outline" size={22} color="#2F5D46" />
           </Pressable>
           {mode === "pen" && pen.length > 0 && (
             <Pressable testID="note-page-undo" accessibilityLabel="Undo last stroke" style={iconBtn(false)}
@@ -704,12 +770,12 @@ function LinedNotePage({ patient, page, user, width, images, onChanged, onZoom, 
             </Pressable>
           )}
           <Pressable testID="note-page-add-image" onPress={pickImage} accessibilityLabel="Add image in note page" style={iconBtn(false)}>
-            <Ionicons name="image-outline" size={26} color="#2F5D46" />
+            <Ionicons name="image-outline" size={22} color="#2F5D46" />
           </Pressable>
           <View style={{ flex: 1 }} />
           {dirty && (
             <Pressable testID="note-page-save" onPress={save} accessibilityLabel="Save note page" style={iconBtn(false)}>
-              <Ionicons name="checkmark-circle" size={32} color="#2F5D46" />
+              <Ionicons name="checkmark-circle" size={28} color="#2F5D46" />
             </Pressable>
           )}
           {!isNew && (

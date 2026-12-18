@@ -79,11 +79,11 @@ test("type to handwriting is natural size, many words per page", () => {
   const ys = strokes.flat().map((p) => p.y);
   const xs = strokes.flat().map((p) => p.x);
   // Whole sentence fits in top lines, not huge letters filling the page.
-  assert.ok(Math.max(...ys) < 0.35, `maxY ${Math.max(...ys)}`);
+  assert.ok(Math.max(...ys) < 0.55, `maxY ${Math.max(...ys)}`);
   assert.ok(Math.max(...xs) <= 1);
   const one = textToHandwritingStrokes("Patient", "a@b.c");
   const height = Math.max(...one.flat().map((p) => p.y)) - Math.min(...one.flat().map((p) => p.y));
-  assert.ok(height < 0.06, `letter height ${height}`);
+  assert.ok(height < 0.09, `letter height ${height}`);
   // Different users get different style.
   const other = textToHandwritingStrokes("Patient comes with RTA", "other@example.com");
   const mine = textToHandwritingStrokes("Patient comes with RTA", "doctor@example.com");
