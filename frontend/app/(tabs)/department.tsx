@@ -176,28 +176,28 @@ export default function DepartmentScreen() {
         </Pressable>
       </View>
 
-      <SideMenu visible={sideMenuOpen} title="All options" onClose={() => setSideMenuOpen(false)} items={[
-        ...SECTIONS.map((name) => ({ label: name + (name === "Reviews" && data.pendingReviews.length ? ` (${data.pendingReviews.length})` : ""), active: section === name, onPress: () => setSection(name) })),
-        { label: "+ Admit patient", onPress: () => { setAdmitQrRecordId(""); setAdmitOpen(true); } },
-        { label: "Scan QR", onPress: startScan },
-        ...["Overview","Timeline","Vitals","Pre-op","Post-op","Follow-up","Labs","Notes","Dosage","Orders","DC Card"].map((n) => ({ label: `Patient file: ${n}`, onPress: () => setSection("Admitted") })),
+      <SideMenu visible={sideMenuOpen} title="Ortho Department" subtitle="All options" onClose={() => setSideMenuOpen(false)} items={[
+        { heading: "Ward", label: "Dashboard", icon: "grid-outline", active: section === "Dashboard", onPress: () => setSection("Dashboard") },
+        { heading: "Ward", label: "Ward Board", icon: "bed-outline", active: section === "Ward Board", onPress: () => setSection("Ward Board") },
+        { heading: "Patients", label: "Admitted", icon: "people-outline", badge: data.admitted.length || undefined, active: section === "Admitted", onPress: () => setSection("Admitted") },
+        { heading: "Patients", label: "DC Patients", icon: "exit-outline", active: section === "DC Patients", onPress: () => setSection("DC Patients") },
+        { heading: "Patients", label: "Admit patient", icon: "person-add-outline", onPress: () => { setAdmitQrRecordId(""); setAdmitOpen(true); } },
+        { heading: "Patients", label: "Scan QR", icon: "qr-code-outline", onPress: startScan },
+        { heading: "Work", label: "QR Codes", icon: "qr-code-outline", active: section === "QR Codes", onPress: () => setSection("QR Codes") },
+        { heading: "Work", label: "Alerts", icon: "notifications-outline", badge: unread || undefined, active: section === "Alerts", onPress: () => setSection("Alerts") },
+        { heading: "Work", label: "Reviews", icon: "fitness-outline", badge: data.pendingReviews.length || undefined, active: section === "Reviews", onPress: () => setSection("Reviews") },
+        { heading: "Work", label: "Operations", icon: "pulse-outline", active: section === "Operations", onPress: () => setSection("Operations") },
+        { heading: "Work", label: "Tasks", icon: "checkbox-outline", badge: data.tasks.length || undefined, active: section === "Tasks", onPress: () => setSection("Tasks") },
       ]} />
-      <View style={styles.menuGrid}>
-        {SECTIONS.map((name) => (
-          <Pressable key={name} testID={`dept-section-${name.toLowerCase().replace(/\s+/g, "-")}`}
-            onPress={() => setSection(name)} style={[styles.menuBtn, section === name && styles.chipActive]}>
-            <Text style={[styles.chipText, section === name && styles.chipTextActive]}>
-              {name}{name === "Alerts" && unread ? ` (${unread})` : ""}{name === "Reviews" && data.pendingReviews.length ? ` (${data.pendingReviews.length})` : ""}
-            </Text>
+      {section !== "Dashboard" && (
+        <View style={styles.sectionHead}>
+          <Pressable testID="dept-back-dashboard" onPress={() => setSection("Dashboard")} style={styles.backChip}>
+            <Ionicons name="arrow-back" size={16} color={colors.brandPrimary} />
+            <Text style={styles.backChipText}>Dashboard</Text>
           </Pressable>
-        ))}
-        <Pressable testID="dept-menu-admit" onPress={() => { setAdmitQrRecordId(""); setAdmitOpen(true); }} style={styles.menuBtn}>
-          <Text style={styles.chipText}>+ Admit patient</Text>
-        </Pressable>
-        <Pressable testID="dept-menu-scan" onPress={startScan} style={styles.menuBtn}>
-          <Text style={styles.chipText}>Scan QR</Text>
-        </Pressable>
-      </View>
+          <Text style={styles.sectionHeadTitle}>{section}</Text>
+        </View>
+      )}
 
       <KeyboardAwareScrollView
         bottomOffset={90} keyboardShouldPersistTaps="handled"
@@ -221,7 +221,6 @@ export default function DepartmentScreen() {
               <StatCard label="Discharged total" value={data.discharged.length} icon="exit-outline" onPress={() => setSection("Admitted")} />
             </View>
             <PrimaryButton title="Admit patient (outdoor / ward)" testID="dept-admit" onPress={() => { setAdmitQrRecordId(""); setAdmitOpen(true); }} />
-            <PrimaryButton title="Scan free QR to admit directly" variant="secondary" testID="dept-scan-admit" onPress={startScan} />
             <Text style={styles.sectionTitle}>Admitted patients</Text>
             {data.admitted.length === 0
               ? <EmptyState icon="bed-outline" title="No admitted patients" subtitle="Tap Admit patient to start a digital file." />
@@ -772,8 +771,10 @@ const useStyles = makeStyles((colors) => ({
   },
   scanBtnText: { fontFamily: fontFamily.bold, fontSize: fontSize.base, color: colors.onBrandPrimary },
   sectionBar: { flexGrow: 0, marginTop: spacing.md, minHeight: 52 },
-  menuGrid: { flexDirection: "row", flexWrap: "wrap", gap: spacing.sm, paddingHorizontal: spacing.lg, paddingTop: spacing.md },
-  menuBtn: { borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingHorizontal: spacing.md, paddingVertical: spacing.md, backgroundColor: colors.surface, minWidth: "30%", alignItems: "center" },
+  sectionHead: { flexDirection: "row", alignItems: "center", gap: spacing.md, paddingHorizontal: spacing.lg, paddingTop: spacing.md },
+  sectionHeadTitle: { fontFamily: fontFamily.bold, fontSize: fontSize.lg, color: colors.onSurface },
+  backChip: { flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: spacing.md, paddingVertical: 6, borderRadius: radius.pill, backgroundColor: "#E4EFE6" },
+  backChipText: { fontFamily: fontFamily.semibold, fontSize: fontSize.sm, color: colors.brandPrimary },
   sectionBarContent: { paddingHorizontal: spacing.lg, gap: spacing.sm },
   chipWrap: { flexDirection: "row", flexWrap: "wrap", gap: spacing.sm, marginBottom: spacing.lg },
   chip: {

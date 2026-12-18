@@ -9,7 +9,7 @@ const store = read("frontend/src/department/dept-store.ts");
 const pen = read("frontend/src/components/PenPad.tsx");
 
 // Easy options: menu grids, DC Patients section, no horizontal-only bar
-assert.match(dept, /menuGrid/); assert.match(dept, /DC Patients/);
+assert.doesNotMatch(dept, /styles\.menuGrid/); assert.match(dept, /heading: "Ward"/); assert.match(dept, /DC Patients/);
 assert.match(file, /menuGrid/);
 assert.doesNotMatch(file, /ScrollView horizontal showsHorizontalScrollIndicator=\{false\} style=\{styles\.sectionBar\}/);
 
