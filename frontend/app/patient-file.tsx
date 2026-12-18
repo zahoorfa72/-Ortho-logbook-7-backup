@@ -32,6 +32,8 @@ import { processEmailQueue } from "@/src/department/dept-email";
 
 const SECTIONS = ["Overview", "Timeline", "Vitals", "Pre-op", "Post-op", "Follow-up", "Labs", "Notes", "Reviews", "Dosage", "Orders", "Operations", "DC Card"] as const;
 type Section = (typeof SECTIONS)[number];
+const SECTION_ICONS: Record<string, string> = { Overview: "person-outline", Timeline: "time-outline", Vitals: "heart-outline", "Pre-op": "clipboard-outline", "Post-op": "bandage-outline", "Follow-up": "calendar-outline", Labs: "flask-outline", Notes: "document-text-outline", Reviews: "fitness-outline", Dosage: "medkit-outline", Orders: "list-outline", Operations: "pulse-outline", "DC Card": "card-outline" };
+
 
 export default function PatientFileScreen() {
   const styles = useStyles();
@@ -91,7 +93,7 @@ export default function PatientFileScreen() {
   return (
     <View style={[styles.container, { paddingTop: insets.top + spacing.sm }]}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}><SideMenuButton onPress={() => setSideMenuOpen(true)} /><View style={{ flex: 1 }}><Header title="Digital patient file" /></View></View>
-      <SideMenu visible={sideMenuOpen} title="Patient file options" onClose={() => setSideMenuOpen(false)} items={SECTIONS.map((name) => ({ label: name, active: section === name, onPress: () => setSection(name) }))} />
+      <SideMenu visible={sideMenuOpen} title="Patient file" subtitle={patient.name} onClose={() => setSideMenuOpen(false)} items={SECTIONS.map((name) => ({ heading: "Patient file", label: name, icon: SECTION_ICONS[name], active: section === name, onPress: () => setSection(name) }))} />
       <KeyboardAwareScrollView bottomOffset={140} extraKeyboardSpace={24} keyboardShouldPersistTaps="handled" contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 140 }]}>
       <View style={styles.patientHead}>
         <View style={{ flex: 1 }}>
@@ -115,6 +117,7 @@ export default function PatientFileScreen() {
         {SECTIONS.map((name) => (
           <Pressable key={name} testID={`file-section-${name.toLowerCase().replace(/[^a-z]+/g, "-")}`}
             onPress={() => setSection(name)} style={[styles.menuBtn, section === name && styles.chipActive]}>
+            <Ionicons name={SECTION_ICONS[name] as any} size={15} color={section === name ? "#FFFFFF" : "#2F5D46"} />
             <Text style={[styles.chipText, section === name && styles.chipTextActive]}>{name}</Text>
           </Pressable>
         ))}
@@ -653,13 +656,14 @@ function LinedNotePage({ patient, page, user, width, images, onChanged, onZoom, 
           : `${page.createdByName} (${page.createdByRole}) · ${formatWhen(page.createdAt)}`}
       </Text>
       <View ref={paperRef} onLayout={measurePaper} testID="note-page-paper"
-        style={{ height: NOTE_PAGE_H, backgroundColor: "#FFFDF4", borderWidth: 1, borderColor: "#D8DEC9", borderRadius: 10, overflow: "hidden" }}
+        style={{ height: NOTE_PAGE_H, backgroundColor: "#FFFDF4", borderWidth: 1, borderColor: "#D8DEC9", borderRadius: 12, overflow: "hidden", shadowColor: "#334155", shadowOpacity: 0.14, shadowRadius: 10, shadowOffset: { width: 0, height: 4 }, elevation: 4 }}
         {...pan.panHandlers}>
         {Array.from({ length: 10 }).map((_, i) => (
           <View key={i} pointerEvents="none" style={{ position: "absolute", left: 0, right: 0, top: (i + 1) * NOTE_LINE_H - 1, height: 1, backgroundColor: "#CFE0D2" }} />
         ))}
         <View pointerEvents="none" style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: 0 }}>
-          <StrokeView strokes={pen} width={width} height={NOTE_PAGE_H} fill />
+          <View pointerEvents="none" style={{ position: "absolute", left: 34, top: 0, bottom: 0, width: 1, backgroundColor: "#F0C4C4" }} />
+          <StrokeView strokes={pen} width={width} height={NOTE_PAGE_H} fill color="#1D4ED8" />
         </View>
         {!pen.length && (
           <Text pointerEvents="none" style={{ position: "absolute", left: spacing.md, top: 4, color: "#8A978C", fontSize: 15 }}>
@@ -1270,8 +1274,8 @@ const useStyles = makeStyles((colors) => ({
   patientName: { fontFamily: fontFamily.bold, fontSize: fontSize.xxl, color: colors.onSurface },
   meta: { fontFamily: fontFamily.regular, fontSize: fontSize.sm, color: colors.muted, lineHeight: 18 },
   sectionBar: { flexGrow: 0, marginTop: spacing.md, minHeight: 52 },
-  menuGrid: { flexDirection: "row", flexWrap: "wrap", gap: spacing.sm, paddingHorizontal: spacing.lg, paddingTop: spacing.md },
-  menuBtn: { borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingHorizontal: spacing.md, paddingVertical: spacing.md, backgroundColor: colors.surface, minWidth: "22%", alignItems: "center" },
+  menuGrid: { flexDirection: "row", flexWrap: "wrap", gap: 6, paddingTop: spacing.sm },
+  menuBtn: { flexDirection: "row", gap: 5, borderWidth: 1, borderColor: colors.border, borderRadius: radius.pill, paddingHorizontal: 11, paddingVertical: 7, backgroundColor: colors.surface, alignItems: "center" },
   sectionBarContent: { paddingHorizontal: spacing.lg, gap: spacing.sm },
   chipWrap: { flexDirection: "row", flexWrap: "wrap", gap: spacing.sm },
   chip: {

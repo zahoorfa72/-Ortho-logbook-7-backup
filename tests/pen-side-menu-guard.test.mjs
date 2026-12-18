@@ -9,9 +9,9 @@ test("pen small writing ruled lines placeholder",()=>{
 test("side menu all options dept and patient file",()=>{
  assert.match(read("frontend/src/components/SideMenu.tsx"),/side-menu-drawer/);
  const dept=read("frontend/app/(tabs)/department.tsx");
- assert.match(dept,/SideMenuButton/); assert.match(dept,/Patient file: /); assert.match(dept,/Alerts for you/);
+ assert.match(dept,/SideMenuButton/); assert.match(dept,/heading: "Ward"/); assert.doesNotMatch(dept,/styles\.menuGrid/); assert.match(dept,/Alerts for you/);
  const pf=read("frontend/app/patient-file.tsx");
- assert.match(pf,/SideMenuButton/); assert.match(pf,/Patient file options/);
+ assert.match(pf,/SideMenuButton/); assert.match(pf,/heading: "Patient file"/);
 });
 test("banners reserved bar not absolute overlay",()=>{
  for(const f of ["frontend/src/utils/storage/drive-sync-status.tsx","frontend/src/components/supabase-sync-status.tsx"]){

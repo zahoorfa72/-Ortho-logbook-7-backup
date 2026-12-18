@@ -7,7 +7,7 @@ const page = src.slice(src.indexOf("function LinedNotePages"), src.indexOf("func
 
 test("one outside paper page, no inner pen box or typed text on page", () => {
   assert.match(page, /note-page-paper/);
-  assert.match(page, /<StrokeView strokes=\{pen\} width=\{width\} height=\{NOTE_PAGE_H\} fill \/>/);
+  assert.match(page, /<StrokeView strokes=\{pen\} width=\{width\} height=\{NOTE_PAGE_H\} fill color="#1D4ED8" \/>/);
   assert.doesNotMatch(page, /PenField|Pen writing attached|note-page-typed-lines|tap to edit full screen/);
   assert.doesNotMatch(page, /Previous page|Next page/);
   assert.match(page, /note-pages-dots/);
