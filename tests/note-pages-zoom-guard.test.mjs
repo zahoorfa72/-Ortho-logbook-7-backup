@@ -41,7 +41,8 @@ test("note pages swipe pagination clamps", () => {
   assert.match(file, /note-pages-dots/);
   assert.match(file, /note-pages-dots/);
   assert.match(file, /note-page-add-image/);
-  assert.match(file, /No note pages yet. Only doctor and admin can add note pages/);
+  assert.match(file, /single-note-pager-hint/);
+  assert.match(file, /one combined note system/);
 });
 
 test("image zoom logic: pinch, buttons, pan clamp, swipe only at 1x", () => {

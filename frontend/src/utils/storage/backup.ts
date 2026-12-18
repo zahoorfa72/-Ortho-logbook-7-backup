@@ -162,7 +162,7 @@ function photoMime(uri:string){
 type BackupPhotoCache = Map<string, string> & { assets?: Map<string, string> };
 const BACKUP_PHOTO_REF_PREFIX = "__ORTHO_PHOTO_REF__:";
 
-async function embedPhoto(uri:string, cache?: Map<string,string>, profile: "patient" | "document" = "patient"):Promise<string>{
+async function embedPhoto(uri:string, cache?: Map<string,string>, profile: "patient" | "document" | "note" = "patient"):Promise<string>{
   if (!uri) return "";
   if (uri.startsWith(BACKUP_PHOTO_REF_PREFIX)) return uri;
 
@@ -200,6 +200,70 @@ async function embedPhoto(uri:string, cache?: Map<string,string>, profile: "pati
   if (assets?.has(assetRef)) return remember(assetRef);
 
   try {
+    if (profile === "note") {
+      // Note-page images (explicitly requested in backup, unlike patient
+      // photos which stay PDF-only): compress SPACE only, never quality.
+      // No resize/crop and no lossy JPEG re-encode. Try a lossless PNG
+      // re-encode at the original dimensions and keep it only when it is
+      // actually smaller; otherwise keep the original bytes byte-for-byte.
+      const isData = /^data:image\//i.test(uri);
+      const tempUris: string[] = [];
+      try {
+        let inputUri = uri;
+        let originalBytes = 0;
+        let originalPortable = "";
+        if (isData) {
+          const comma = uri.indexOf(",");
+          if (comma < 0) throw new Error("Malformed image data URI.");
+          originalBytes = Math.floor(((uri.length - comma - 1) * 3) / 4);
+          originalPortable = uri;
+          if (!LegacyFileSystem.cacheDirectory) throw new Error("Image cache directory unavailable.");
+          const mime = (uri.slice(5, uri.indexOf(";") > 0 ? uri.indexOf(";") : comma) || "image/jpeg").toLowerCase();
+          const extension = mime.includes("png") ? ".png" : mime.includes("webp") ? ".webp" : mime.includes("heic") ? ".heic" : ".jpg";
+          inputUri = LegacyFileSystem.cacheDirectory + "ortho-note-image-" + Date.now() + "-" + Math.floor(Math.random() * 100000) + extension;
+          await LegacyFileSystem.writeAsStringAsync(inputUri, uri.slice(comma + 1), {
+            encoding: LegacyFileSystem.EncodingType.Base64,
+          });
+          tempUris.push(inputUri);
+        } else {
+          const info = await LegacyFileSystem.getInfoAsync(uri);
+          if (info.exists && typeof info.size === "number") originalBytes = info.size;
+        }
+        // Already tiny: lossless re-encode cannot save meaningful space.
+        if (originalBytes > 0 && originalBytes <= 64 * 1024) {
+          if (originalPortable) return remember(originalPortable);
+          const base64 = await LegacyFileSystem.readAsStringAsync(uri, { encoding: LegacyFileSystem.EncodingType.Base64 });
+          if (base64) return remember("data:" + photoMime(uri) + ";base64," + base64);
+        }
+        const result = await ImageManipulator.manipulateAsync(inputUri, [], {
+          compress: 1,
+          format: ImageManipulator.SaveFormat.PNG,
+        });
+        tempUris.push(result.uri);
+        const pngInfo = await LegacyFileSystem.getInfoAsync(result.uri);
+        const pngBytes = pngInfo.exists && typeof pngInfo.size === "number" ? pngInfo.size : 0;
+        if (pngBytes > 0 && (originalBytes <= 0 || pngBytes < originalBytes)) {
+          const base64 = await LegacyFileSystem.readAsStringAsync(result.uri, { encoding: LegacyFileSystem.EncodingType.Base64 });
+          if (base64) return remember("data:image/png;base64," + base64);
+        }
+        // Lossless PNG was not smaller (typical camera photo): keep the
+        // original file exactly as-is so quality is never reduced.
+        if (originalPortable) return remember(originalPortable);
+        const base64 = await LegacyFileSystem.readAsStringAsync(uri, { encoding: LegacyFileSystem.EncodingType.Base64 });
+        if (!base64) throw new Error("Note image data is empty.");
+        return remember("data:" + photoMime(uri) + ";base64," + base64);
+      } catch {
+        // Never lose a note image because compression failed: embed original.
+        if (/^data:image\//i.test(uri)) return remember(uri);
+        const base64 = await LegacyFileSystem.readAsStringAsync(uri, { encoding: LegacyFileSystem.EncodingType.Base64 });
+        if (!base64) throw new Error("Could not read note-page image for backup.");
+        return remember("data:" + photoMime(uri) + ";base64," + base64);
+      } finally {
+        for (const tempUri of tempUris) {
+          try { await LegacyFileSystem.deleteAsync(tempUri, { idempotent: true }); } catch {}
+        }
+      }
+    }
     // Keep already-small embedded images byte-for-byte. Larger images are
     // encoded as high-quality JPEG at their ORIGINAL dimensions: no resize,
     // crop, filters, sharpening, or repeated generations of compression.
@@ -975,9 +1039,24 @@ async function createBackupData(filter: BackupFilter = { type: "all" }, onProgre
   })() : [],
   knowledgeArticles:include("knowledgeArticles") ? db.getAllSync<any>("SELECT * FROM ortho_knowledge_articles ORDER BY category COLLATE NOCASE,title COLLATE NOCASE") : [],
   intelligenceSettings:include("intelligenceSettings") ? db.getAllSync<any>("SELECT * FROM ortho_intelligence_settings ORDER BY module_id") : [],
-  // Digital department records carry no image bytes (lab images live with
-  // patient pictures / Drive PDF), so they back up as plain rows.
-  deptRecords:include("deptRecords") ? db.getAllSync<any>("SELECT * FROM dept_records ORDER BY event_date ASC, created_at ASC") : [],
+  // Digital department rows back up as plain rows, except note-page images:
+  // the user explicitly asked for every note-page image inside the backup,
+  // space-compressed losslessly (original dimensions/quality, deduped via
+  // photoAssets). Patient/lab pictures still live only in the Drive PDF.
+  deptRecords:include("deptRecords") ? await mapWithConcurrency(db.getAllSync<any>("SELECT * FROM dept_records ORDER BY event_date ASC, created_at ASC"), 2, async (row:any)=>{
+    let payload:any = null;
+    try { payload = JSON.parse(String(row.payload_json || "{}")); } catch {}
+    const imageUris = payload && Array.isArray(payload.imageUris) ? payload.imageUris.filter((x:any)=>typeof x==="string" && x) : [];
+    if (!imageUris.length) return row;
+    if (!includeAttachedImages) return { ...row, payload_json: JSON.stringify({ ...payload, imageUris: [] }) };
+    const embedded:string[] = [];
+    for (const uri of imageUris) {
+      embedded.push(/^(data:image\/|file:\/\/|content:\/\/)/i.test(uri)
+        ? await embedPhoto(uri, compressedPhotoCache, "note")
+        : uri);
+    }
+    return { ...row, payload_json: JSON.stringify({ ...payload, imageUris: embedded }) };
+  }) : [],
   // Stock movement history is required to audit every implant deduction and
   // restore. Keep it complete in every backup even when other activity is period-filtered.
   inventoryMovements:(include("inventoryMovements") || include("inventory") || include("stockReceipts")) ? db.getAllSync<any>("SELECT * FROM inventory_movements ORDER BY created_at ASC") : [],

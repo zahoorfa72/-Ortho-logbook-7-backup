@@ -11,6 +11,7 @@ import * as Crypto from "expo-crypto";
 import { db, initializeDatabase } from "@/src/db/database";
 import {
   canAddNotePage, canAllotQr, canDeleteHistoryRecord, canDeleteRecords, canEditNotePage, resolveDoctorRecipient, validateFormDate, todayIso,
+  normalizeNoteCategory, noteCategoryForRecord, noteCategoryLabel, operationNoteUndone, type NoteCategory,
   dcConversionIsValid,
   normalizePrefs,
   normalizeEmailPrefs,
@@ -308,7 +309,9 @@ export function admitPatient(input: {
 export function updateAdmissionSection(admissionId: string, section: "preOp" | "postOp", text: string, user: DeptUser, penStrokes?: any[]) {
   const admission = getDeptRecord(admissionId);
   if (!admission) throw new Error("Admission not found.");
-  return updateRecord(admissionId, { payload: { ...admission.payload, [section]: text } }, user);
+  return updateRecord(admissionId, {
+    payload: { ...admission.payload, [section]: text, [`${section}PenStrokes`]: penStrokes ?? admission.payload[`${section}PenStrokes`] ?? [] },
+  }, user);
 }
 
 export function dischargePatient(input: {
@@ -392,7 +395,7 @@ export function addVisitNote(input: {
     kind: "visit_note",
     title: input.noteType || "Doctor visit",
     summary: input.text.trim(),
-    payload: { noteType: input.noteType, text: input.text.trim(), advice: input.advice.trim(), penStrokes: (input as any).penStrokes || [], patientName: input.patient.name, mrNo: input.patient.mrNo },
+    payload: { noteType: input.noteType, noteCategory: normalizeNoteCategory(input.noteType === "Procedure note" ? "operation" : "general"), text: input.text.trim(), advice: input.advice.trim(), penStrokes: (input as any).penStrokes || [], patientName: input.patient.name, mrNo: input.patient.mrNo },
     user: input.user,
   });
   notify({
@@ -416,8 +419,12 @@ export function addFollowUp(input: {
     title: "Follow-up",
     summary: input.text.trim(),
     payload: {
+      noteCategory: "followup" as NoteCategory,
       text: input.text.trim(),
       strokes: input.strokes,
+      penStrokes: input.strokes,
+      typeStyle: (input as any).typeStyle || "letters",
+      startLine: (input as any).startLine || 0,
       nextFollowUpDate: input.nextFollowUpDate.trim(),
       patientName: input.patient.name,
       mrNo: input.patient.mrNo,
@@ -1004,14 +1011,99 @@ export function deletePatientHistory(recordId: string, user: DeptUser) {
 }
 
 // ------------------------------------------------------------ note pages
-// Multiple note pages per patient, shown directly in the patient file.
-// Only doctor/admin can add a page; author or admin edits/deletes it.
-// Page text + pen strokes + image metadata sync and Drive-back-up via
-// dept_records; image bytes live only in the patient Drive PDF and the
-// PR #45 15-day non-admin local expiry applies to those patient images.
+// ONE unified note system: note_page records plus legacy follow-up /
+// visit-note records and legacy admission pre-op/post-op text all appear
+// as categorized pages in the same pager. Legacy records are mapped in
+// place (never duplicated), so sync/Drive backup carry them once with
+// their category in the payload. Only doctor/admin can add a page;
+// author or admin edits/deletes it (follow-up creator keeps PR #52
+// delete-own right). Image bytes live only in the patient Drive PDF.
+export function listUnifiedNotePages(patientId: string): DeptRecord[] {
+  const pages: DeptRecord[] = [];
+  for (const kind of ["note_page", "followup", "visit_note"]) {
+    for (const record of listDeptRecords(kind, patientId)) {
+      const category = noteCategoryForRecord(record);
+      pages.push({
+        ...record,
+        title: record.kind === "note_page" ? record.title : noteCategoryLabel(category),
+        payload: {
+          ...record.payload,
+          noteCategory: category,
+          penStrokes: Array.isArray(record.payload.penStrokes) ? record.payload.penStrokes
+            : Array.isArray(record.payload.strokes) ? record.payload.strokes : [],
+          typeStyle: record.payload.typeStyle || (String(record.payload.text || "").trim() ? "letters" : "hand"),
+          startLine: record.payload.startLine || 0,
+        },
+      });
+    }
+  }
+  for (const admission of listDeptRecords("admission", patientId)) {
+    for (const [field, category] of [["preOp", "preop"], ["postOp", "postop"]] as const) {
+      const text = String(admission.payload[field] || "").trim();
+      const pen = Array.isArray(admission.payload[`${field}PenStrokes`]) ? admission.payload[`${field}PenStrokes`] : [];
+      if (!text && !pen.length) continue;
+      pages.push({
+        ...admission,
+        id: `admission-note:${admission.id}:${category}`,
+        kind: "admission_note",
+        title: noteCategoryLabel(category),
+        summary: text.slice(0, 160),
+        payload: {
+          noteCategory: category, text, penStrokes: pen,
+          typeStyle: text ? "letters" : "hand", startLine: 0,
+          sourceAdmissionId: admission.id, sourceField: field,
+          patientName: admission.payload.patientName || "", mrNo: admission.payload.mrNo || "",
+        },
+      });
+    }
+  }
+  return pages.sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
+}
+
+/** Patient ids whose procedure is done but Operation Note is undone. */
+export function operationNoteUndonePatientIds(role: string | null | undefined): Set<string> {
+  const out = new Set<string>();
+  const r = String(role || "").trim().toLowerCase();
+  if (r !== "doctor" && r !== "admin") return out;
+  initializeDatabase();
+  const columns = db.getAllSync<any>("PRAGMA table_info(patients)").map((c: any) => String(c.name));
+  const proc2 = columns.includes("procedure_ii") ? "procedure_ii" : "'' AS procedure_ii";
+  const patients = db.getAllSync<any>(`SELECT id, procedure, ${proc2} FROM patients`);
+  const operations = listDeptRecords("operation");
+  const admissions = listDeptRecords("admission");
+  const notesByPatient = new Map<string, DeptRecord[]>();
+  for (const kind of ["note_page", "followup", "visit_note"]) {
+    for (const record of listDeptRecords(kind)) {
+      const list = notesByPatient.get(record.patientId) || [];
+      list.push(record); notesByPatient.set(record.patientId, list);
+    }
+  }
+  const byPatient = (records: DeptRecord[], id: string) => records.filter((x) => x.patientId === id);
+  for (const patient of patients) {
+    const id = String(patient.id);
+    if (operationNoteUndone({
+      role: r, procedure: patient.procedure, procedureII: patient.procedure_ii,
+      operations: byPatient(operations, id),
+      notePages: notesByPatient.get(id) || [],
+      legacyPostOp: byPatient(admissions, id).map((a) => String(a.payload.postOp || "")).join(" "),
+    })) out.add(id);
+  }
+  // Operation done for a patient row not in the logbook list query above.
+  for (const op of operations) {
+    if (!op.patientId || out.has(op.patientId)) continue;
+    if (operationNoteUndone({
+      role: r, operations: byPatient(operations, op.patientId),
+      notePages: notesByPatient.get(op.patientId) || [],
+      legacyPostOp: byPatient(admissions, op.patientId).map((a) => String(a.payload.postOp || "")).join(" "),
+    })) out.add(op.patientId);
+  }
+  return out;
+}
+
 export function addNotePage(input: {
   patient: DeptPatient; title?: string; text: string; penStrokes?: any[];
-  imageUris?: string[]; imageIndexes?: number[]; typeStyle?: string; startLine?: number; user: DeptUser;
+  imageUris?: string[]; imageIndexes?: number[]; typeStyle?: string; startLine?: number;
+  noteCategory?: string; nextFollowUpDate?: string; user: DeptUser;
 }): DeptRecord {
   if (!canAddNotePage(input.user.role)) {
     throw new Error("Only doctor and admin can add note pages. Staff can view note pages.");
@@ -1019,15 +1111,17 @@ export function addNotePage(input: {
   if (!input.text.trim() && !(input.penStrokes || []).length && !(input.imageUris || []).length) {
     throw new Error("Write note text, pen writing, or add an image first.");
   }
-  const existing = listDeptRecords("note_page", input.patient.id);
+  const noteCategory = normalizeNoteCategory(input.noteCategory);
+  const existing = listUnifiedNotePages(input.patient.id);
   const pageNumber = existing.length + 1;
   return insertRecord({
     patientId: input.patient.id,
     kind: "note_page",
-    title: (input.title || "").trim() || `Note page ${pageNumber}`,
+    title: (input.title || "").trim() || noteCategoryLabel(noteCategory),
     summary: input.text.trim().slice(0, 160),
     payload: {
       pageNumber,
+      noteCategory,
       text: input.text.trim(),
       penStrokes: input.penStrokes || [],
       // Local URIs help this phone; indexes resolve the same pictures in
@@ -1035,6 +1129,7 @@ export function addNotePage(input: {
       imageUris: input.imageUris || [],
       imageIndexes: input.imageIndexes || [],
       typeStyle: input.typeStyle || "hand", startLine: input.startLine || 0,
+      nextFollowUpDate: input.nextFollowUpDate || "",
       patientName: input.patient.name,
       mrNo: input.patient.mrNo,
     },
@@ -1042,37 +1137,73 @@ export function addNotePage(input: {
   });
 }
 
+function isRecordCreator(user: DeptUser, record: DeptRecord): boolean {
+  return !!((user.id && record.createdBy && user.id === record.createdBy)
+    || (user.email && record.createdByEmail
+      && user.email.trim().toLowerCase() === record.createdByEmail.trim().toLowerCase()));
+}
+
 export function updateNotePage(input: {
   id: string; title?: string; text: string; penStrokes?: any[];
-  imageUris?: string[]; imageIndexes?: number[]; typeStyle?: string; startLine?: number; user: DeptUser;
+  imageUris?: string[]; imageIndexes?: number[]; typeStyle?: string; startLine?: number;
+  noteCategory?: string; nextFollowUpDate?: string; user: DeptUser;
 }): DeptRecord {
+  // Legacy admission pre-op/post-op virtual page: write back to admission.
+  if (input.id.startsWith("admission-note:")) {
+    const [, admissionId, category] = input.id.split(":");
+    const admission = getDeptRecord(admissionId);
+    if (!admission) throw new Error("Note page not found.");
+    if (!canEditNotePage(input.user, admission) && String(input.user.role).toLowerCase() !== "admin") {
+      throw new Error("Only the doctor who wrote this note page, or admin, can edit it.");
+    }
+    const field = category === "preop" ? "preOp" : "postOp";
+    updateAdmissionSection(admissionId, field, input.text.trim(), input.user, input.penStrokes || []);
+    return listUnifiedNotePages(admission.patientId).find((x) => x.id === input.id) || admission;
+  }
   const page = getDeptRecord(input.id);
-  if (!page || page.kind !== "note_page") throw new Error("Note page not found.");
-  if (!canEditNotePage(input.user, page)) {
+  if (!page || !["note_page", "followup", "visit_note"].includes(page.kind)) throw new Error("Note page not found.");
+  if (!canEditNotePage(input.user, page) && !isRecordCreator(input.user, page)) {
     throw new Error("Only the doctor who wrote this note page, or admin, can edit it.");
   }
+  const noteCategory = normalizeNoteCategory(input.noteCategory || noteCategoryForRecord(page));
   const payload = {
     ...page.payload,
+    noteCategory,
     text: input.text.trim(),
-    penStrokes: input.penStrokes ?? page.payload.penStrokes ?? [],
+    penStrokes: input.penStrokes ?? page.payload.penStrokes ?? page.payload.strokes ?? [],
+    strokes: input.penStrokes ?? page.payload.strokes ?? page.payload.penStrokes ?? [],
     imageUris: input.imageUris ?? page.payload.imageUris ?? [],
     imageIndexes: input.imageIndexes ?? page.payload.imageIndexes ?? [],
     typeStyle: input.typeStyle ?? page.payload.typeStyle ?? "hand", startLine: input.startLine ?? page.payload.startLine ?? 0,
+    nextFollowUpDate: input.nextFollowUpDate ?? page.payload.nextFollowUpDate ?? "",
     editedAt: nowIso(),
     editedByName: input.user.name,
   };
   db.runSync(
     "UPDATE dept_records SET title=?, summary=?, payload_json=?, updated_at=?, updated_by=? WHERE id=?",
-    [(input.title || "").trim() || page.title, input.text.trim().slice(0, 160),
+    [(input.title || "").trim() || noteCategoryLabel(noteCategory), input.text.trim().slice(0, 160),
      JSON.stringify(payload), nowIso(), input.user.id, input.id],
   );
   return getDeptRecord(input.id)!;
 }
 
 export function deleteNotePage(id: string, user: DeptUser) {
+  if (id.startsWith("admission-note:")) {
+    const [, admissionId, category] = id.split(":");
+    const admission = getDeptRecord(admissionId);
+    if (!admission) throw new Error("Note page not found.");
+    if (!canEditNotePage(user, admission) && String(user.role).toLowerCase() !== "admin") {
+      throw new Error("Only the doctor who wrote this note page, or admin, can delete it.");
+    }
+    updateAdmissionSection(admissionId, category === "preop" ? "preOp" : "postOp", "", user, []);
+    return { deleted: "note_page" };
+  }
   const page = getDeptRecord(id);
-  if (!page || page.kind !== "note_page") throw new Error("Note page not found.");
-  if (!canEditNotePage(user, page)) {
+  if (!page || !["note_page", "followup", "visit_note"].includes(page.kind)) throw new Error("Note page not found.");
+  const allowed = page.kind === "followup"
+    ? canDeleteHistoryRecord(user, page)
+    : canEditNotePage(user, page) || isRecordCreator(user, page);
+  if (!allowed) {
     throw new Error("Only the doctor who wrote this note page, or admin, can delete it.");
   }
   softDeleteDept(id, user);
