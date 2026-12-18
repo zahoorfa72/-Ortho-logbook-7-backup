@@ -1,8 +1,7 @@
 import { useEffect, useState } from "react";
 import { useFonts } from "expo-font";
 import { Stack } from "expo-router";
-import { StatusBar } from "expo-status-bar";
-import { AppState, InteractionManager, KeyboardAvoidingView, LogBox, Platform, Pressable, Text, View } from "react-native";
+import { AppState, InteractionManager, KeyboardAvoidingView, LogBox, Platform, Pressable, StatusBar, Text, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { KeyboardProvider } from "react-native-keyboard-controller";
 import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-context";
@@ -74,7 +73,7 @@ function StatusRow() {
   // Below the phone status bar (time/battery), never over it; compact row
   // in layout flow so it cannot cover screen content either.
   return (
-    <View style={{ flexDirection: "row", flexWrap: "nowrap", gap: 6, paddingHorizontal: 8, paddingTop: insets.top + 4, paddingBottom: 4 }}>
+    <View style={{ flexDirection: "row", flexWrap: "nowrap", gap: 6, paddingHorizontal: 8, paddingTop: insets.top + 4, paddingBottom: 4, backgroundColor: "#F9F8F6" }}>
       <DriveSyncIndicator />
       <SupabaseSyncStatus />
     </View>
@@ -138,7 +137,7 @@ export default function RootLayout() {
   return (
     <ErrorBoundary>
       <DatabaseBootstrap>
-        <GestureHandlerRootView style={{ flex: 1 }}>
+        <GestureHandlerRootView style={{ flex: 1, backgroundColor: "#F9F8F6" }}>
         <SafeAreaProvider>
           <ThemeProvider>
             <QueryClientProvider client={queryClient}>
@@ -146,7 +145,7 @@ export default function RootLayout() {
                 <AuthProvider>
                   <ToastProvider>
                     <LowStockAlertBootstrap />
-                    <StatusBar style="dark" />
+                    <StatusBar barStyle="dark-content" translucent backgroundColor="transparent" />
                     <StatusRow />
                     <SupabaseChangeApprovalAlert />
                     <AppUpdatePrompt />
