@@ -616,14 +616,15 @@ export function canEditNotePage(
       && String(user.email).toLowerCase() === String(page.createdByEmail).toLowerCase());
   return !!mine;
 }
-/** Review/follow-up history: only admin or the record creator may delete. */
+/** Records only their creator/adder, or admin, may delete: reviews and
+ * every note kind (note pages, follow-up notes, legacy visit notes). */
 export function canDeleteHistoryRecord(
   user: { id?: string; email?: string; role?: string } | null | undefined,
   record: { kind?: string; createdBy?: string; createdByEmail?: string } | null | undefined,
 ): boolean {
   if (!user || !record) return false;
   if (String(user.role || "").toLowerCase() === "admin") return true;
-  if (record.kind !== "review" && record.kind !== "followup") return false;
+  if (!["review", "followup", "note_page", "visit_note", "admission_note"].includes(String(record.kind || ""))) return false;
   const mine = (user.id && record.createdBy && user.id === record.createdBy)
     || (user.email && record.createdByEmail
       && String(user.email).trim().toLowerCase() === String(record.createdByEmail).trim().toLowerCase());

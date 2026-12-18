@@ -892,7 +892,13 @@ export function setDeletePermission(input: {
 
 /** Soft-delete a department history record; admin/approved only. */
 export function deleteDeptRecord(recordId: string, user: DeptUser) {
-  if (!userCanDelete(user)) {
+  const record = getDeptRecord(recordId);
+  if (record && ["review", "followup", "note_page", "visit_note"].includes(record.kind)) {
+    // Reviews and all notes: creator/adder or admin only, even here.
+    if (!canDeleteHistoryRecord(user, record)) {
+      throw new Error("Only admin or the person who created this record can delete it.");
+    }
+  } else if (!userCanDelete(user)) {
     throw new Error("Only admin can delete patient record/history. Ask admin to approve delete permission for you.");
   }
   initializeDatabase();
@@ -994,9 +1000,9 @@ export function deleteDischarge(dischargeId: string, user: DeptUser) {
 export function deletePatientHistory(recordId: string, user: DeptUser) {
   const record = getDeptRecord(recordId);
   if (!record) throw new Error("History record not found.");
-  if (record.kind === "review" || record.kind === "followup") {
+  if (["review", "followup", "note_page", "visit_note"].includes(record.kind)) {
     if (!canDeleteHistoryRecord(user, record)) {
-      throw new Error("Only admin or the person who created this " + (record.kind === "review" ? "review" : "follow-up") + " can delete it.");
+      throw new Error("Only admin or the person who created this " + (record.kind === "review" ? "review" : "note") + " can delete it.");
     }
   } else {
     requireDelete(user);
@@ -1194,19 +1200,16 @@ export function deleteNotePage(id: string, user: DeptUser) {
     const [, admissionId, category] = id.split(":");
     const admission = getDeptRecord(admissionId);
     if (!admission) throw new Error("Note page not found.");
-    if (!canEditNotePage(user, admission) && String(user.role).toLowerCase() !== "admin") {
-      throw new Error("Only the doctor who wrote this note page, or admin, can delete it.");
+    if (!canDeleteHistoryRecord(user, { ...admission, kind: "admission_note" })) {
+      throw new Error("Only admin or the person who added this note can delete it.");
     }
     updateAdmissionSection(admissionId, category === "preop" ? "preOp" : "postOp", "", user, []);
     return { deleted: "note_page" };
   }
   const page = getDeptRecord(id);
   if (!page || !["note_page", "followup", "visit_note"].includes(page.kind)) throw new Error("Note page not found.");
-  const allowed = page.kind === "followup"
-    ? canDeleteHistoryRecord(user, page)
-    : canEditNotePage(user, page);
-  if (!allowed) {
-    throw new Error("Only the doctor who wrote this note page, or admin, can delete it.");
+  if (!canDeleteHistoryRecord(user, page)) {
+    throw new Error("Only admin or the person who added this note can delete it.");
   }
   softDeleteDept(id, user);
   return { deleted: "note_page" };

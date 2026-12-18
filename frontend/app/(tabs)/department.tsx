@@ -17,13 +17,13 @@ import { PrimaryButton } from "@/src/components/PrimaryButton";
 import { EmptyState } from "@/src/components/EmptyState";
 import { useToast } from "@/src/components/toast";
 import { fontFamily, fontSize, makeStyles, radius, spacing, useTheme } from "@/src/theme";
-import { parseQrPayload, qrPayload, isToday, qrScanAction, validateFormDate, todayIso, type NotificationCategory } from "@/src/department/dept-logic";
+import { parseQrPayload, qrPayload, isToday, qrScanAction, validateFormDate, todayIso, canDeleteHistoryRecord, type NotificationCategory } from "@/src/department/dept-logic";
 import {
   admitPatient, ensureQrPool, findDcByCode, findQrByCode, getNotificationPrefs, getEmailPrefs,
   listAdmissions, listDeptRecords, listNotificationsFor, listPatientsForDepartment,
   listPendingReviews, listQrPool, markNotificationsRead, setNotificationPrefs,
   completeDeptEntry, createOutdoorPatient, deleteApprovedEmails, listDepartmentUsers,
-  setDeletePermission, deleteAdmission, deleteDischarge, userCanDelete, operationNoteUndonePatientIds,
+  setDeletePermission, deleteAdmission, deleteDischarge, userCanDelete, operationNoteUndonePatientIds, deletePatientHistory,
   type DeptPatient, type DeptUser, type QrPoolItem,
 } from "@/src/department/dept-store";
 import { QrView, qrHtmlTable, escapeHtmlText } from "@/src/department/qr-view";
@@ -330,6 +330,20 @@ export default function DepartmentScreen() {
                   <Text style={styles.cardMeta}>
                     For {String(r.payload.doctorName || r.payload.doctorEmail || "doctor")} · requested by {r.createdByName} · {formatWhen(r.createdAt)}
                   </Text>
+                  {canDeleteHistoryRecord(deptUser, r) && (
+                    <Pressable testID="dept-review-delete" accessibilityLabel="Delete review"
+                      style={{ flexDirection: "row", alignItems: "center", gap: 6, alignSelf: "flex-start", marginTop: 8, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 14, borderWidth: 1, borderColor: "#E5B4B0" }}
+                      onPress={() => Alert.alert("Delete review?", `${r.title} — ${String(r.payload.patientName || "")}`, [
+                        { text: "Cancel", style: "cancel" },
+                        { text: "Delete", style: "destructive", onPress: () => {
+                          try { deletePatientHistory(r.id, deptUser); toast("Review deleted.", "success"); reload(); }
+                          catch (e: any) { toast(String(e?.message || "Delete failed."), "error"); }
+                        } },
+                      ])}>
+                      <Ionicons name="trash-outline" size={18} color="#B3261E" />
+                      <Text style={{ color: "#B3261E", fontSize: 13, fontWeight: "600" }}>Delete review</Text>
+                    </Pressable>
+                  )}
                 </Pressable>
               ))}
           </>
