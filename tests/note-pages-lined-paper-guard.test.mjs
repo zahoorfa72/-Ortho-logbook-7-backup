@@ -11,12 +11,11 @@ test("note pages lined paper directly at top, swipe only, no prev/next or extra 
   assert.doesNotMatch(src, /"Note Pages", "Reviews"/, "no duplicate Note Pages section");
 });
 
-test("typing directly on note page lines, pen same page", () => {
-  assert.match(src, /note-page-typed-lines/);
-  assert.match(src, /lineHeight: NOTE_LINE_H/);
+test("handwriting only on outside paper, typing converts to strokes", () => {
+  assert.match(src, /note-page-paper/);
+  assert.match(src, /note-page-type-to-handwriting/);
   assert.match(src, /<StrokeView strokes=\{pen\}/);
-  assert.match(src, /onBlur=\{save\}/);
-  assert.match(src, /New page — type or write with pen directly on the lines/);
+  assert.doesNotMatch(src, /note-page-typed-lines/);
 });
 
 test("keyboard avoidance wraps whole file incl note page", () => {

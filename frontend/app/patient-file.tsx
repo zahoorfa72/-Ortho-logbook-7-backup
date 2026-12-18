@@ -1,6 +1,6 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Alert, Image, Pressable, ScrollView, Text, TextInput, View,
+  Alert, Image, PanResponder, Pressable, ScrollView, Text, TextInput, View,
 } from "react-native";
 import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -17,7 +17,7 @@ import { SideMenu, SideMenuButton } from "@/src/components/SideMenu";
 import { EmptyState } from "@/src/components/EmptyState";
 import { useToast } from "@/src/components/toast";
 import { fontFamily, fontSize, makeStyles, radius, spacing, useTheme } from "@/src/theme";
-import { canAddNotePage, canEditNotePage, clampPageIndex, pageIndexFromSwipe, followUpHasContent, qrPayload, REVIEW_TYPES, dosageIsActive, validateFormDate, todayIso, DC_CARD_SIZES, emailStatusLabel, type DcCardSize, type Stroke } from "@/src/department/dept-logic";
+import { canAddNotePage, canEditNotePage, clampPageIndex, mapFingerPoint, notePageIndexAfterSave, pageIndexFromSwipe, textToHandwritingStrokes, followUpHasContent, qrPayload, REVIEW_TYPES, dosageIsActive, validateFormDate, todayIso, DC_CARD_SIZES, emailStatusLabel, type DcCardSize, type Stroke } from "@/src/department/dept-logic";
 import { PenField, StrokeView } from "@/src/components/PenPad";
 import { ZoomableImageViewer } from "@/src/components/ZoomableImageViewer";
 import {
@@ -462,17 +462,20 @@ function Notes({ patient, notes, user, onChanged }: any) {
   );
 }
 
-/** Lined note paper at the top of the patient file. Everyone reads the
- * pages directly on open and swipes to the next page (no Previous/Next
- * buttons). Doctor/admin type directly on the ruled lines of the page
- * itself — typed text and pen handwriting share the same page — and the
- * last swipe page is a blank new page. Staff read only. */
+/** Note pages directly outside at the top of the patient file: ONE
+ * full-width lined paper page is visible, swipe for the next page, the
+ * last page is blank for a new note. Saving a page opens the next blank
+ * page. The page shows HANDWRITING ONLY — typed text is converted to
+ * cursive handwriting strokes and the typed words never show on the page.
+ * No inner pen box/button/preview inside the paper. */
 function LinedNotePages({ patient, pages, user, onChanged }: any) {
   const styles = useStyles();
-  const toast = useToast();
   const [pageIndex, setPageIndex] = useState(0);
   const [pageWidth, setPageWidth] = useState(320);
+  const [writing, setWriting] = useState(false);
   const [viewer, setViewer] = useState<{ images: string[]; index: number } | null>(null);
+  const pagerRef = useRef<ScrollView>(null);
+  const advanceAfterSave = useRef(false);
   const canAdd = canAddNotePage(user.role);
   const total = pages.length + (canAdd ? 1 : 0);
   const current = clampPageIndex(pageIndex, Math.max(total, 1));
@@ -481,29 +484,39 @@ function LinedNotePages({ patient, pages, user, onChanged }: any) {
     const indexes: number[] = Array.isArray(page.payload.imageIndexes) ? page.payload.imageIndexes : [];
     return uris.map((uri, i) => (patient.photos || []).includes(uri) ? uri : (patient.photos || [])[indexes[i]] || uri).filter(Boolean);
   };
+  // Save a new page -> automatically open the next blank page.
+  useEffect(() => {
+    if (!advanceAfterSave.current) return;
+    advanceAfterSave.current = false;
+    const next = notePageIndexAfterSave(pages.length, canAdd);
+    setPageIndex(next);
+    pagerRef.current?.scrollTo({ x: next * pageWidth, animated: true });
+  }, [pages.length, canAdd, pageWidth]);
   if (!total) return (
     <View style={{ gap: spacing.sm, marginBottom: spacing.md }} testID="note-pages-top">
-      <Text style={styles.sectionTitle}>Note Pages</Text>
       <Text style={styles.meta}>No note pages yet. Only doctor and admin can add note pages.</Text>
     </View>
   );
   return (
     <View style={{ gap: spacing.sm, marginBottom: spacing.md }} testID="note-pages-top">
-      <Text style={styles.sectionTitle}>Note Pages</Text>
-      <ScrollView horizontal pagingEnabled showsHorizontalScrollIndicator={false} nestedScrollEnabled
+      <ScrollView ref={pagerRef} horizontal pagingEnabled showsHorizontalScrollIndicator={false} nestedScrollEnabled
+        scrollEnabled={!writing}
         testID="note-pages-pager" keyboardShouldPersistTaps="handled"
         onLayout={(e) => setPageWidth(e.nativeEvent.layout.width)}
         onMomentumScrollEnd={(e) => setPageIndex(pageIndexFromSwipe(e.nativeEvent.contentOffset.x, pageWidth, total))}>
         {pages.map((page: DeptRecord) => (
-          <View key={page.id} style={{ width: pageWidth, paddingRight: spacing.sm }}>
-            <LinedNotePage patient={patient} page={page} user={user} width={pageWidth - spacing.sm}
-              images={pageImages(page)} onChanged={onChanged} onZoom={(images: string[], index: number) => setViewer({ images, index })} />
+          <View key={page.id} style={{ width: pageWidth }}>
+            <LinedNotePage patient={patient} page={page} user={user} width={pageWidth}
+              images={pageImages(page)} onChanged={onChanged} onWritingChange={setWriting}
+              onZoom={(images: string[], index: number) => setViewer({ images, index })} />
           </View>
         ))}
         {canAdd && (
-          <View key="new-note-page" style={{ width: pageWidth, paddingRight: spacing.sm }}>
-            <LinedNotePage patient={patient} page={null} user={user} width={pageWidth - spacing.sm}
-              images={[]} onChanged={onChanged} onZoom={(images: string[], index: number) => setViewer({ images, index })} />
+          <View key="new-note-page" style={{ width: pageWidth }}>
+            <LinedNotePage patient={patient} page={null} user={user} width={pageWidth}
+              images={[]} onWritingChange={setWriting}
+              onChanged={() => { advanceAfterSave.current = true; onChanged(); }}
+              onZoom={(images: string[], index: number) => setViewer({ images, index })} />
           </View>
         )}
       </ScrollView>
@@ -520,16 +533,90 @@ function LinedNotePages({ patient, pages, user, onChanged }: any) {
 }
 
 const NOTE_LINE_H = 28;
-function LinedNotePage({ patient, page, user, width, images, onChanged, onZoom }: any) {
+const NOTE_PAGE_H = NOTE_LINE_H * 10;
+function LinedNotePage({ patient, page, user, width, images, onChanged, onZoom, onWritingChange }: any) {
   const styles = useStyles();
   const toast = useToast();
   const isNew = !page;
   const editable = isNew ? canAddNotePage(user.role) : canEditNotePage(user, page);
-  const [text, setText] = useState(isNew ? "" : String(page.payload.text || ""));
-  const [pen, setPen] = useState<Stroke[]>(isNew ? [] : (Array.isArray(page.payload.penStrokes) ? page.payload.penStrokes : []));
+  const userKey = user.email || user.id || user.name || "user";
+  // Handwriting only: legacy typed text is converted to cursive strokes
+  // for display; the typed words themselves never render on the page.
+  const initialPen = useMemo<Stroke[]>(() => {
+    if (isNew) return [];
+    const pen: Stroke[] = Array.isArray(page.payload.penStrokes) ? page.payload.penStrokes : [];
+    const legacyText = String(page.payload.text || "").trim();
+    if (!legacyText) return pen;
+    const maxY = pen.flat().reduce((m: number, pt: any) => Math.max(m, pt.y), 0);
+    const converted = textToHandwritingStrokes(legacyText, page.createdByEmail || userKey,
+      { startY: pen.length ? Math.min(0.8, maxY + 0.06) : 0.018 });
+    return [...pen, ...converted];
+  }, [isNew, page, userKey]);
+  const [pen, setPen] = useState<Stroke[]>(initialPen);
+  const [mode, setMode] = useState<"read" | "pen" | "type">("read");
+  const [draft, setDraft] = useState("");
   const [extraImages, setExtraImages] = useState<string[]>([]);
-  const dirty = isNew ? (!!text.trim() || pen.length > 0 || extraImages.length > 0)
-    : (text !== String(page.payload.text || "") || pen !== page.payload.penStrokes || extraImages.length > 0);
+  const basePenRef = useRef<Stroke[]>(initialPen);
+  const paperRef = useRef<View>(null);
+  const originRef = useRef<{ x: number; y: number } | null>(null);
+  const gestureRef = useRef<{ fx: number; fy: number; ax: number; ay: number } | null>(null);
+  const modeRef = useRef(mode); modeRef.current = mode;
+  const dirty = JSON.stringify(pen) !== JSON.stringify(initialPen) || extraImages.length > 0;
+
+  // Keyboard typing converts LIVE to cursive handwriting on the same page.
+  const onDraftChange = (value: string) => {
+    setDraft(value);
+    const base = basePenRef.current;
+    const maxY = base.flat().reduce((m: number, pt: any) => Math.max(m, pt.y), 0);
+    const converted = value.trim()
+      ? textToHandwritingStrokes(value, userKey, { startY: base.length ? Math.min(0.8, maxY + 0.06) : 0.018 })
+      : [];
+    setPen([...base, ...converted]);
+  };
+  const finishTyping = () => { basePenRef.current = pen; setDraft(""); setMode("read"); };
+
+  const measurePaper = () => {
+    paperRef.current?.measureInWindow((x, y) => { originRef.current = { x, y }; });
+  };
+  const touchPoint = (event: any) => {
+    const o = originRef.current;
+    if (o) return { x: event.nativeEvent.pageX - o.x, y: event.nativeEvent.pageY - o.y };
+    return { x: event.nativeEvent.locationX, y: event.nativeEvent.locationY };
+  };
+  // Write with finger directly on the outside paper (pen mode). Ink starts
+  // where the finger touches; page coordinates only, never locationX/Y of
+  // a ruled line child (that caused the vertical-spike bug).
+  const pan = useMemo(() => PanResponder.create({
+    onStartShouldSetPanResponder: () => modeRef.current === "pen",
+    onMoveShouldSetPanResponder: () => modeRef.current === "pen",
+    onPanResponderGrant: (event) => {
+      measurePaper();
+      onWritingChange?.(true);
+      const tp = touchPoint(event);
+      const anchor = {
+        x: Math.max(0.005, Math.min(0.995, tp.x / Math.max(1, width))),
+        y: Math.max(0.005, Math.min(0.995, tp.y / NOTE_PAGE_H)),
+      };
+      gestureRef.current = { fx: tp.x, fy: tp.y, ax: anchor.x, ay: anchor.y };
+      setPen((prev) => [...prev, [anchor]]);
+    },
+    onPanResponderMove: (event) => {
+      const g = gestureRef.current; if (!g) return;
+      const point = mapFingerPoint({ x: g.ax, y: g.ay }, { x: g.fx, y: g.fy },
+        touchPoint(event), { width, height: NOTE_PAGE_H }, 0.8);
+      setPen((prev) => {
+        if (!prev.length) return [[point]];
+        const last = prev[prev.length - 1];
+        const prevPoint = last[last.length - 1];
+        if (Math.hypot(point.x - prevPoint.x, point.y - prevPoint.y) < 0.0012) return prev;
+        return [...prev.slice(0, -1), [...last, point]];
+      });
+    },
+    onPanResponderRelease: () => { gestureRef.current = null; onWritingChange?.(false); },
+    onPanResponderTerminate: () => { gestureRef.current = null; onWritingChange?.(false); },
+    onPanResponderTerminationRequest: () => false,
+  }), [width, onWritingChange]);
+
   const save = () => {
     if (!editable || !dirty) return;
     try {
@@ -540,10 +627,12 @@ function LinedNotePage({ patient, page, user, width, images, onChanged, onZoom }
         const idx = (patient.photos || []).indexOf(uri);
         indexes.push(idx >= 0 ? idx : (patient.photos || []).length + indexes.length);
       }
-      if (isNew) addNotePage({ patient, title: "", text, penStrokes: pen, imageUris: allUris, imageIndexes: indexes, user });
-      else updateNotePage({ id: page.id, title: page.title, text, penStrokes: pen, imageUris: allUris, imageIndexes: indexes, user });
-      toast("Note page saved.", "success");
-      setExtraImages([]);
+      // Handwriting only is saved/shown: typed draft already became strokes.
+      if (isNew) addNotePage({ patient, title: "", text: "", penStrokes: pen, imageUris: allUris, imageIndexes: indexes, user });
+      else updateNotePage({ id: page.id, title: page.title, text: "", penStrokes: pen, imageUris: allUris, imageIndexes: indexes, user });
+      toast(isNew ? "Note page saved. New blank page open." : "Note page saved.", "success");
+      setExtraImages([]); setDraft(""); setMode("read");
+      basePenRef.current = pen;
       onChanged();
     } catch (e: any) { toast(String(e?.message || "Note page could not be saved."), "error"); }
   };
@@ -554,23 +643,28 @@ function LinedNotePage({ patient, page, user, width, images, onChanged, onZoom }
     if (!picked.canceled && picked.assets?.[0]?.uri) setExtraImages((prev) => [...prev, picked.assets[0].uri]);
   };
   const shownImages = [...images, ...extraImages];
+  const iconBtn = (active: boolean) => ({
+    padding: 10, borderRadius: 22, backgroundColor: active ? "#DCE9DE" : "transparent",
+  });
   return (
-    <View style={{ backgroundColor: "#FFFDF4", borderWidth: 1, borderColor: "#D8DEC9", borderRadius: 14, padding: spacing.md, gap: spacing.sm }} testID={isNew ? "note-page-new" : "note-page-lined"}>
-      <Text style={styles.meta}>{isNew ? "New page — type or write with pen directly on the lines" : `${page.title} · ${page.createdByName} (${page.createdByRole}) · ${formatWhen(page.createdAt)}`}</Text>
-      <View style={{ height: NOTE_LINE_H * 10, position: "relative" }}>
+    <View style={{ gap: spacing.sm }} testID={isNew ? "note-page-new" : "note-page-lined"}>
+      <Text style={styles.meta}>
+        {isNew ? "New note page — pen or type, handwriting shows on the page"
+          : `${page.createdByName} (${page.createdByRole}) · ${formatWhen(page.createdAt)}`}
+      </Text>
+      <View ref={paperRef} onLayout={measurePaper} testID="note-page-paper"
+        style={{ height: NOTE_PAGE_H, backgroundColor: "#FFFDF4", borderWidth: 1, borderColor: "#D8DEC9", borderRadius: 10, overflow: "hidden" }}
+        {...pan.panHandlers}>
         {Array.from({ length: 10 }).map((_, i) => (
           <View key={i} pointerEvents="none" style={{ position: "absolute", left: 0, right: 0, top: (i + 1) * NOTE_LINE_H - 1, height: 1, backgroundColor: "#CFE0D2" }} />
         ))}
         <View pointerEvents="none" style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: 0 }}>
-          <StrokeView strokes={pen} width={Math.max(200, width - spacing.md * 2)} height={NOTE_LINE_H * 10} />
+          <StrokeView strokes={pen} width={width} height={NOTE_PAGE_H} fill />
         </View>
-        {editable ? (
-          <TextInput value={text} onChangeText={setText} onBlur={save} multiline
-            testID="note-page-typed-lines" placeholder="Type here on the note page lines…"
-            placeholderTextColor="#8A978C"
-            style={{ flex: 1, fontSize: 17, lineHeight: NOTE_LINE_H, paddingTop: 2, paddingBottom: 0, textAlignVertical: "top", color: "#1E2A22", backgroundColor: "transparent" }} />
-        ) : (
-          <Text style={{ fontSize: 17, lineHeight: NOTE_LINE_H, color: "#1E2A22" }}>{text || " "}</Text>
+        {!pen.length && (
+          <Text pointerEvents="none" style={{ position: "absolute", left: spacing.md, top: 4, color: "#8A978C", fontSize: 15 }}>
+            {editable ? "Tap pen to write, or keyboard to type — handwriting appears here" : "Blank note page"}
+          </Text>
         )}
       </View>
       {shownImages.length > 0 && (
@@ -582,20 +676,41 @@ function LinedNotePage({ patient, page, user, width, images, onChanged, onZoom }
           ))}
         </View>
       )}
+      {editable && mode === "type" && (
+        <TextInput value={draft} onChangeText={onDraftChange} autoFocus multiline
+          testID="note-page-type-to-handwriting"
+          placeholder="Type here — it becomes your handwriting on the page above…"
+          placeholderTextColor="#8A978C" returnKeyType="done" onSubmitEditing={finishTyping}
+          style={{ borderWidth: 1, borderColor: "#C9D4CC", borderRadius: 12, padding: spacing.md, fontSize: 16, color: "#1E2A22", backgroundColor: "#FFFFFF" }} />
+      )}
       {editable && (
         <View style={{ flexDirection: "row", gap: spacing.sm, alignItems: "center" }}>
-          <View style={{ flex: 1 }}><PenField label="Note page pen writing" strokes={pen} onChange={setPen} onText={setText} testID="note-page-pen" /></View>
-          <Pressable testID="note-page-add-image" onPress={pickImage} accessibilityLabel="Add image in note page" style={{ padding: 10 }}>
+          <Pressable testID="note-page-pen-mode" accessibilityLabel="Write with pen on note page"
+            style={iconBtn(mode === "pen")} onPress={() => setMode(mode === "pen" ? "read" : "pen")}>
+            <Ionicons name="create-outline" size={26} color="#2F5D46" />
+          </Pressable>
+          <Pressable testID="note-page-type-mode" accessibilityLabel="Type to convert to handwriting"
+            style={iconBtn(mode === "type")} onPress={() => { if (mode === "type") finishTyping(); else { basePenRef.current = pen; setMode("type"); } }}>
+            <Ionicons name="keypad-outline" size={26} color="#2F5D46" />
+          </Pressable>
+          {mode === "pen" && pen.length > 0 && (
+            <Pressable testID="note-page-undo" accessibilityLabel="Undo last stroke" style={iconBtn(false)}
+              onPress={() => setPen((prev) => prev.slice(0, -1))}>
+              <Ionicons name="arrow-undo-outline" size={24} color="#2F5D46" />
+            </Pressable>
+          )}
+          <Pressable testID="note-page-add-image" onPress={pickImage} accessibilityLabel="Add image in note page" style={iconBtn(false)}>
             <Ionicons name="image-outline" size={26} color="#2F5D46" />
           </Pressable>
+          <View style={{ flex: 1 }} />
           {dirty && (
-            <Pressable testID="note-page-save" onPress={save} accessibilityLabel="Save note page" style={{ padding: 10 }}>
-              <Ionicons name="checkmark-circle" size={30} color="#2F5D46" />
+            <Pressable testID="note-page-save" onPress={save} accessibilityLabel="Save note page" style={iconBtn(false)}>
+              <Ionicons name="checkmark-circle" size={32} color="#2F5D46" />
             </Pressable>
           )}
           {!isNew && (
-            <Pressable testID="note-page-delete" accessibilityLabel="Delete note page" style={{ padding: 10 }}
-              onPress={() => Alert.alert("Delete note page?", page.title, [
+            <Pressable testID="note-page-delete" accessibilityLabel="Delete note page" style={iconBtn(false)}
+              onPress={() => Alert.alert("Delete note page?", "This note page will be deleted.", [
                 { text: "Cancel", style: "cancel" },
                 { text: "Delete", style: "destructive", onPress: () => {
                   try { deleteNotePage(page.id, user); toast("Note page deleted.", "success"); onChanged(); }

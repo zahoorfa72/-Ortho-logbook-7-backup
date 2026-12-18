@@ -13,15 +13,18 @@ import { useAuth } from "@/src/auth/AuthContext";
 export type { Stroke };
 
 /** Renders pen strokes as connected smooth line segments (never dots). */
-export function StrokeView({ strokes, width, height, color, yOffset = 0 }: {
+export function StrokeView({ strokes, width, height, color, yOffset = 0, fill = false }: {
   strokes: Stroke[]; width: number; height: number; color?: string; yOffset?: number;
+  /** fill: strokes were captured on this exact page box, render edge to
+   * edge (note paper) instead of letterboxing to the pen canvas ratio. */
+  fill?: boolean;
 }) {
   const { colors } = useTheme();
   const ink = color || colors.onSurface;
   const segments = useMemo(() => {
     // Uniform scale only: preview boxes (320x200) must not squash writing
     // that was captured on the 360x380 canvas.
-    const box = penRenderBox(width, height);
+    const box = fill ? { width, height, offsetX: 0, offsetY: 0 } : penRenderBox(width, height);
     const out: { key: string; left: number; top: number; length: number; angle: number }[] = [];
     (strokes || []).forEach((stroke, si) => {
       const raw = (stroke || []).map((pt) => ({ x: pt.x, y: pt.y - yOffset })).filter((pt) => pt.y > -0.2 && pt.y < 1.2);
