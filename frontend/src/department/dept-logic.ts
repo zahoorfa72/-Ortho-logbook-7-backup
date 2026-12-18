@@ -484,42 +484,120 @@ const LETTER_STROKES: Record<string, number[][][]> = {
   "/":[[[.85,0],[.15,1]]], "(": [[[ .7,0],[.35,.5],[.7,1]]], ")":[[[.3,0],[.65,.5],[.3,1]]],
   ":":[[[.5,.3],[.5,.35]],[[.5,.75],[.5,.8]]], "+":[[[.5,.15],[.5,.85]],[[.15,.5],[.85,.5]]],
   "%":[[[.15,.15],[.4,.15],[.4,.4],[.15,.4],[.15,.15]],[[.85,0],[.15,1]],[[.6,.6],[.85,.6],[.85,.85],[.6,.85],[.6,.6]]],
+
+  // Lowercase cursive: baseline y=1, x-height top y~0.45, ascenders y~0,
+  // descenders y~1.4. Entry/exit near the baseline so letters connect.
+  a:[[[.78,.48],[.38,.42],[.14,.62],[.2,.88],[.52,1],[.78,.9],[.8,.45],[.8,1]]],
+  b:[[[.28,0],[.2,.55],[.22,1],[.28,.62],[.62,.45],[.86,.62],[.8,.9],[.45,1],[.22,.94]]],
+  c:[[[.86,.55],[.55,.42],[.2,.55],[.15,.85],[.5,1],[.86,.92]]],
+  d:[[[.78,.48],[.38,.42],[.14,.62],[.2,.88],[.52,1],[.78,.9],[.84,0],[.82,1]]],
+  e:[[[.16,.68],[.82,.6],[.72,.45],[.3,.48],[.16,.75],[.42,.98],[.86,.9]]],
+  f:[[[.78,.1],[.48,0],[.36,.35],[.32,1]],[[.12,.45],[.62,.42]]],
+  g:[[[.8,.48],[.38,.42],[.14,.62],[.2,.88],[.52,1],[.8,.9],[.84,.45],[.82,1.22],[.52,1.45],[.16,1.3]]],
+  h:[[[.26,0],[.2,1],[.24,.6],[.56,.45],[.84,.58],[.84,1]]],
+  i:[[[.45,.45],[.4,1]],[[.5,.2],[.54,.25]]],
+  j:[[[.62,.45],[.56,1.12],[.32,1.42],[.1,1.28]],[[.66,.2],[.7,.25]]],
+  k:[[[.26,0],[.2,1]],[[.82,.45],[.3,.75],[.86,1]]],
+  l:[[[.58,0],[.32,.45],[.3,.9],[.58,1],[.86,.92]]],
+  m:[[[.14,.45],[.14,1],[.18,.6],[.46,.45],[.64,.6],[.64,1],[.68,.6],[.92,.48],[1,.66],[1,1]]],
+  n:[[[.16,.45],[.16,1],[.2,.6],[.56,.45],[.84,.6],[.84,1]]],
+  o:[[[.52,.42],[.86,.55],[.84,.88],[.46,1],[.16,.85],[.2,.55],[.52,.42]]],
+  p:[[[.26,.45],[.22,1.4],[.27,.65],[.64,.45],[.9,.62],[.84,.9],[.46,1],[.26,.92]]],
+  q:[[[.8,.48],[.38,.42],[.14,.62],[.2,.88],[.52,1],[.8,.9],[.84,.45],[.84,1.32],[.62,1.45]]],
+  r:[[[.2,.45],[.18,1],[.24,.62],[.56,.45],[.86,.52]]],
+  s:[[[.84,.55],[.46,.42],[.18,.6],[.52,.78],[.84,.88],[.46,1],[.16,.92]]],
+  t:[[[.46,.14],[.4,.9],[.64,1],[.86,.92]],[[.12,.45],[.8,.42]]],
+  u:[[[.18,.45],[.2,.88],[.52,1],[.82,.85],[.84,.45],[.84,1]]],
+  v:[[[.12,.45],[.46,1],[.86,.45]]],
+  w:[[[.04,.45],[.28,1],[.52,.55],[.76,1],[.98,.45]]],
+  x:[[[.16,.45],[.86,1]],[[.86,.45],[.16,1]]],
+  y:[[[.16,.45],[.2,.88],[.54,1],[.84,.82],[.84,.45],[.74,1.14],[.42,1.45],[.14,1.3]]],
+  z:[[[.16,.45],[.86,.45],[.2,1],[.9,1]]],
 };
 
-/** Type -> pen: render typed text as this user's handwriting strokes. */
-export function textToHandwritingStrokes(text: string, userKey: string): Stroke[] {
+/** Smooth a template polyline (Catmull-Rom) so converted letters curve
+ * like real handwriting instead of straight block segments. */
+function smoothTemplate(pts: number[][]): number[][] {
+  if (pts.length < 3) return pts;
+  const out: number[][] = [pts[0]];
+  for (let i = 0; i < pts.length - 1; i += 1) {
+    const p0 = pts[Math.max(0, i - 1)]; const p1 = pts[i];
+    const p2 = pts[i + 1]; const p3 = pts[Math.min(pts.length - 1, i + 2)];
+    for (let t = 0.25; t < 1; t += 0.25) {
+      const t2 = t * t; const t3 = t2 * t;
+      out.push([0, 1].map((k) => 0.5 * ((2 * p1[k]) + (-p0[k] + p2[k]) * t
+        + (2 * p0[k] - 5 * p1[k] + 4 * p2[k] - p3[k]) * t2
+        + (-p0[k] + 3 * p1[k] - 3 * p2[k] + p3[k]) * t3)));
+    }
+    out.push(p2);
+  }
+  return out;
+}
+
+const LETTER_WIDTH: Record<string, number> = { i: 0.55, j: 0.6, l: 0.65, m: 1.4, w: 1.35, f: 0.8, r: 0.85, t: 0.85, I: 0.6, M: 1.3, W: 1.35 };
+
+/** Type -> pen: render typed text as this user's real-looking cursive
+ * handwriting: connected lowercase letters, ascenders/descenders, curved
+ * strokes, per-letter size and baseline variation, per-user slant/spacing.
+ * Only these strokes are shown on a note page — never the typed text. */
+export function textToHandwritingStrokes(
+  text: string, userKey: string, options?: { startY?: number },
+): Stroke[] {
   const style = handwritingStyleForUser(userKey);
   const words = String(text || "").replace(/\s+/g, " ").trim().split(" ").filter(Boolean);
   const strokes: Stroke[] = [];
-  let cx = 0.03; let cy = 0.018;
-  // Natural note size on the ruled lines (LINE_H 0.085 in PenPad): many
-  // words per page, never huge block capitals filling the page.
-  // Canvas is ~360x380px: x is normalized by width, y by height, so a
-  // square letter needs charW > charH in normalized units or it renders
-  // squashed/unreadable (screenshot "What happened to you"). Advance
-  // 0.040*360=14px per letter, height 0.05*380=19px: readable proportions.
-  const charW = 0.034 * style.spacing; const charH = 0.05; const lineH = 0.085;
+  let cx = 0.03; let cy = Math.max(0.012, options?.startY ?? 0.018);
+  // Canvas ~360x380: cap height 0.05*380=19px, x-height ~10px, advance
+  // ~13px/letter: readable, many words per page, never block capitals.
+  const charW = 0.031 * style.spacing; const charH = 0.047; const lineH = 0.088;
   let rng = style.seed || 1;
   const jitter = () => { rng = (Math.imul(rng, 1103515245) + 12345) >>> 0; return ((rng >> 8) & 255) / 255 - 0.5; };
+  const advanceOf = (ch: string) => charW * (LETTER_WIDTH[ch] || 1) * 1.16;
   for (const word of words) {
-    const wordW = word.length * charW * 1.18;
+    const wordW = [...word].reduce((sum, ch) => sum + advanceOf(ch), 0);
     if (cx + wordW > 0.97 && cx > 0.04) { cx = 0.03; cy += lineH; }
-    if (cy > 0.9) break;
-    for (const rawCh of word) { const ch = rawCh.toUpperCase(); const lower = rawCh !== ch;
-      const templates = LETTER_STROKES[ch];
+    if (cy > 0.88) break;
+    let prevExit: { x: number; y: number } | null = null;
+    for (const rawCh of word) {
+      const templates = LETTER_STROKES[rawCh] || LETTER_STROKES[rawCh.toUpperCase()];
+      const adv = advanceOf(rawCh);
       if (templates) {
-        for (const tpl of templates) {
-          strokes.push(tpl.map(([x, y]) => ({
-            x: Math.max(0, Math.min(1, cx + x * charW + (1 - y) * style.slant * charW + jitter() * 0.0018)),
-            y: Math.max(0, Math.min(1, cy + (lower ? charH * 0.28 : 0) + y * charH * (lower ? 0.72 : 1) + jitter() * 0.0012)),
-          })));
+        const sizeY = 0.94 + Math.abs(jitter()) * 0.14;
+        const sizeX = 0.94 + Math.abs(jitter()) * 0.12;
+        const baseWobble = jitter() * 0.004;
+        const mapPt = ([x, y]: number[]) => ({
+          x: Math.max(0, Math.min(1, cx + x * charW * sizeX + (1 - y) * style.slant * charW + jitter() * 0.0012)),
+          y: Math.max(0, Math.min(1, cy + baseWobble + y * charH * sizeY + jitter() * 0.0009)),
+        });
+        // Cursive connector from previous letter exit to this entry.
+        const entry = mapPt(templates[0][0]);
+        if (prevExit) {
+          const mid = { x: (prevExit.x + entry.x) / 2, y: Math.max(prevExit.y, entry.y) + charH * 0.12 };
+          strokes.push([prevExit, mid, entry]);
         }
+        let exit: { x: number; y: number } | null = null;
+        for (const tpl of templates) {
+          const pts = smoothTemplate(tpl).map(mapPt);
+          strokes.push(pts);
+          // Dots (i/j) and cross strokes (t/f) are not the letter exit.
+          const isDotOrCross = tpl.length <= 2 && Math.max(...tpl.map((p) => p[1])) < 0.5;
+          if (!isDotOrCross) exit = pts[pts.length - 1];
+        }
+        // Capitals ending mid-height connect from the baseline, like a pen lift-down.
+        prevExit = exit && exit.y < cy + charH * 0.8 ? { x: exit.x, y: cy + charH } : exit;
+      } else {
+        prevExit = null;
       }
-      cx += charW * 1.18;
+      cx += adv;
     }
-    cx += charW * 0.9;
+    cx += charW * 0.95;
   }
   return strokes;
+}
+
+/** After saving a new note page the pager opens the next blank page. */
+export function notePageIndexAfterSave(savedPageCount: number, canAdd: boolean): number {
+  return Math.max(0, savedPageCount - 1 + (canAdd ? 1 : 0));
 }
 
 // ---------------------------------------------------------- note pages
