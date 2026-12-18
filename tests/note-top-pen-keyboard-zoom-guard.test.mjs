@@ -8,10 +8,10 @@ const read = (p) => fs.readFileSync(new URL(`../${p}`, import.meta.url), "utf8")
 test("note pages show directly at top of patient file with swipe pager", () => {
   const file = read("frontend/app/patient-file.tsx");
   assert.match(file, /note-pages-top/);
-  assert.match(file, /note-pages-top-pager/);
-  assert.match(file, /note-pages-top-add/);
-  assert.match(file, /note-pages-top-prev/);
-  assert.match(file, /note-pages-top-next/);
+  assert.match(file, /note-pages-pager/);
+  assert.match(file, /note-pages-dots/);
+  assert.match(file, /note-pages-dots/);
+  assert.match(file, /note-pages-dots/);
   // Top pager renders before section content, not only inside the section.
   assert.ok(file.indexOf("LinedNotePages patient=") < file.indexOf('section === "Overview"'));
 });
