@@ -6,7 +6,7 @@ import Ionicons from "@react-native-vector-icons/ionicons";
 
 import { PrimaryButton } from "@/src/components/PrimaryButton";
 import { fontFamily, fontSize, makeStyles, radius, spacing, useTheme } from "@/src/theme";
-import { filterStrokePoints, mapFingerPoint, penRenderBox, strokeSegmentGeometry, textToHandwritingStrokes, type Stroke } from "@/src/department/dept-logic";
+import { eraseStrokesNear, filterStrokePoints, mapFingerPoint, penRenderBox, strokeSegmentGeometry, textToHandwritingStrokes, type Stroke } from "@/src/department/dept-logic";
 import { penStrokesToText } from "@/src/department/pen-ocr";
 import { useAuth } from "@/src/auth/AuthContext";
 
@@ -81,11 +81,15 @@ export function PenPadModal({ visible, title, initial, onDone, onClose, onText }
   // words fit, but ink never teleports/clips (old cursor model bug).
   const WRITE_SCALE = 0.65; const LINE_H = 0.085;
   const gesture = useRef<{ fx: number; fy: number; ax: number; ay: number } | null>(null);
-  const [box, setBox] = useState(() => ({ width: Math.max(200, width - spacing.lg * 2), height: 380 }));
+  const [box, setBox] = useState(() => ({ width: Math.max(200, width - 32), height: 520 }));
   const boxRef = useRef(box);
   const canvasRef = useRef<View>(null);
   const originRef = useRef<{ x: number; y: number } | null>(null);
   const [writing, setWriting] = useState(false);
+  const [tool, setTool] = useState<"pen" | "eraser">("pen");
+  const toolRef = useRef(tool); toolRef.current = tool;
+  // Same lined paper as note pages, full mobile screen height.
+  const canvasH = Math.max(420, height - insets.top - insets.bottom - 300);
   const measureCanvas = () => {
     canvasRef.current?.measureInWindow((x, y, w, h) => {
       if (w > 0 && h > 0) {
@@ -115,9 +119,11 @@ export function PenPadModal({ visible, title, initial, onDone, onClose, onText }
       const tp = touchPoint(event);
       const anchor = { x: Math.max(0.005, Math.min(0.995, tp.x / Math.max(1, b.width))), y: Math.max(0.005, Math.min(0.995, tp.y / Math.max(1, b.height))) };
       gesture.current = { fx: tp.x, fy: tp.y, ax: anchor.x, ay: anchor.y };
-      setStrokes((prev) => [...prev, [anchor]]);
+      if (toolRef.current === "eraser") setStrokes((prev) => eraseStrokesNear(prev, anchor));
+      else setStrokes((prev) => [...prev, [anchor]]);
     },
     onPanResponderMove: (event) => {
+      if (toolRef.current === "eraser") { const tp2 = touchPoint(event); setStrokes((prev) => eraseStrokesNear(prev, { x: tp2.x / Math.max(1, boxRef.current.width), y: tp2.y / Math.max(1, boxRef.current.height) })); return; }
       const g = gesture.current; if (!g) return;
       const point = mapFingerPoint({ x: g.ax, y: g.ay }, { x: g.fx, y: g.fy }, touchPoint(event), boxRef.current, WRITE_SCALE);
       setStrokes((prev) => {
@@ -133,45 +139,68 @@ export function PenPadModal({ visible, title, initial, onDone, onClose, onText }
     onPanResponderTerminationRequest: () => false,
   }), []);
 
+  const iconBtn = (active: boolean) => ({ padding: 8, borderRadius: 18, backgroundColor: active ? "#DCE9DE" : "#E7EFE8" });
+  const today = new Date().toISOString().slice(0, 10);
   return (
     <Modal visible={visible} animationType="slide" onRequestClose={onClose} statusBarTranslucent>
-      <KeyboardAwareScrollView bottomOffset={90} scrollEnabled={!writing} keyboardShouldPersistTaps="handled" contentContainerStyle={[styles.page, { paddingTop: insets.top + spacing.md, paddingBottom: insets.bottom + spacing.xl }]}>
-        <Text style={styles.title}>{title}</Text>
-        <Text style={styles.help}>Write with finger on the page — ink starts where your finger touches and writes smaller, so many words fit on the ruled lines.</Text>
+      <KeyboardAwareScrollView bottomOffset={90} extraKeyboardSpace={16} scrollEnabled={!writing} keyboardShouldPersistTaps="handled" contentContainerStyle={[styles.page, { paddingTop: insets.top + spacing.md, paddingBottom: insets.bottom + spacing.lg }]}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }} testID="penpad-fullscreen-header">
+          <Pressable testID="penpad-close" accessibilityLabel="Close full screen writing" onPress={onClose} style={iconBtn(false)}>
+            <Ionicons name="close" size={22} color="#2F5D46" />
+          </Pressable>
+          <Text style={[styles.title, { flex: 1 }]}>{title}</Text>
+          <Pressable testID="penpad-done" accessibilityLabel="Save pen writing" onPress={() => onDone(strokes)}
+            style={{ padding: 8, borderRadius: 18, backgroundColor: "#2F5D46" }}>
+            <Ionicons name="checkmark" size={22} color="#fff" />
+          </Pressable>
+        </View>
         <View
           ref={canvasRef}
           testID="penpad-fullscreen"
-          style={styles.canvas}
+          style={[styles.canvas, { height: canvasH }]}
           onLayout={measureCanvas}
           {...pan.panHandlers}
         >
-          {Array.from({ length: 12 }).map((_, i) => (
-            <View key={i} pointerEvents="none" style={{ position: "absolute", left: 0, right: 0, top: ((i + 1) * LINE_H - 0.01) * box.height, height: 1, backgroundColor: "#D7E3DA" }} />
+          {Array.from({ length: 10 }).map((_, i) => (
+            <View key={i} pointerEvents="none" style={{ position: "absolute", left: 0, right: 0, top: ((i + 1) / 10) * box.height - 1, height: 1, backgroundColor: "#CFE0D2" }} />
           ))}
-          <StrokeView strokes={strokes} width={box.width} height={box.height} />
+          <View pointerEvents="none" style={{ position: "absolute", left: 34, top: 0, bottom: 0, width: 1, backgroundColor: "#F0C4C4" }} />
+          <StrokeView strokes={strokes} width={box.width} height={box.height} fill color="#1D4ED8" />
+          <View pointerEvents="none" testID="penpad-author-corner"
+            style={{ position: "absolute", top: 4, right: 6, backgroundColor: "rgba(255,253,244,0.88)", borderRadius: 8, paddingHorizontal: 7, paddingVertical: 2 }}>
+            <Text style={{ fontSize: 11, color: "#2F5D46", fontWeight: "600" }}>{user?.name || "Doctor"} · {today}</Text>
+          </View>
         </View>
-        <View style={styles.row}>
-          <View style={{ flex: 1 }}><PrimaryButton title="Clear" variant="secondary" onPress={() => setStrokes([])} /></View>
-          <View style={{ flex: 1 }}><PrimaryButton title="Undo stroke" variant="secondary" onPress={() => setStrokes((p) => p.slice(0, -1))} /></View>
-        </View>
-        <View style={styles.row}>
-          <View style={{ flex: 1 }}><PrimaryButton title={converting ? "Converting…" : "Convert pen to type"} variant="secondary" onPress={async () => {
+        <View style={{ flexDirection: "row", gap: 4, alignItems: "center" }} testID="penpad-toolbar">
+          <Pressable testID="penpad-pen" accessibilityLabel="Pen" style={iconBtn(tool === "pen")} onPress={() => setTool("pen")}>
+            <Ionicons name="create-outline" size={22} color="#2F5D46" /></Pressable>
+          <Pressable testID="penpad-eraser" accessibilityLabel="Eraser" style={iconBtn(tool === "eraser")} onPress={() => setTool("eraser")}>
+            <Ionicons name="bandage-outline" size={22} color="#2F5D46" /></Pressable>
+          <Pressable testID="penpad-undo" accessibilityLabel="Undo last stroke" style={iconBtn(false)} onPress={() => setStrokes((p) => p.slice(0, -1))}>
+            <Ionicons name="arrow-undo-outline" size={22} color="#2F5D46" /></Pressable>
+          <Pressable testID="penpad-clear" accessibilityLabel="Clear page" style={iconBtn(false)} onPress={() => setStrokes([])}>
+            <Ionicons name="trash-outline" size={22} color="#2F5D46" /></Pressable>
+          <Pressable testID="penpad-pen-to-type" accessibilityLabel="Convert pen to type" style={iconBtn(false)} onPress={async () => {
             setConverting(true); setConvertError("");
             try { const text = await penStrokesToText(strokes.map((st) => filterStrokePoints(st))); setConverted(text); onText?.(text); }
             catch (e: any) { setConvertError(String(e?.message || "Could not read handwriting.")); }
             finally { setConverting(false); }
-          }} /></View>
-          <View style={{ flex: 1 }}><PrimaryButton title="Convert type to my handwriting" variant="secondary" onPress={() => {
-            if (!typed.trim()) { setConvertError("Type text below first, then convert to handwriting."); return; }
-            setStrokes(textToHandwritingStrokes(typed, user?.email || user?.id || user?.name || "user")); setConverted("Handwriting preview is on the page above. Tap Done to attach.");
-            setConvertError("");
-          }} /></View>
+          }}>
+            <Ionicons name="text-outline" size={22} color="#2F5D46" /></Pressable>
+          <View style={{ flex: 1 }} />
+          {converting && <Text style={styles.help}>Converting…</Text>}
         </View>
-        <TextInput value={typed} onChangeText={setTyped} placeholder="Type here to convert into your handwriting…" placeholderTextColor="#6B7A6E" style={styles.typeBox} />
+        <View style={{ flexDirection: "row", gap: spacing.sm }}>
+          <TextInput value={typed} onChangeText={setTyped} placeholder="Type here — becomes handwriting…" placeholderTextColor="#6B7A6E" style={[styles.typeBox, { flex: 1 }]} />
+          <Pressable testID="penpad-type-to-hand" accessibilityLabel="Convert type to my handwriting" style={iconBtn(false)} onPress={() => {
+            if (!typed.trim()) { setConvertError("Type text first, then convert to handwriting."); return; }
+            setStrokes(textToHandwritingStrokes(typed, user?.email || user?.id || user?.name || "user"));
+            setConverted(""); setConvertError("");
+          }}>
+            <Ionicons name="checkmark-done-outline" size={22} color="#2F5D46" /></Pressable>
+        </View>
         {!!converted && <TextInput value={converted} onChangeText={(t) => { setConverted(t); onText?.(t); }} multiline style={styles.typeBox} placeholder="Converted text (editable)" placeholderTextColor="#6B7A6E" />}
         {!!convertError && <Text style={styles.error}>{convertError}</Text>}
-        <PrimaryButton title="Done — attach pen writing" testID="penpad-done" onPress={() => onDone(strokes)} />
-        <PrimaryButton title="Cancel" variant="secondary" onPress={onClose} />
       </KeyboardAwareScrollView>
     </Modal>
   );
@@ -219,12 +248,13 @@ export function PenField({ label, strokes, onChange, testID, onText }: {
 }
 
 const useStyles = makeStyles((colors) => ({
-  page: { flexGrow: 1, backgroundColor: colors.surfaceSecondary, paddingHorizontal: spacing.lg, gap: spacing.md },
+  page: { flexGrow: 1, backgroundColor: "#F4F6F1", paddingHorizontal: 16, gap: spacing.sm },
   title: { fontFamily: fontFamily.bold, fontSize: fontSize.xl, color: colors.onSurface },
   help: { fontFamily: fontFamily.regular, fontSize: fontSize.base, color: colors.muted },
   canvas: {
-    height: 380, backgroundColor: "#FFFFFF", borderWidth: 1, borderColor: colors.borderStrong,
-    borderRadius: radius.md, overflow: "hidden",
+    backgroundColor: "#FFFDF4", borderWidth: 1, borderColor: "#D8DEC9",
+    borderRadius: 12, overflow: "hidden",
+    shadowColor: "#334155", shadowOpacity: 0.14, shadowRadius: 10, shadowOffset: { width: 0, height: 4 }, elevation: 4,
   },
   row: { flexDirection: "row", gap: spacing.md },
   penButton: {
@@ -236,7 +266,7 @@ const useStyles = makeStyles((colors) => ({
   typeBox: { borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingHorizontal: spacing.md, paddingVertical: spacing.sm, backgroundColor: colors.surface, color: colors.onSurface, fontFamily: fontFamily.regular, fontSize: fontSize.base },
   error: { fontFamily: fontFamily.regular, fontSize: fontSize.sm, color: colors.error || colors.muted },
   preview: {
-    height: 200, backgroundColor: "#FFFFFF", borderWidth: 1, borderColor: colors.border,
+    height: 200, backgroundColor: "#FFFDF4", borderWidth: 1, borderColor: "#D8DEC9",
     borderRadius: radius.md, overflow: "hidden", alignItems: "center",
   },
 }));
