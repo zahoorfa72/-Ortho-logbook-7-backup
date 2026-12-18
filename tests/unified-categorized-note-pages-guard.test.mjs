@@ -31,7 +31,7 @@ test("one pager only, legacy mapped in place, category saved, badges on cards",(
  const file=read("frontend/app/patient-file.tsx"), store=read("frontend/src/department/dept-store.ts");
  assert.doesNotMatch(file,/function FollowUps|function FollowUpPaper|function OpSection|function Notes\(|New follow-up/);
  assert.match(file,/listUnifiedNotePages\(patientId\)/);
- assert.match(file,/filterNotePagesByCategory\(data\.notePages, noteCategoryForSection\(section\)\)/);
+ assert.match(file,/filterNotePagesByCategory\(allPages, selectedCategory\)/);
  assert.match(file,/note-category-selector/); assert.match(file,/note-page-category-label/);
  assert.match(file,/operation-note-undone-badge/);
  assert.match(store,/export function listUnifiedNotePages/);

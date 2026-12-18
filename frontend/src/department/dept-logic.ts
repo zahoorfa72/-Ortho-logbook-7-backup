@@ -708,6 +708,18 @@ export function notePageHasContent(page: { payload?: any; summary?: string } | n
     || (Array.isArray(payload.strokes) && payload.strokes.length > 0)
     || (Array.isArray(payload.imageUris) && payload.imageUris.length > 0);
 }
+/** Operation note done: written text/pen counts; an IMAGE alone does NOT
+ * mark it done unless doctor/admin explicitly checked "Mark operation
+ * note done" (payload.operationNoteDone === true) when adding the image. */
+export function operationNotePageDone(page: { payload?: any; summary?: string } | null | undefined): boolean {
+  if (!page) return false;
+  const payload = page.payload || {};
+  if (String(payload.text || page.summary || "").trim()) return true;
+  if ((Array.isArray(payload.penStrokes) && payload.penStrokes.length > 0)
+    || (Array.isArray(payload.strokes) && payload.strokes.length > 0)) return true;
+  return payload.operationNoteDone === true
+    && Array.isArray(payload.imageUris) && payload.imageUris.length > 0;
+}
 /**
  * "Operation note undone": procedure is done (logbook procedure recorded
  * or an operation entry marked done/completed) but no Operation Note page
@@ -733,7 +745,7 @@ export function operationNoteUndone(input: {
   if (!procedureDone) return false;
   if (String(input.legacyPostOp || "").trim()) return false;
   const written = (input.notePages || []).some(
-    (page) => noteCategoryForRecord(page) === "operation" && notePageHasContent(page),
+    (page) => noteCategoryForRecord(page) === "operation" && operationNotePageDone(page),
   );
   return !written;
 }

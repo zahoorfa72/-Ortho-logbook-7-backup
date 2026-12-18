@@ -1103,7 +1103,7 @@ export function operationNoteUndonePatientIds(role: string | null | undefined): 
 export function addNotePage(input: {
   patient: DeptPatient; title?: string; text: string; penStrokes?: any[];
   imageUris?: string[]; imageIndexes?: number[]; typeStyle?: string; startLine?: number;
-  noteCategory?: string; nextFollowUpDate?: string; user: DeptUser;
+  noteCategory?: string; nextFollowUpDate?: string; operationNoteDone?: boolean; user: DeptUser;
 }): DeptRecord {
   if (!canAddNotePage(input.user.role)) {
     throw new Error("Only doctor and admin can add note pages. Staff can view note pages.");
@@ -1130,6 +1130,7 @@ export function addNotePage(input: {
       imageIndexes: input.imageIndexes || [],
       typeStyle: input.typeStyle || "hand", startLine: input.startLine || 0,
       nextFollowUpDate: input.nextFollowUpDate || "",
+      operationNoteDone: noteCategory === "operation" && input.operationNoteDone === true,
       patientName: input.patient.name,
       mrNo: input.patient.mrNo,
     },
@@ -1146,7 +1147,7 @@ function isRecordCreator(user: DeptUser, record: DeptRecord): boolean {
 export function updateNotePage(input: {
   id: string; title?: string; text: string; penStrokes?: any[];
   imageUris?: string[]; imageIndexes?: number[]; typeStyle?: string; startLine?: number;
-  noteCategory?: string; nextFollowUpDate?: string; user: DeptUser;
+  noteCategory?: string; nextFollowUpDate?: string; operationNoteDone?: boolean; user: DeptUser;
 }): DeptRecord {
   // Legacy admission pre-op/post-op virtual page: write back to admission.
   if (input.id.startsWith("admission-note:")) {
@@ -1176,6 +1177,7 @@ export function updateNotePage(input: {
     imageIndexes: input.imageIndexes ?? page.payload.imageIndexes ?? [],
     typeStyle: input.typeStyle ?? page.payload.typeStyle ?? "hand", startLine: input.startLine ?? page.payload.startLine ?? 0,
     nextFollowUpDate: input.nextFollowUpDate ?? page.payload.nextFollowUpDate ?? "",
+    operationNoteDone: noteCategory === "operation" && (input.operationNoteDone ?? page.payload.operationNoteDone) === true,
     editedAt: nowIso(),
     editedByName: input.user.name,
   };
