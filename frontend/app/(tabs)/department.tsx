@@ -241,94 +241,139 @@ export default function DepartmentScreen() {
       >
         {section === "Dashboard" && (
           <>
-            <Text style={styles.sectionTitle} testID="doctor-shortcuts-title">Doctor shortcuts</Text>
-            <View style={styles.chipWrap} testID="doctor-shortcuts">
+            <View style={styles.proHead}>
+              <Ionicons name="flash-outline" size={18} color={colors.brandPrimary} />
+              <Text style={styles.proHeadTitle} testID="doctor-shortcuts-title">Doctor shortcuts</Text>
+            </View>
+            <View style={styles.shortcutGrid} testID="doctor-shortcuts">
               {[
-                { id: "my-patients", label: `My Patients (${data.searchable.filter((x: any) => x.mine).length})`, icon: "people-outline",
+                { id: "my-patients", label: "My Patients", count: data.searchable.filter((x: any) => x.mine).length, icon: "people-outline",
                   onPress: () => { setMyOnly(true); setSection("Admitted"); } },
-                { id: "reviews-pending", label: `Reviews Pending (${data.today.myReviews.length})`, icon: "fitness-outline",
+                { id: "reviews-pending", label: "Reviews Pending", count: data.today.myReviews.length, icon: "fitness-outline",
                   onPress: () => setSection("Reviews") },
-                { id: "operation-undone", label: `Operation Note Undone (${data.summary.operationNoteUndone})`, icon: "alert-circle-outline",
+                { id: "operation-undone", label: "Operation Note Undone", count: data.summary.operationNoteUndone, icon: "alert-circle-outline",
                   onPress: () => setSection("Operations") },
-                { id: "admit-qr", label: "Admit QR", icon: "qr-code-outline", onPress: startScan },
+                { id: "admit-qr", label: "Admit QR", count: null, icon: "qr-code-outline", onPress: startScan },
               ].map((item) => (
                 <Pressable key={item.id} testID={`shortcut-${item.id}`} onPress={item.onPress}
-                  style={[styles.chip, bigButtons && { paddingHorizontal: 22, paddingVertical: 16, minHeight: 60 }]}>
-                  <Text style={[styles.chipText, bigButtons && { fontSize: 17 }]}>{item.label}</Text>
+                  style={[styles.shortcutCard, bigButtons && { minHeight: 76, paddingVertical: 16 }]}>
+                  <View style={styles.shortcutIcon}>
+                    <Ionicons name={item.icon as any} size={bigButtons ? 26 : 20} color={colors.brandPrimary} />
+                  </View>
+                  <Text style={[styles.shortcutLabel, bigButtons && { fontSize: 16 }]} numberOfLines={2}>{item.label}</Text>
+                  {item.count !== null && <Text style={styles.shortcutCount}>{item.count}</Text>}
                 </Pressable>
               ))}
             </View>
-            <View style={styles.card} testID="daily-summary">
-              <Text style={styles.cardTitle}>Today summary</Text>
-              <Text style={styles.cardBody}>
-                Admitted {data.summary.admitted} · Operated {data.summary.operated} · Operation note undone {data.summary.operationNoteUndone} · Pending reviews {data.summary.pendingReviews}
-              </Text>
-              <Text style={styles.cardMeta} testID="offline-first-note">
-                Offline first: write anywhere without internet. Notes save on this phone and sync + Drive-backup automatically when online — watch the sync pill at top.
+            <View style={styles.summaryStrip} testID="daily-summary">
+              {[
+                { label: "Admitted", value: data.summary.admitted, icon: "bed-outline" },
+                { label: "Operated", value: data.summary.operated, icon: "pulse-outline" },
+                { label: "Note undone", value: data.summary.operationNoteUndone, icon: "document-text-outline" },
+                { label: "Reviews", value: data.summary.pendingReviews, icon: "fitness-outline" },
+              ].map((item) => (
+                <View key={item.label} style={styles.summaryItem}>
+                  <Ionicons name={item.icon as any} size={17} color={colors.brandPrimary} />
+                  <Text style={styles.summaryValue}>{item.value}</Text>
+                  <Text style={styles.summaryLabel} numberOfLines={1}>{item.label}</Text>
+                </View>
+              ))}
+            </View>
+            <View style={styles.offlineRow}>
+              <Ionicons name="cloud-offline-outline" size={16} color={colors.brandPrimary} />
+              <Text style={styles.offlineText} testID="offline-first-note">
+                Offline first — write anywhere; sync + Drive backup automatic when online.
               </Text>
             </View>
-            <Text style={styles.sectionTitle}>Today for me</Text>
-            <View testID="today-list">
+            <View style={styles.proHead}>
+              <Ionicons name="today-outline" size={18} color={colors.brandPrimary} />
+              <Text style={styles.proHeadTitle}>Today for me</Text>
+            </View>
+            <View style={styles.todayCard} testID="today-list">
               {data.today.myReviews.map((r: any) => (
-                <Pressable key={r.id} style={styles.card} onPress={() => openPatientFile(r.patientId)}>
-                  <Text style={styles.cardTitle}>Review: {r.title} — {String(r.payload.patientName || "")}</Text>
-                  <Text style={styles.cardMeta}>For {String(r.payload.doctorName || r.payload.doctorEmail || "")} · {formatWhen(r.createdAt)}</Text>
+                <Pressable key={r.id} style={styles.todayRow} onPress={() => openPatientFile(r.patientId)}>
+                  <Ionicons name="fitness-outline" size={18} color={colors.brandPrimary} />
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.todayTitle} numberOfLines={1}>Review: {r.title} — {String(r.payload.patientName || "")}</Text>
+                    <Text style={styles.cardMeta} numberOfLines={1}>For {String(r.payload.doctorName || r.payload.doctorEmail || "")} · {formatWhen(r.createdAt)}</Text>
+                  </View>
+                  <Ionicons name="chevron-forward" size={16} color={colors.muted} />
                 </Pressable>
               ))}
               {data.today.followUpsDueToday.map((r: any) => (
-                <Pressable key={r.id} style={styles.card} onPress={() => openPatientFile(r.patientId)}>
-                  <Text style={styles.cardTitle}>Follow-up due: {String(r.payload.patientName || "")} · MR {String(r.payload.mrNo || "")}</Text>
+                <Pressable key={r.id} style={styles.todayRow} onPress={() => openPatientFile(r.patientId)}>
+                  <Ionicons name="calendar-outline" size={18} color={colors.brandPrimary} />
+                  <Text style={[styles.todayTitle, { flex: 1 }]} numberOfLines={1}>Follow-up due: {String(r.payload.patientName || "")} · MR {String(r.payload.mrNo || "")}</Text>
+                  <Ionicons name="chevron-forward" size={16} color={colors.muted} />
                 </Pressable>
               ))}
               {data.today.dischargesToday.map((a: any) => (
-                <Pressable key={a.id} style={styles.card} onPress={() => openPatientFile(a.patientId, String(a.payload.dischargeId || ""))}>
-                  <Text style={styles.cardTitle}>Discharged today: {String(a.payload.patientName || "")} · MR {String(a.payload.mrNo || "")}</Text>
+                <Pressable key={a.id} style={styles.todayRow} onPress={() => openPatientFile(a.patientId, String(a.payload.dischargeId || ""))}>
+                  <Ionicons name="exit-outline" size={18} color={colors.brandPrimary} />
+                  <Text style={[styles.todayTitle, { flex: 1 }]} numberOfLines={1}>Discharged today: {String(a.payload.patientName || "")} · MR {String(a.payload.mrNo || "")}</Text>
+                  <Ionicons name="chevron-forward" size={16} color={colors.muted} />
                 </Pressable>
               ))}
               {!data.today.myReviews.length && !data.today.followUpsDueToday.length && !data.today.dischargesToday.length && (
                 <Text style={styles.help}>No reviews, follow-ups due, or discharges for today.</Text>
               )}
               {data.summary.operationNoteUndone > 0 && (
-                <Pressable style={styles.card} onPress={() => setSection("Operations")}>
-                  <Text style={styles.cardTitle}>{data.summary.operationNoteUndone} operation note(s) undone — tap to open Operations</Text>
+                <Pressable style={styles.todayRow} onPress={() => setSection("Operations")}>
+                  <Ionicons name="alert-circle-outline" size={18} color={colors.error} />
+                  <Text style={[styles.todayTitle, { flex: 1 }]} numberOfLines={1}>{data.summary.operationNoteUndone} operation note(s) undone</Text>
+                  <Ionicons name="chevron-forward" size={16} color={colors.muted} />
                 </Pressable>
               )}
             </View>
-            <Field label="Search everything (name, MR, bed, ward, diagnosis, procedure)"
-              value={globalSearch} onChangeText={setGlobalSearch} placeholder="e.g. Azeema, 1614, Bed 12, femur"
-              testID="search-everything" />
-            {!!globalSearch.trim() && (
-              <View testID="search-everything-results">
-                {searchEverything(data.searchable, globalSearch).slice(0, 20).map((patient: any) => (
-                  <Pressable key={patient.id} style={styles.card} onPress={() => openPatientFile(patient.id)}>
-                    <Text style={styles.cardTitle}>{patient.name} · MR {patient.mrNo}</Text>
-                    <Text style={styles.cardMeta}>
-                      {[patient.ward, patient.bed ? `Bed ${patient.bed}` : "", patient.diagnosis, patient.procedure].filter(Boolean).join(" · ")}
-                    </Text>
-                    {data.operationNoteUndoneIds.has(patient.id) && <OperationNoteUndoneBadge />}
-                  </Pressable>
-                ))}
-                {searchEverything(data.searchable, globalSearch).length === 0 && (
-                  <Text style={styles.help}>No patient found for this search.</Text>
-                )}
+            <View style={styles.searchCard}>
+              <View style={styles.proHead}>
+                <Ionicons name="search-outline" size={18} color={colors.brandPrimary} />
+                <Text style={styles.proHeadTitle}>Search everything</Text>
               </View>
-            )}
-            <View style={styles.toggleRow}>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.cardTitle}>Big glove-friendly buttons</Text>
-                <Text style={styles.cardMeta}>Larger shortcut buttons for ward / OT gloves</Text>
-              </View>
-              <Switch testID="big-buttons-toggle" value={bigButtons} onValueChange={setBigButtons}
-                trackColor={{ false: colors.border, true: colors.brandPrimary }} />
+              <Field label="Name, MR, bed, ward, diagnosis, procedure"
+                value={globalSearch} onChangeText={setGlobalSearch} placeholder="e.g. Azeema, 1614, Bed 12, femur"
+                testID="search-everything" />
+              {!!globalSearch.trim() && (
+                <View testID="search-everything-results">
+                  {searchEverything(data.searchable, globalSearch).slice(0, 20).map((patient: any) => (
+                    <Pressable key={patient.id} style={styles.todayRow} onPress={() => openPatientFile(patient.id)}>
+                      <Ionicons name="person-outline" size={18} color={colors.brandPrimary} />
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.todayTitle} numberOfLines={1}>{patient.name} · MR {patient.mrNo}</Text>
+                        <Text style={styles.cardMeta} numberOfLines={1}>
+                          {[patient.ward, patient.bed ? `Bed ${patient.bed}` : "", patient.diagnosis, patient.procedure].filter(Boolean).join(" · ")}
+                        </Text>
+                        {data.operationNoteUndoneIds.has(patient.id) && <OperationNoteUndoneBadge />}
+                      </View>
+                      <Ionicons name="chevron-forward" size={16} color={colors.muted} />
+                    </Pressable>
+                  ))}
+                  {searchEverything(data.searchable, globalSearch).length === 0 && (
+                    <Text style={styles.help}>No patient found for this search.</Text>
+                  )}
+                </View>
+              )}
             </View>
-            <View style={styles.toggleRow}>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.cardTitle}>Night-duty dark mode</Text>
-                <Text style={styles.cardMeta}>Dark screen for night duty; follows phone when off</Text>
+            <View style={styles.settingsCard}>
+              <View style={styles.toggleRowCompact}>
+                <Ionicons name="hand-left-outline" size={19} color={colors.brandPrimary} />
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.todayTitle}>Big glove-friendly buttons</Text>
+                  <Text style={styles.cardMeta}>Larger shortcuts for ward / OT gloves</Text>
+                </View>
+                <Switch testID="big-buttons-toggle" value={bigButtons} onValueChange={setBigButtons}
+                  trackColor={{ false: colors.border, true: colors.brandPrimary }} />
               </View>
-              <Switch testID="dark-mode-toggle" value={scheme === "dark"}
-                onValueChange={(value) => { void setPreferredColorScheme(value ? "dark" : null); }}
-                trackColor={{ false: colors.border, true: colors.brandPrimary }} />
+              <View style={styles.toggleRowCompact}>
+                <Ionicons name="moon-outline" size={19} color={colors.brandPrimary} />
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.todayTitle}>Night-duty dark mode</Text>
+                  <Text style={styles.cardMeta}>Dark screen for night duty; follows phone when off</Text>
+                </View>
+                <Switch testID="dark-mode-toggle" value={scheme === "dark"}
+                  onValueChange={(value) => { void setPreferredColorScheme(value ? "dark" : null); }}
+                  trackColor={{ false: colors.border, true: colors.brandPrimary }} />
+              </View>
             </View>
             <View style={styles.grid}>
               <StatCard label="Admitted now" value={data.admitted.length} icon="bed-outline" onPress={() => setSection("Admitted")} />
@@ -952,13 +997,67 @@ const useStyles = makeStyles((colors) => ({
   chipText: { fontFamily: fontFamily.semibold, fontSize: fontSize.base, color: colors.onSurface, lineHeight: 22 },
   chipTextActive: { color: colors.onBrandPrimary },
   content: { padding: spacing.lg, gap: spacing.md },
-  grid: { flexDirection: "row", flexWrap: "wrap", gap: spacing.md },
+  grid: { flexDirection: "row", flexWrap: "wrap", gap: spacing.sm },
   stat: {
-    width: "47%", backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border,
-    borderRadius: radius.md, padding: spacing.lg, gap: spacing.xs,
+    width: "31%", backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border,
+    borderRadius: radius.md, padding: spacing.md, gap: 2,
+    shadowColor: "#334155", shadowOpacity: 0.05, shadowRadius: 5, shadowOffset: { width: 0, height: 2 }, elevation: 1,
   },
-  statValue: { fontFamily: fontFamily.bold, fontSize: fontSize.xxl, color: colors.onSurface },
+  statValue: { fontFamily: fontFamily.bold, fontSize: fontSize.xl, color: colors.onSurface },
   statLabel: { fontFamily: fontFamily.medium, fontSize: fontSize.sm, color: colors.muted },
+  proHead: { flexDirection: "row", alignItems: "center", gap: spacing.sm, marginTop: spacing.sm },
+  proHeadTitle: { fontFamily: fontFamily.bold, fontSize: fontSize.base, color: colors.onSurface },
+  shortcutGrid: { flexDirection: "row", flexWrap: "wrap", gap: spacing.sm },
+  shortcutCard: {
+    width: "48.5%", minHeight: 58, flexDirection: "row", alignItems: "center", gap: spacing.sm,
+    backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border,
+    borderRadius: radius.md, paddingHorizontal: spacing.md, paddingVertical: spacing.sm,
+    shadowColor: "#334155", shadowOpacity: 0.06, shadowRadius: 6, shadowOffset: { width: 0, height: 2 }, elevation: 1,
+  },
+  shortcutIcon: {
+    width: 36, height: 36, borderRadius: 18, alignItems: "center", justifyContent: "center",
+    backgroundColor: colors.surfaceSecondary,
+  },
+  shortcutLabel: { flex: 1, fontFamily: fontFamily.semibold, fontSize: fontSize.sm, color: colors.onSurface, lineHeight: 18 },
+  shortcutCount: {
+    minWidth: 26, textAlign: "center", overflow: "hidden", borderRadius: 13,
+    paddingHorizontal: 7, paddingVertical: 3, backgroundColor: colors.brandPrimary,
+    color: colors.onBrandPrimary, fontFamily: fontFamily.bold, fontSize: fontSize.sm,
+  },
+  summaryStrip: {
+    flexDirection: "row", backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border,
+    borderRadius: radius.md, paddingVertical: spacing.md, paddingHorizontal: spacing.sm,
+    shadowColor: "#334155", shadowOpacity: 0.06, shadowRadius: 6, shadowOffset: { width: 0, height: 2 }, elevation: 1,
+  },
+  summaryItem: { flex: 1, alignItems: "center", gap: 2 },
+  summaryValue: { fontFamily: fontFamily.bold, fontSize: fontSize.lg, color: colors.onSurface },
+  summaryLabel: { fontFamily: fontFamily.medium, fontSize: fontSize.xs, color: colors.muted },
+  offlineRow: { flexDirection: "row", alignItems: "center", gap: spacing.sm, paddingHorizontal: spacing.xs },
+  offlineText: { flex: 1, fontFamily: fontFamily.regular, fontSize: fontSize.sm, color: colors.muted, lineHeight: 18 },
+  todayCard: {
+    backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border,
+    borderRadius: radius.md, paddingHorizontal: spacing.md, paddingVertical: spacing.xs,
+    shadowColor: "#334155", shadowOpacity: 0.06, shadowRadius: 6, shadowOffset: { width: 0, height: 2 }, elevation: 1,
+  },
+  todayRow: {
+    flexDirection: "row", alignItems: "center", gap: spacing.sm,
+    paddingVertical: spacing.sm, borderBottomWidth: 1, borderBottomColor: colors.border,
+  },
+  todayTitle: { fontFamily: fontFamily.semibold, fontSize: fontSize.sm, color: colors.onSurface, lineHeight: 19 },
+  searchCard: {
+    backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border,
+    borderRadius: radius.md, padding: spacing.md, gap: spacing.sm,
+    shadowColor: "#334155", shadowOpacity: 0.06, shadowRadius: 6, shadowOffset: { width: 0, height: 2 }, elevation: 1,
+  },
+  settingsCard: {
+    backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border,
+    borderRadius: radius.md, paddingHorizontal: spacing.md, paddingVertical: spacing.xs,
+    shadowColor: "#334155", shadowOpacity: 0.06, shadowRadius: 6, shadowOffset: { width: 0, height: 2 }, elevation: 1,
+  },
+  toggleRowCompact: {
+    flexDirection: "row", alignItems: "center", gap: spacing.sm,
+    paddingVertical: spacing.sm, borderBottomWidth: 1, borderBottomColor: colors.border,
+  },
   sectionTitle: { fontFamily: fontFamily.bold, fontSize: fontSize.lg, color: colors.onSurface, marginTop: spacing.md },
   help: { fontFamily: fontFamily.regular, fontSize: fontSize.base, color: colors.muted, lineHeight: 20 },
   card: {
