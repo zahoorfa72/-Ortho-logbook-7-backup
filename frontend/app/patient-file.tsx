@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useRef, useState } from "react";
 import {
-  Alert, Image, Pressable, ScrollView, Text, View,
+  Alert, Image, Pressable, ScrollView, Text, TextInput, View,
 } from "react-native";
 import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -30,7 +30,7 @@ import {
 import { QrView, qrHtmlTable, escapeHtmlText } from "@/src/department/qr-view";
 import { processEmailQueue } from "@/src/department/dept-email";
 
-const SECTIONS = ["Overview", "Timeline", "Vitals", "Pre-op", "Post-op", "Follow-up", "Labs", "Notes", "Note Pages", "Reviews", "Dosage", "Orders", "Operations", "DC Card"] as const;
+const SECTIONS = ["Overview", "Timeline", "Vitals", "Pre-op", "Post-op", "Follow-up", "Labs", "Notes", "Reviews", "Dosage", "Orders", "Operations", "DC Card"] as const;
 type Section = (typeof SECTIONS)[number];
 
 export default function PatientFileScreen() {
@@ -92,6 +92,7 @@ export default function PatientFileScreen() {
     <View style={[styles.container, { paddingTop: insets.top + spacing.sm }]}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}><SideMenuButton onPress={() => setSideMenuOpen(true)} /><View style={{ flex: 1 }}><Header title="Digital patient file" /></View></View>
       <SideMenu visible={sideMenuOpen} title="Patient file options" onClose={() => setSideMenuOpen(false)} items={SECTIONS.map((name) => ({ label: name, active: section === name, onPress: () => setSection(name) }))} />
+      <KeyboardAwareScrollView bottomOffset={140} extraKeyboardSpace={24} keyboardShouldPersistTaps="handled" contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 140 }]}>
       <View style={styles.patientHead}>
         <View style={{ flex: 1 }}>
           <Text style={styles.patientName}>{patient.name}</Text>
@@ -109,6 +110,7 @@ export default function PatientFileScreen() {
         ) : null}
       </View>
 
+      <LinedNotePages patient={patient} pages={data.notePages} user={deptUser} onChanged={reload} />
       <View style={styles.menuGrid}>
         {SECTIONS.map((name) => (
           <Pressable key={name} testID={`file-section-${name.toLowerCase().replace(/[^a-z]+/g, "-")}`}
@@ -118,10 +120,6 @@ export default function PatientFileScreen() {
         ))}
       </View>
 
-      <KeyboardAwareScrollView bottomOffset={90} keyboardShouldPersistTaps="handled" contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 140 }]}>
-        {section !== "Note Pages" && (
-          <NotePagesTop patient={patient} pages={data.notePages} user={deptUser} onOpenSection={() => setSection("Note Pages")} />
-        )}
         {section === "Overview" && (
           <Overview
             patient={patient} admission={admission} admissions={data.admissions}
@@ -161,9 +159,6 @@ export default function PatientFileScreen() {
         )}
         {section === "Notes" && (
           <Notes patient={patient} notes={data.notes} user={deptUser} onChanged={reload} />
-        )}
-        {section === "Note Pages" && (
-          <NotePages patient={patient} pages={data.notePages} user={deptUser} onChanged={reload} />
         )}
         {section === "Reviews" && (
           <Reviews patient={patient} reviews={data.reviews} user={deptUser} onChanged={reload} />
@@ -467,213 +462,151 @@ function Notes({ patient, notes, user, onChanged }: any) {
   );
 }
 
-/** Note pages directly at the top of the patient file: visible on open,
- * swipe left/right to change page from here. Add/edit opens the full
- * Note Pages section below. Doctor/admin add; staff view. */
-function NotePagesTop({ patient, pages, user, onOpenSection }: any) {
+/** Lined note paper at the top of the patient file. Everyone reads the
+ * pages directly on open and swipes to the next page (no Previous/Next
+ * buttons). Doctor/admin type directly on the ruled lines of the page
+ * itself — typed text and pen handwriting share the same page — and the
+ * last swipe page is a blank new page. Staff read only. */
+function LinedNotePages({ patient, pages, user, onChanged }: any) {
   const styles = useStyles();
+  const toast = useToast();
   const [pageIndex, setPageIndex] = useState(0);
   const [pageWidth, setPageWidth] = useState(320);
   const [viewer, setViewer] = useState<{ images: string[]; index: number } | null>(null);
-  const pagerRef = useRef<ScrollView>(null);
   const canAdd = canAddNotePage(user.role);
-  const current = clampPageIndex(pageIndex, pages.length);
-  const goPage = (i: number) => { const next = clampPageIndex(i, pages.length); setPageIndex(next); pagerRef.current?.scrollTo({ x: next * pageWidth, animated: true }); };
+  const total = pages.length + (canAdd ? 1 : 0);
+  const current = clampPageIndex(pageIndex, Math.max(total, 1));
   const pageImages = (page: DeptRecord): string[] => {
     const uris: string[] = Array.isArray(page.payload.imageUris) ? page.payload.imageUris : [];
     const indexes: number[] = Array.isArray(page.payload.imageIndexes) ? page.payload.imageIndexes : [];
     return uris.map((uri, i) => (patient.photos || []).includes(uri) ? uri : (patient.photos || [])[indexes[i]] || uri).filter(Boolean);
   };
+  if (!total) return (
+    <View style={{ gap: spacing.sm, marginBottom: spacing.md }} testID="note-pages-top">
+      <Text style={styles.sectionTitle}>Note Pages</Text>
+      <Text style={styles.meta}>No note pages yet. Only doctor and admin can add note pages.</Text>
+    </View>
+  );
   return (
     <View style={{ gap: spacing.sm, marginBottom: spacing.md }} testID="note-pages-top">
-      <View style={{ flexDirection: "row", alignItems: "center", gap: spacing.sm }}>
-        <Text style={[styles.sectionTitle, { flex: 1 }]}>Note Pages{pages.length ? ` (${current + 1} / ${pages.length})` : ""}</Text>
-        {canAdd && <PrimaryButton title="+ Add note page" testID="note-pages-top-add" onPress={onOpenSection} />}
-      </View>
-      {pages.length === 0 ? (
-        <View style={styles.card}>
-          <Text style={styles.body}>{canAdd ? "No note pages yet. Tap + Add note page to write the first page." : "No note pages yet. Only doctor and admin can add note pages."}</Text>
-        </View>
-      ) : (
-        <>
-          <ScrollView
-            ref={pagerRef} horizontal pagingEnabled showsHorizontalScrollIndicator={false}
-            testID="note-pages-top-pager" nestedScrollEnabled
-            onLayout={(e) => setPageWidth(e.nativeEvent.layout.width)}
-            onMomentumScrollEnd={(e) => setPageIndex(pageIndexFromSwipe(e.nativeEvent.contentOffset.x, pageWidth, pages.length))}
-          >
-            {pages.map((page: DeptRecord, i: number) => {
-              const images = pageImages(page);
-              return (
-                <View key={page.id} style={{ width: pageWidth, paddingRight: spacing.sm }}>
-                  <View style={[styles.card, { minHeight: 240 }]}>
-                    <Text style={styles.cardTitle}>{page.title}</Text>
-                    <Text style={styles.meta}>Page {i + 1} of {pages.length} · {page.createdByName} ({page.createdByRole}) · {formatWhen(page.createdAt)} · swipe for next page</Text>
-                    {!!page.payload.text && <Text style={styles.body}>{String(page.payload.text)}</Text>}
-                    <PenPreview strokes={page.payload.penStrokes} />
-                    {images.length > 0 && (
-                      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: spacing.sm }}>
-                        {images.map((uri, imgIdx) => (
-                          <Pressable key={`${uri}-${imgIdx}`} onPress={() => setViewer({ images, index: imgIdx })} accessibilityLabel="Open note image, pinch to zoom">
-                            <Image source={{ uri }} style={styles.photo} resizeMode="cover" />
-                          </Pressable>
-                        ))}
-                      </View>
-                    )}
-                  </View>
-                </View>
-              );
-            })}
-          </ScrollView>
-          <View style={{ flexDirection: "row", gap: spacing.md, alignItems: "center" }}>
-            <View style={{ flex: 1 }}><PrimaryButton title="‹ Previous" variant="secondary" testID="note-pages-top-prev" onPress={() => goPage(current - 1)} /></View>
-            <Text style={styles.meta}>{current + 1} / {pages.length}</Text>
-            <View style={{ flex: 1 }}><PrimaryButton title="Next ›" variant="secondary" testID="note-pages-top-next" onPress={() => goPage(current + 1)} /></View>
+      <Text style={styles.sectionTitle}>Note Pages</Text>
+      <ScrollView horizontal pagingEnabled showsHorizontalScrollIndicator={false} nestedScrollEnabled
+        testID="note-pages-pager" keyboardShouldPersistTaps="handled"
+        onLayout={(e) => setPageWidth(e.nativeEvent.layout.width)}
+        onMomentumScrollEnd={(e) => setPageIndex(pageIndexFromSwipe(e.nativeEvent.contentOffset.x, pageWidth, total))}>
+        {pages.map((page: DeptRecord) => (
+          <View key={page.id} style={{ width: pageWidth, paddingRight: spacing.sm }}>
+            <LinedNotePage patient={patient} page={page} user={user} width={pageWidth - spacing.sm}
+              images={pageImages(page)} onChanged={onChanged} onZoom={(images: string[], index: number) => setViewer({ images, index })} />
           </View>
-        </>
-      )}
+        ))}
+        {canAdd && (
+          <View key="new-note-page" style={{ width: pageWidth, paddingRight: spacing.sm }}>
+            <LinedNotePage patient={patient} page={null} user={user} width={pageWidth - spacing.sm}
+              images={[]} onChanged={onChanged} onZoom={(images: string[], index: number) => setViewer({ images, index })} />
+          </View>
+        )}
+      </ScrollView>
+      <View style={{ flexDirection: "row", justifyContent: "center", gap: 6 }} testID="note-pages-dots">
+        {Array.from({ length: total }).map((_, i) => (
+          <View key={i} style={{ width: i === current ? 18 : 7, height: 7, borderRadius: 4, backgroundColor: i === current ? "#2F5D46" : "#C9D4CC" }} />
+        ))}
+      </View>
+      <Text style={[styles.meta, { textAlign: "center" }]}>{current + 1} / {total} · swipe for next page</Text>
       <ZoomableImageViewer images={viewer?.images || []} index={viewer ? viewer.index : null}
         onIndex={(i) => setViewer((v) => (v ? { ...v, index: i } : v))} onClose={() => setViewer(null)} />
     </View>
   );
 }
 
-function NotePages({ patient, pages, user, onChanged }: any) {
+const NOTE_LINE_H = 28;
+function LinedNotePage({ patient, page, user, width, images, onChanged, onZoom }: any) {
   const styles = useStyles();
   const toast = useToast();
-  const [pageIndex, setPageIndex] = useState(0);
-  const [pageWidth, setPageWidth] = useState(320);
-  const [title, setTitle] = useState("");
-  const [text, setText] = useState("");
-  const [pen, setPen] = useState<Stroke[]>([]);
-  const [imageUris, setImageUris] = useState<string[]>([]);
-  const [editingId, setEditingId] = useState("");
-  const [viewer, setViewer] = useState<{ images: string[]; index: number } | null>(null);
-  const pagerRef = useRef<ScrollView>(null);
-  const goPage = (i: number) => { const next = clampPageIndex(i, pages.length); setPageIndex(next); pagerRef.current?.scrollTo({ x: next * pageWidth, animated: true }); };
-  const canAdd = canAddNotePage(user.role);
-  const current = clampPageIndex(pageIndex, pages.length);
-
-  const pickImage = async () => {
-    const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
-    if (!permission.granted) { toast("Photo permission is needed to add image in note page.", "error"); return; }
-    const picked = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ["images"], quality: 0.9 });
-    if (!picked.canceled && picked.assets?.[0]?.uri) setImageUris((prev) => [...prev, picked.assets[0].uri]);
-  };
-
+  const isNew = !page;
+  const editable = isNew ? canAddNotePage(user.role) : canEditNotePage(user, page);
+  const [text, setText] = useState(isNew ? "" : String(page.payload.text || ""));
+  const [pen, setPen] = useState<Stroke[]>(isNew ? [] : (Array.isArray(page.payload.penStrokes) ? page.payload.penStrokes : []));
+  const [extraImages, setExtraImages] = useState<string[]>([]);
+  const dirty = isNew ? (!!text.trim() || pen.length > 0 || extraImages.length > 0)
+    : (text !== String(page.payload.text || "") || pen !== page.payload.penStrokes || extraImages.length > 0);
   const save = () => {
+    if (!editable || !dirty) return;
     try {
+      const allUris = [...(isNew ? [] : (Array.isArray(page.payload.imageUris) ? page.payload.imageUris : [])), ...extraImages];
       const indexes: number[] = [];
-      for (const uri of imageUris) {
+      for (const uri of allUris) {
         attachPhotoToPatient(patient.id, uri);
         const idx = (patient.photos || []).indexOf(uri);
         indexes.push(idx >= 0 ? idx : (patient.photos || []).length + indexes.length);
       }
-      if (editingId) {
-        updateNotePage({ id: editingId, title, text, penStrokes: pen, imageUris, imageIndexes: indexes, user });
-        toast("Note page updated.", "success");
-      } else {
-        addNotePage({ patient, title, text, penStrokes: pen, imageUris, imageIndexes: indexes, user });
-        toast("Note page added to patient file.", "success");
-      }
-      setTitle(""); setText(""); setPen([]); setImageUris([]); setEditingId("");
+      if (isNew) addNotePage({ patient, title: "", text, penStrokes: pen, imageUris: allUris, imageIndexes: indexes, user });
+      else updateNotePage({ id: page.id, title: page.title, text, penStrokes: pen, imageUris: allUris, imageIndexes: indexes, user });
+      toast("Note page saved.", "success");
+      setExtraImages([]);
       onChanged();
     } catch (e: any) { toast(String(e?.message || "Note page could not be saved."), "error"); }
   };
-
-  const pageImages = (page: DeptRecord): string[] => {
-    const uris: string[] = Array.isArray(page.payload.imageUris) ? page.payload.imageUris : [];
-    const indexes: number[] = Array.isArray(page.payload.imageIndexes) ? page.payload.imageIndexes : [];
-    const resolved = uris.map((uri, i) => (patient.photos || []).includes(uri) ? uri : (patient.photos || [])[indexes[i]] || uri);
-    return resolved.filter(Boolean);
+  const pickImage = async () => {
+    const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!permission.granted) { toast("Photo permission is needed to add image in note page.", "error"); return; }
+    const picked = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ["images"], quality: 0.9 });
+    if (!picked.canceled && picked.assets?.[0]?.uri) setExtraImages((prev) => [...prev, picked.assets[0].uri]);
   };
-
+  const shownImages = [...images, ...extraImages];
   return (
-    <View style={{ gap: spacing.md }}>
-      <Text style={styles.sectionTitle}>Note Pages</Text>
-      <Text style={styles.meta}>Patient file note pages. Swipe left/right to change page, or use Previous / Next. Only doctor and admin can add note pages.</Text>
-      {pages.length === 0
-        ? <EmptyState icon="document-text-outline" title="No note pages yet" subtitle={canAdd ? "Add first note page below." : "Only doctor and admin can add note pages."} />
-        : (
-          <>
-            <ScrollView
-              ref={pagerRef}
-              horizontal pagingEnabled showsHorizontalScrollIndicator={false}
-              testID="note-pages-pager"
-              onLayout={(e) => setPageWidth(e.nativeEvent.layout.width)}
-              onMomentumScrollEnd={(e) => setPageIndex(pageIndexFromSwipe(e.nativeEvent.contentOffset.x, pageWidth, pages.length))}
-            >
-              {pages.map((page: DeptRecord, i: number) => {
-                const images = pageImages(page);
-                const mine = canEditNotePage(user, page);
-                return (
-                  <View key={page.id} style={{ width: pageWidth, paddingRight: spacing.sm }}>
-                    <View style={[styles.card, { minHeight: 420 }]}>
-                      <Text style={styles.cardTitle}>{page.title}</Text>
-                      <Text style={styles.meta}>Page {i + 1} of {pages.length} · {page.createdByName} ({page.createdByRole}) · {formatWhen(page.createdAt)}</Text>
-                      {!!page.payload.text && <Text style={styles.body}>{String(page.payload.text)}</Text>}
-                      <PenPreview strokes={page.payload.penStrokes} />
-                      {images.length > 0 && (
-                        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: spacing.sm }}>
-                          {images.map((uri, imgIdx) => (
-                            <Pressable key={`${uri}-${imgIdx}`} onPress={() => setViewer({ images, index: imgIdx })} accessibilityLabel="Open note image, pinch to zoom">
-                              <Image source={{ uri }} style={styles.photo} resizeMode="cover" />
-                            </Pressable>
-                          ))}
-                        </View>
-                      )}
-                      {images.length > 0 && <Text style={styles.meta}>Tap image to zoom. Image is in patient pictures / Drive PDF; non-admin local copy expires after 15 days, PDF remains.</Text>}
-                      {mine ? (
-                        <>
-                          <PrimaryButton title="Edit this note page" variant="secondary" onPress={() => {
-                            setEditingId(page.id); setTitle(page.title);
-                            setText(String(page.payload.text || ""));
-                            setPen(Array.isArray(page.payload.penStrokes) ? page.payload.penStrokes : []);
-                            setImageUris(Array.isArray(page.payload.imageUris) ? page.payload.imageUris : []);
-                          }} />
-                          <PrimaryButton title="Delete this note page" variant="secondary" onPress={() => Alert.alert("Delete note page?", page.title, [
-                            { text: "Cancel", style: "cancel" },
-                            { text: "Delete", style: "destructive", onPress: () => {
-                              try { deleteNotePage(page.id, user); toast("Note page deleted.", "success"); onChanged(); }
-                              catch (e: any) { toast(String(e?.message || "Delete failed."), "error"); }
-                            } },
-                          ])} />
-                        </>
-                      ) : (
-                        <Text style={styles.meta}>Edit/delete: page author doctor or admin only.</Text>
-                      )}
-                    </View>
-                  </View>
-                );
-              })}
-            </ScrollView>
-            <View style={{ flexDirection: "row", gap: spacing.md, alignItems: "center" }}>
-              <View style={{ flex: 1 }}><PrimaryButton title="‹ Previous page" variant="secondary" testID="note-page-prev" onPress={() => goPage(current - 1)} /></View>
-              <Text style={styles.meta}>{current + 1} / {pages.length}</Text>
-              <View style={{ flex: 1 }}><PrimaryButton title="Next page ›" variant="secondary" testID="note-page-next" onPress={() => goPage(current + 1)} /></View>
-            </View>
-          </>
+    <View style={{ backgroundColor: "#FFFDF4", borderWidth: 1, borderColor: "#D8DEC9", borderRadius: 14, padding: spacing.md, gap: spacing.sm }} testID={isNew ? "note-page-new" : "note-page-lined"}>
+      <Text style={styles.meta}>{isNew ? "New page — type or write with pen directly on the lines" : `${page.title} · ${page.createdByName} (${page.createdByRole}) · ${formatWhen(page.createdAt)}`}</Text>
+      <View style={{ height: NOTE_LINE_H * 10, position: "relative" }}>
+        {Array.from({ length: 10 }).map((_, i) => (
+          <View key={i} pointerEvents="none" style={{ position: "absolute", left: 0, right: 0, top: (i + 1) * NOTE_LINE_H - 1, height: 1, backgroundColor: "#CFE0D2" }} />
+        ))}
+        <View pointerEvents="none" style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: 0 }}>
+          <StrokeView strokes={pen} width={Math.max(200, width - spacing.md * 2)} height={NOTE_LINE_H * 10} />
+        </View>
+        {editable ? (
+          <TextInput value={text} onChangeText={setText} onBlur={save} multiline
+            testID="note-page-typed-lines" placeholder="Type here on the note page lines…"
+            placeholderTextColor="#8A978C"
+            style={{ flex: 1, fontSize: 17, lineHeight: NOTE_LINE_H, paddingTop: 2, paddingBottom: 0, textAlignVertical: "top", color: "#1E2A22", backgroundColor: "transparent" }} />
+        ) : (
+          <Text style={{ fontSize: 17, lineHeight: NOTE_LINE_H, color: "#1E2A22" }}>{text || " "}</Text>
         )}
-      {canAdd ? (
-        <>
-          <Text style={styles.sectionTitle}>{editingId ? "Edit note page" : "Add note page"}</Text>
-          <Field label="Page title (optional)" value={title} onChangeText={setTitle} placeholder="e.g. Ward round note" testID="note-page-title" />
-          <Field label="Note (type)" value={text} onChangeText={setText} multiline style={{ minHeight: 110, textAlignVertical: "top" }} testID="note-page-text" />
-          <PenField label="Note page pen writing" strokes={pen} onChange={setPen} onText={setText} testID="note-page-pen" />
-          <PrimaryButton title={imageUris.length ? `Add another image in note page (${imageUris.length} selected)` : "Add image in note page"} variant="secondary" testID="note-page-add-image" onPress={pickImage} />
-          {imageUris.length > 0 && (
-            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: spacing.sm }}>
-              {imageUris.map((uri, i) => <Image key={`${uri}-${i}`} source={{ uri }} style={styles.photo} resizeMode="cover" />)}
-            </View>
-          )}
-          <PrimaryButton title={editingId ? "Save note page changes" : "Save note page"} testID="note-page-save" onPress={save} />
-          {!!editingId && <PrimaryButton title="Cancel edit" variant="secondary" onPress={() => { setEditingId(""); setTitle(""); setText(""); setPen([]); setImageUris([]); }} />}
-        </>
-      ) : (
-        <Text style={styles.body} testID="note-page-staff-message">Only doctor and admin can add note pages. You can view note pages; ask a doctor or admin to add a note.</Text>
+      </View>
+      {shownImages.length > 0 && (
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: spacing.sm }}>
+          {shownImages.map((uri: string, i: number) => (
+            <Pressable key={`${uri}-${i}`} onPress={() => onZoom(shownImages, i)} accessibilityLabel="Open note image, pinch to zoom">
+              <Image source={{ uri }} style={styles.photo} resizeMode="cover" />
+            </Pressable>
+          ))}
+        </View>
       )}
-      <ZoomableImageViewer images={viewer?.images || []} index={viewer ? viewer.index : null}
-        onIndex={(i) => setViewer((v) => (v ? { ...v, index: i } : v))} onClose={() => setViewer(null)} />
+      {editable && (
+        <View style={{ flexDirection: "row", gap: spacing.sm, alignItems: "center" }}>
+          <View style={{ flex: 1 }}><PenField label="Note page pen writing" strokes={pen} onChange={setPen} onText={setText} testID="note-page-pen" /></View>
+          <Pressable testID="note-page-add-image" onPress={pickImage} accessibilityLabel="Add image in note page" style={{ padding: 10 }}>
+            <Ionicons name="image-outline" size={26} color="#2F5D46" />
+          </Pressable>
+          {dirty && (
+            <Pressable testID="note-page-save" onPress={save} accessibilityLabel="Save note page" style={{ padding: 10 }}>
+              <Ionicons name="checkmark-circle" size={30} color="#2F5D46" />
+            </Pressable>
+          )}
+          {!isNew && (
+            <Pressable testID="note-page-delete" accessibilityLabel="Delete note page" style={{ padding: 10 }}
+              onPress={() => Alert.alert("Delete note page?", page.title, [
+                { text: "Cancel", style: "cancel" },
+                { text: "Delete", style: "destructive", onPress: () => {
+                  try { deleteNotePage(page.id, user); toast("Note page deleted.", "success"); onChanged(); }
+                  catch (e: any) { toast(String(e?.message || "Delete failed."), "error"); }
+                } },
+              ])}>
+              <Ionicons name="trash-outline" size={24} color="#B3261E" />
+            </Pressable>
+          )}
+        </View>
+      )}
     </View>
   );
 }

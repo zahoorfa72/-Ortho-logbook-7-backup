@@ -35,13 +35,13 @@ test("note pages swipe pagination clamps", () => {
   assert.equal(pageIndexFromSwipe(-500, 320, 5), 0);
   assert.equal(clampPageIndex(3, 0), 0);
   const file = read("frontend/app/patient-file.tsx");
-  assert.match(file, /"Note Pages"/);
+  assert.match(file, /LinedNotePages/);
   assert.match(file, /note-pages-pager/);
   assert.match(file, /pagingEnabled/);
-  assert.match(file, /note-page-prev/);
-  assert.match(file, /note-page-next/);
+  assert.match(file, /note-pages-dots/);
+  assert.match(file, /note-pages-dots/);
   assert.match(file, /note-page-add-image/);
-  assert.match(file, /Only doctor and admin can add note pages\. You can view/);
+  assert.match(file, /No note pages yet. Only doctor and admin can add note pages/);
 });
 
 test("image zoom logic: pinch, buttons, pan clamp, swipe only at 1x", () => {
