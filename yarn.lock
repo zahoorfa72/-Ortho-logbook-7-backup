@@ -3450,6 +3450,11 @@ expo-sharing@~57.0.21:
     "@expo/config-types" "^57.0.2"
     "@expo/plist" "^0.8.2"
 
+expo-speech-recognition@56.0.4:
+  version "56.0.4"
+  resolved "https://registry.npmjs.org/expo-speech-recognition/-/expo-speech-recognition-56.0.4.tgz#6e8aad74b32d6e1edb2ded45ca0a1830d6c68217"
+  integrity sha512-6Sh6aeKSG4W81TYfHUL8sgOxO++YrUi5Zhpmu5tiWurm6NP5hFL1SHd6+GbtV7Fyo4Cc35AofR9QxiSROZMJcQ==
+
 expo-splash-screen@57.0.9:
   version "57.0.9"
   resolved "https://registry.npmjs.org/expo-splash-screen/-/expo-splash-screen-57.0.9.tgz#916e23cdfcb1538ba88e091692dedcb36b13b08d"
