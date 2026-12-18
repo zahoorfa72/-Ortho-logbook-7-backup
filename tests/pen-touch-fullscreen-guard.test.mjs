@@ -54,8 +54,8 @@ test("full screen: no black bar, translucent status bar, app background", () => 
 
 test("note pages top, keyboard, zoom wiring still present", () => {
   const file = readFileSync(new URL("../frontend/app/patient-file.tsx", import.meta.url), "utf8");
-  assert.match(file, /NotePagesTop/);
-  assert.match(file, /KeyboardAwareScrollView bottomOffset=\{90\}/);
+  assert.match(file, /LinedNotePages/);
+  assert.match(file, /KeyboardAwareScrollView bottomOffset=\{140\}/);
   const zoom = readFileSync(new URL("../frontend/src/components/ZoomableImageViewer.tsx", import.meta.url), "utf8");
   assert.match(zoom, /scaleRef\.current > 1\.02/);
 });

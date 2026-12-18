@@ -38,7 +38,7 @@ test("note pages swipe pagination clamps", () => {
   assert.match(file, /"Note Pages"/);
   assert.match(file, /note-pages-pager/);
   assert.match(file, /pagingEnabled/);
-  assert.match(file, /note-page-prev/);
+  assert.match(file, /note-pages-dots/);
   assert.match(file, /note-page-next/);
   assert.match(file, /note-page-add-image/);
   assert.match(file, /Only doctor and admin can add note pages\. You can view/);
