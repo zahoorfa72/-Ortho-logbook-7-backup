@@ -426,6 +426,9 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
   // Only the writing doctor, or admin, can edit a saved page; everyone
   // else (other doctors, staff) is read-only.
   const editable = isNew ? canAddNotePage(user.role) : canEditNotePage(user, page);
+  // Delete is creator/adder or admin only, even when not editable
+  // (e.g. legacy note added by staff: read-only, but own note deletable).
+  const deletable = !isNew && canDeleteHistoryRecord(user, page);
   const userKey = user.email || user.id || user.name || "user";
   // Handwriting only: legacy typed text is converted to cursive strokes
   // for display; the typed words themselves never render on the page.
@@ -666,19 +669,21 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
               <Ionicons name="checkmark-circle" size={28} color="#2F5D46" />
             </Pressable>
           )}
-          {!isNew && (
-            <Pressable testID="note-page-delete" accessibilityLabel="Delete note page" style={iconBtn(false)}
-              onPress={() => Alert.alert("Delete note page?", "This note page will be deleted.", [
-                { text: "Cancel", style: "cancel" },
-                { text: "Delete", style: "destructive", onPress: () => {
-                  try { deleteNotePage(page.id, user); toast("Note page deleted.", "success"); onChanged(); }
-                  catch (e: any) { toast(String(e?.message || "Delete failed."), "error"); }
-                } },
-              ])}>
-              <Ionicons name="trash-outline" size={24} color="#B3261E" />
-            </Pressable>
-          )}
         </View>
+      )}
+      {deletable && (
+        <Pressable testID="note-page-delete" accessibilityLabel="Delete note page"
+          style={{ flexDirection: "row", alignItems: "center", gap: 6, alignSelf: "flex-end", paddingHorizontal: 10, paddingVertical: 6, borderRadius: 14, borderWidth: 1, borderColor: "#E5B4B0" }}
+          onPress={() => Alert.alert("Delete note page?", "This note page will be deleted.", [
+            { text: "Cancel", style: "cancel" },
+            { text: "Delete", style: "destructive", onPress: () => {
+              try { deleteNotePage(page.id, user); toast("Note page deleted.", "success"); onChanged(); }
+              catch (e: any) { toast(String(e?.message || "Delete failed."), "error"); }
+            } },
+          ])}>
+          <Ionicons name="trash-outline" size={18} color="#B3261E" />
+          <Text style={{ color: "#B3261E", fontSize: 13, fontWeight: "600" }}>Delete note</Text>
+        </Pressable>
       )}
     </View>
   );
@@ -1003,7 +1008,7 @@ function DcCard({ patient, admission, discharge, user, onChanged }: any) {
 
 function DeleteRecordButton({ record, user, onChanged }: any) {
   const toast = useToast();
-  const creatorKind = record.kind === "review" || record.kind === "followup";
+  const creatorKind = ["review", "followup", "note_page", "visit_note"].includes(record.kind);
   if (creatorKind && !canDeleteHistoryRecord(user, record)) return null;
   if (!creatorKind && !userCanDelete(user)) return <Text style={{ color: "#888", fontSize: 12 }}>Delete history: admin only</Text>;
   return (
