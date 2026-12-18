@@ -19,6 +19,8 @@ import { useToast } from "@/src/components/toast";
 import { fontFamily, fontSize, makeStyles, radius, spacing, useTheme } from "@/src/theme";
 import { canAddNotePage, canDeleteHistoryRecord, canEditNotePage, clampPageIndex, mapFingerPoint, notePageIndexAfterSave, pageIndexFromSwipe, textToHandwritingStrokes, eraseStrokesNear, noteStartLineY, followUpHasContent, qrPayload, REVIEW_TYPES, dosageIsActive, validateFormDate, todayIso, DC_CARD_SIZES, emailStatusLabel, NOTE_CATEGORIES, noteCategoryForRecord, noteCategoryForSection, noteCategoryLabel, filterNotePagesByCategory, operationNoteUndone, type NoteCategory, type DcCardSize, type Stroke } from "@/src/department/dept-logic";
 import { PenField, StrokeView } from "@/src/components/PenPad";
+import { VoiceNoteButton } from "@/src/components/VoiceNoteButton";
+import { mergeTranscript, REVIEW_QUICK_REPLIES, reviewQuickReplyText, templatesForCategory, templateText, type NoteTemplate } from "@/src/department/doctor-tools";
 import { ZoomableImageViewer } from "@/src/components/ZoomableImageViewer";
 import {
   activeAdmissionForPatient, addDosage, addLabReport,
@@ -462,6 +464,9 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
   const [markOperationDone, setMarkOperationDone] = useState<boolean>(page?.payload?.operationNoteDone === true);
   const [noteCategory, setNoteCategory] = useState<NoteCategory>(isNew ? (defaultCategory || "general") : noteCategoryForRecord(page));
   const [nextFollowUpDate, setNextFollowUpDate] = useState(String(page?.payload?.nextFollowUpDate || ""));
+  const [template, setTemplate] = useState<NoteTemplate | null>(null);
+  const [templateLines, setTemplateLines] = useState<number[]>([]);
+  const [voiceInterim, setVoiceInterim] = useState("");
   const basePenRef = useRef<Stroke[]>(initialPen);
   const paperRef = useRef<View>(null);
   const originRef = useRef<{ x: number; y: number } | null>(null);
@@ -484,6 +489,19 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
     setPen([...base, ...converted]);
   };
   const finishTyping = () => { basePenRef.current = pen; if (typeStyle === "hand") setDraft(""); setMode("read"); };
+  // Templates + voice feed the same draft, so type-to-handwriting and
+  // Only-type-letters both work with dictated / templated text.
+  const insertTextIntoNote = (text: string) => {
+    if (!text.trim()) return;
+    if (mode !== "type") { basePenRef.current = pen; setMode("type"); }
+    onDraftChange(draft.trim() ? `${draft.trim()}\n${text.trim()}` : text.trim());
+  };
+  const insertTemplate = () => {
+    if (!template) return;
+    insertTextIntoNote(templateText(template, templateLines));
+    setTemplate(null); setTemplateLines([]);
+    toast("Template inserted. Edit lines, then save.", "success");
+  };
 
   const measurePaper = () => {
     paperRef.current?.measureInWindow((x, y) => { originRef.current = { x, y }; });
@@ -636,6 +654,44 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
               )}
             </View>
           ))}
+        </View>
+      )}
+      {editable && fullOpen && (
+        <View style={{ gap: 6 }} testID="note-templates">
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
+            <Text style={styles.meta}>Template:</Text>
+            {templatesForCategory(noteCategory).map((t) => (
+              <Pressable key={t.id} testID={`note-template-${t.id}`}
+                onPress={() => { setTemplate(template?.id === t.id ? null : t); setTemplateLines(t.lines.map((_, i) => i)); }}
+                style={{ paddingHorizontal: 12, paddingVertical: 9, minHeight: 44, borderRadius: 999, justifyContent: "center",
+                  backgroundColor: template?.id === t.id ? "#2F5D46" : "#E7EFE8" }}>
+                <Text style={{ color: template?.id === t.id ? "#fff" : "#2F5D46", fontSize: 13, fontWeight: "600" }}>{t.label}</Text>
+              </Pressable>
+            ))}
+          </View>
+          {template && (
+            <View style={{ gap: 4 }}>
+              {template.lines.map((line, i) => {
+                const checked = templateLines.includes(i);
+                return (
+                  <Pressable key={i} testID={`note-template-line-${i}`}
+                    onPress={() => setTemplateLines((prev) => checked ? prev.filter((x) => x !== i) : [...prev, i].sort((a, b) => a - b))}
+                    style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 6, minHeight: 44 }}>
+                    <Ionicons name={checked ? "checkbox" : "square-outline"} size={24} color="#2F5D46" />
+                    <Text style={{ flex: 1, fontSize: 14, color: "#1E2A22" }}>{line}</Text>
+                  </Pressable>
+                );
+              })}
+              <Pressable testID="note-template-insert" onPress={insertTemplate}
+                style={{ alignSelf: "flex-start", paddingHorizontal: 18, paddingVertical: 12, minHeight: 48, borderRadius: 999, backgroundColor: "#2F5D46", justifyContent: "center" }}>
+                <Text style={{ color: "#fff", fontWeight: "700" }}>Insert ticked lines</Text>
+              </Pressable>
+            </View>
+          )}
+          <VoiceNoteButton big
+            onInterim={setVoiceInterim}
+            onTranscript={(text) => { setVoiceInterim(""); insertTextIntoNote(mergeTranscript("", text)); }} />
+          {!!voiceInterim && <Text style={styles.meta} testID="voice-note-interim">Hearing: {voiceInterim}</Text>}
         </View>
       )}
       {editable && mode === "type" && (
@@ -795,6 +851,15 @@ function Reviews({ patient, reviews, user, onChanged }: any) {
               </>
             ) : (
               <>
+                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }} testID="review-quick-reply">
+                  {REVIEW_QUICK_REPLIES.map((choice) => (
+                    <Pressable key={choice.id} testID={`review-quick-${choice.id}`}
+                      style={{ paddingHorizontal: 16, paddingVertical: 12, minHeight: 48, borderRadius: 999, backgroundColor: "#2F5D46", justifyContent: "center" }}
+                      onPress={() => setReplyText((prev) => ({ ...prev, [review.id]: reviewQuickReplyText(choice.id) }))}>
+                      <Text style={{ color: "#fff", fontWeight: "700" }}>{choice.label}</Text>
+                    </Pressable>
+                  ))}
+                </View>
                 <Field
                   label="Doctor reply / fitness opinion"
                   value={replyText[review.id] || ""}

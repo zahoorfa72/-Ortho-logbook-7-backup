@@ -16,13 +16,14 @@ import { SideMenu, SideMenuButton } from "@/src/components/SideMenu";
 import { PrimaryButton } from "@/src/components/PrimaryButton";
 import { EmptyState } from "@/src/components/EmptyState";
 import { useToast } from "@/src/components/toast";
-import { fontFamily, fontSize, makeStyles, radius, spacing, useTheme } from "@/src/theme";
+import { fontFamily, fontSize, makeStyles, radius, setPreferredColorScheme, spacing, useTheme } from "@/src/theme";
+import { dailySummary, patientQrCardHtml, REVIEW_QUICK_REPLIES, reviewQuickReplyText, searchEverything, todayList } from "@/src/department/doctor-tools";
 import { parseQrPayload, qrPayload, isToday, qrScanAction, validateFormDate, todayIso, canDeleteHistoryRecord, type NotificationCategory } from "@/src/department/dept-logic";
 import {
   admitPatient, ensureQrPool, findDcByCode, findQrByCode, getNotificationPrefs, getEmailPrefs,
   listAdmissions, listDeptRecords, listNotificationsFor, listPatientsForDepartment,
   listPendingReviews, listQrPool, markNotificationsRead, setNotificationPrefs,
-  completeDeptEntry, createOutdoorPatient, deleteApprovedEmails, listDepartmentUsers,
+  completeDeptEntry, createOutdoorPatient, deleteApprovedEmails, listDepartmentUsers, replyReview,
   setDeletePermission, deleteAdmission, deleteDischarge, userCanDelete, operationNoteUndonePatientIds, deletePatientHistory,
   type DeptPatient, type DeptUser, type QrPoolItem,
 } from "@/src/department/dept-store";
@@ -42,7 +43,7 @@ const PREF_LABELS: { key: NotificationCategory; label: string; sub: string }[] =
 
 export default function DepartmentScreen() {
   const styles = useStyles();
-  const { colors } = useTheme();
+  const { colors, scheme } = useTheme();
   const insets = useSafeAreaInsets();
   const { user } = useAuth();
   const toast = useToast();
@@ -50,6 +51,9 @@ export default function DepartmentScreen() {
   const [sideMenuOpen, setSideMenuOpen] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const [search, setSearch] = useState("");
+  const [globalSearch, setGlobalSearch] = useState("");
+  const [myOnly, setMyOnly] = useState(false);
+  const [bigButtons, setBigButtons] = useState(false);
   const [admitOpen, setAdmitOpen] = useState(false);
   const [admitQrRecordId, setAdmitQrRecordId] = useState("");
   const [scanOpen, setScanOpen] = useState(false);
@@ -84,7 +88,20 @@ export default function DepartmentScreen() {
     const vitalsToday = listDeptRecords("vitals").filter((r) => isToday(r.createdAt));
     const transfersToday = listDeptRecords("transfer").filter((r) => isToday(r.createdAt));
     const operationNoteUndoneIds = operationNoteUndonePatientIds(deptUser.role);
-    return { admitted, discharged, pool, notifications, pendingReviews, dueToday, visitsToday, operations, tasks, orders, vitalsToday, transfersToday, operationNoteUndoneIds };
+    const allPatients = listPatientsForDepartment("");
+    const admissionByPatient = new Map(admitted.map((a) => [a.patientId, a]));
+    const searchable = allPatients.map((patient) => {
+      const admission = admissionByPatient.get(patient.id);
+      return { ...patient, ward: String(admission?.payload.ward || ""), bed: String(admission?.payload.bed || ""),
+        qrNumber: admission?.payload.qrNumber || "", admitted: !!admission,
+        mine: !!admission && (admission.createdByEmail === deptUser.email || admission.createdBy === deptUser.id) };
+    });
+    const today = todayList({ user: deptUser, pendingReviews, operationNoteUndoneIds,
+      followUps, discharges: discharged, today: todayIso() });
+    const summary = dailySummary({ admittedCount: admitted.length, operations,
+      operationNoteUndoneCount: operationNoteUndoneIds.size,
+      pendingReviewCount: pendingReviews.length, today: todayIso() });
+    return { admitted, discharged, pool, notifications, pendingReviews, dueToday, visitsToday, operations, tasks, orders, vitalsToday, transfersToday, operationNoteUndoneIds, searchable, today, summary };
   }, [refresh, user, deptUser]);
 
   const unread = data.notifications.filter((n) => !n.read).length;
@@ -159,6 +176,23 @@ export default function DepartmentScreen() {
     }
   };
 
+  const printPatientQrCard = async (admission: any) => {
+    const code = String(admission.payload.qrCode || "");
+    if (!code) { toast("No QR allotted to this patient yet. Allot QR at admission.", "error"); return; }
+    const html = patientQrCardHtml({
+      patientName: String(admission.payload.patientName || ""),
+      mrNo: String(admission.payload.mrNo || ""),
+      ward: String(admission.payload.ward || ""), bed: String(admission.payload.bed || ""),
+      qrNumber: admission.payload.qrNumber || "",
+      qrTableHtml: qrHtmlTable(qrPayload("reusable", code), 220),
+    });
+    try {
+      const { uri } = await Print.printToFileAsync({ html, width: 420, height: 595 });
+      if (await Sharing.isAvailableAsync()) await Sharing.shareAsync(uri, { mimeType: "application/pdf", dialogTitle: "Patient QR card" });
+      else await Print.printAsync({ html });
+    } catch { toast("Could not create patient QR card.", "error"); }
+  };
+
   return (
     <View style={[styles.container, { paddingTop: insets.top + spacing.sm }]}>
       <View style={styles.header}>
@@ -207,6 +241,95 @@ export default function DepartmentScreen() {
       >
         {section === "Dashboard" && (
           <>
+            <Text style={styles.sectionTitle} testID="doctor-shortcuts-title">Doctor shortcuts</Text>
+            <View style={styles.chipWrap} testID="doctor-shortcuts">
+              {[
+                { id: "my-patients", label: `My Patients (${data.searchable.filter((x: any) => x.mine).length})`, icon: "people-outline",
+                  onPress: () => { setMyOnly(true); setSection("Admitted"); } },
+                { id: "reviews-pending", label: `Reviews Pending (${data.today.myReviews.length})`, icon: "fitness-outline",
+                  onPress: () => setSection("Reviews") },
+                { id: "operation-undone", label: `Operation Note Undone (${data.summary.operationNoteUndone})`, icon: "alert-circle-outline",
+                  onPress: () => setSection("Operations") },
+                { id: "admit-qr", label: "Admit QR", icon: "qr-code-outline", onPress: startScan },
+              ].map((item) => (
+                <Pressable key={item.id} testID={`shortcut-${item.id}`} onPress={item.onPress}
+                  style={[styles.chip, bigButtons && { paddingHorizontal: 22, paddingVertical: 16, minHeight: 60 }]}>
+                  <Text style={[styles.chipText, bigButtons && { fontSize: 17 }]}>{item.label}</Text>
+                </Pressable>
+              ))}
+            </View>
+            <View style={styles.card} testID="daily-summary">
+              <Text style={styles.cardTitle}>Today summary</Text>
+              <Text style={styles.cardBody}>
+                Admitted {data.summary.admitted} · Operated {data.summary.operated} · Operation note undone {data.summary.operationNoteUndone} · Pending reviews {data.summary.pendingReviews}
+              </Text>
+              <Text style={styles.cardMeta} testID="offline-first-note">
+                Offline first: write anywhere without internet. Notes save on this phone and sync + Drive-backup automatically when online — watch the sync pill at top.
+              </Text>
+            </View>
+            <Text style={styles.sectionTitle}>Today for me</Text>
+            <View testID="today-list">
+              {data.today.myReviews.map((r: any) => (
+                <Pressable key={r.id} style={styles.card} onPress={() => openPatientFile(r.patientId)}>
+                  <Text style={styles.cardTitle}>Review: {r.title} — {String(r.payload.patientName || "")}</Text>
+                  <Text style={styles.cardMeta}>For {String(r.payload.doctorName || r.payload.doctorEmail || "")} · {formatWhen(r.createdAt)}</Text>
+                </Pressable>
+              ))}
+              {data.today.followUpsDueToday.map((r: any) => (
+                <Pressable key={r.id} style={styles.card} onPress={() => openPatientFile(r.patientId)}>
+                  <Text style={styles.cardTitle}>Follow-up due: {String(r.payload.patientName || "")} · MR {String(r.payload.mrNo || "")}</Text>
+                </Pressable>
+              ))}
+              {data.today.dischargesToday.map((a: any) => (
+                <Pressable key={a.id} style={styles.card} onPress={() => openPatientFile(a.patientId, String(a.payload.dischargeId || ""))}>
+                  <Text style={styles.cardTitle}>Discharged today: {String(a.payload.patientName || "")} · MR {String(a.payload.mrNo || "")}</Text>
+                </Pressable>
+              ))}
+              {!data.today.myReviews.length && !data.today.followUpsDueToday.length && !data.today.dischargesToday.length && (
+                <Text style={styles.help}>No reviews, follow-ups due, or discharges for today.</Text>
+              )}
+              {data.summary.operationNoteUndone > 0 && (
+                <Pressable style={styles.card} onPress={() => setSection("Operations")}>
+                  <Text style={styles.cardTitle}>{data.summary.operationNoteUndone} operation note(s) undone — tap to open Operations</Text>
+                </Pressable>
+              )}
+            </View>
+            <Field label="Search everything (name, MR, bed, ward, diagnosis, procedure)"
+              value={globalSearch} onChangeText={setGlobalSearch} placeholder="e.g. Azeema, 1614, Bed 12, femur"
+              testID="search-everything" />
+            {!!globalSearch.trim() && (
+              <View testID="search-everything-results">
+                {searchEverything(data.searchable, globalSearch).slice(0, 20).map((patient: any) => (
+                  <Pressable key={patient.id} style={styles.card} onPress={() => openPatientFile(patient.id)}>
+                    <Text style={styles.cardTitle}>{patient.name} · MR {patient.mrNo}</Text>
+                    <Text style={styles.cardMeta}>
+                      {[patient.ward, patient.bed ? `Bed ${patient.bed}` : "", patient.diagnosis, patient.procedure].filter(Boolean).join(" · ")}
+                    </Text>
+                    {data.operationNoteUndoneIds.has(patient.id) && <OperationNoteUndoneBadge />}
+                  </Pressable>
+                ))}
+                {searchEverything(data.searchable, globalSearch).length === 0 && (
+                  <Text style={styles.help}>No patient found for this search.</Text>
+                )}
+              </View>
+            )}
+            <View style={styles.toggleRow}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.cardTitle}>Big glove-friendly buttons</Text>
+                <Text style={styles.cardMeta}>Larger shortcut buttons for ward / OT gloves</Text>
+              </View>
+              <Switch testID="big-buttons-toggle" value={bigButtons} onValueChange={setBigButtons}
+                trackColor={{ false: colors.border, true: colors.brandPrimary }} />
+            </View>
+            <View style={styles.toggleRow}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.cardTitle}>Night-duty dark mode</Text>
+                <Text style={styles.cardMeta}>Dark screen for night duty; follows phone when off</Text>
+              </View>
+              <Switch testID="dark-mode-toggle" value={scheme === "dark"}
+                onValueChange={(value) => { void setPreferredColorScheme(value ? "dark" : null); }}
+                trackColor={{ false: colors.border, true: colors.brandPrimary }} />
+            </View>
             <View style={styles.grid}>
               <StatCard label="Admitted now" value={data.admitted.length} icon="bed-outline" onPress={() => setSection("Admitted")} />
               <StatCard label="Free QR codes" value={data.pool.filter((q) => !q.activePatientId).length} icon="qr-code-outline" onPress={() => setSection("QR Codes")} />
@@ -226,7 +349,7 @@ export default function DepartmentScreen() {
             {data.admitted.length === 0
               ? <EmptyState icon="bed-outline" title="No admitted patients" subtitle="Tap Admit patient to start a digital file." />
               : data.admitted.slice(0, 10).map((a) => (
-                <AdmissionCard key={a.id} admission={a} operationNoteUndone={data.operationNoteUndoneIds.has(a.patientId)} user={deptUser} onChanged={reload} onPress={() => openPatientFile(a.patientId)} />
+                <AdmissionCard key={a.id} admission={a} operationNoteUndone={data.operationNoteUndoneIds.has(a.patientId)} user={deptUser} onChanged={reload} onPrintQr={() => printPatientQrCard(a)} onPress={() => openPatientFile(a.patientId)} />
               ))}
             {deptUser.role === "admin" && <DeletePermissionPanel user={deptUser} onChanged={reload} />}
             <NotificationToggles user={deptUser} onChanged={reload} />
@@ -237,9 +360,10 @@ export default function DepartmentScreen() {
           <>
             <Field label="Search admitted / discharged" value={search} onChangeText={setSearch} placeholder="Name or MR number" testID="dept-search" />
             <PrimaryButton title="Admit patient" testID="dept-admit-2" onPress={() => setAdmitOpen(true)} />
-            <Text style={styles.sectionTitle}>Admitted ({data.admitted.length})</Text>
-            {filterAdmissions(data.admitted, search).map((a) => (
-              <AdmissionCard key={a.id} admission={a} operationNoteUndone={data.operationNoteUndoneIds.has(a.patientId)} user={deptUser} onChanged={reload} onPress={() => openPatientFile(a.patientId)} />
+            <Text style={styles.sectionTitle}>{myOnly ? "My admitted patients" : "Admitted"} ({myOnly ? data.admitted.filter((a) => a.createdByEmail === deptUser.email || a.createdBy === deptUser.id).length : data.admitted.length})</Text>
+            {myOnly && <PrimaryButton title="Show all admitted" variant="secondary" testID="show-all-admitted" onPress={() => setMyOnly(false)} />}
+            {filterAdmissions(myOnly ? data.admitted.filter((a) => a.createdByEmail === deptUser.email || a.createdBy === deptUser.id) : data.admitted, search).map((a) => (
+              <AdmissionCard key={a.id} admission={a} operationNoteUndone={data.operationNoteUndoneIds.has(a.patientId)} user={deptUser} onChanged={reload} onPrintQr={() => printPatientQrCard(a)} onPress={() => openPatientFile(a.patientId)} />
             ))}
             {filterAdmissions(data.admitted, search).length === 0 && (
               <EmptyState icon="bed-outline" title="No admitted patient found" />
@@ -330,6 +454,22 @@ export default function DepartmentScreen() {
                   <Text style={styles.cardMeta}>
                     For {String(r.payload.doctorName || r.payload.doctorEmail || "doctor")} · requested by {r.createdByName} · {formatWhen(r.createdAt)}
                   </Text>
+                  <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 8 }} testID="review-quick-reply">
+                    {REVIEW_QUICK_REPLIES.map((choice) => (
+                      <Pressable key={choice.id} testID={`review-quick-${choice.id}`}
+                        accessibilityLabel={`Reply ${choice.label}`}
+                        style={{ paddingHorizontal: 14, paddingVertical: 10, minHeight: 44, borderRadius: 999, backgroundColor: "#2F5D46", justifyContent: "center" }}
+                        onPress={() => Alert.alert(`Reply "${choice.label}"?`, reviewQuickReplyText(choice.id), [
+                          { text: "Cancel", style: "cancel" },
+                          { text: "Send reply", onPress: () => {
+                            try { replyReview(r.id, reviewQuickReplyText(choice.id), deptUser); toast("Review reply saved. Requester notified.", "success"); reload(); }
+                            catch (e: any) { toast(String(e?.message || "Reply failed."), "error"); }
+                          } },
+                        ])}>
+                        <Text style={{ color: "#fff", fontWeight: "700" }}>{choice.label}</Text>
+                      </Pressable>
+                    ))}
+                  </View>
                   {canDeleteHistoryRecord(deptUser, r) && (
                     <Pressable testID="dept-review-delete" accessibilityLabel="Delete review"
                       style={{ flexDirection: "row", alignItems: "center", gap: 6, alignSelf: "flex-start", marginTop: 8, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 14, borderWidth: 1, borderColor: "#E5B4B0" }}
@@ -513,7 +653,7 @@ function StatCard({ label, value, icon, onPress }: { label: string; value: numbe
 function OperationNoteUndoneBadge() {
   return <Text testID="operation-note-undone-badge" style={{ alignSelf: "flex-start", marginTop: 4, paddingHorizontal: 8, paddingVertical: 3, borderRadius: 10, overflow: "hidden", backgroundColor: "#FDE8E8", color: "#B3261E", fontSize: 12, fontWeight: "700" }}>Operation note undone</Text>;
 }
-function AdmissionCard({ admission, onPress, user, onChanged, operationNoteUndone }: any) {
+function AdmissionCard({ admission, onPress, user, onChanged, operationNoteUndone, onPrintQr }: any) {
   const styles = useStyles();
   const toast = useToast();
   const p = admission.payload;
@@ -530,6 +670,9 @@ function AdmissionCard({ admission, onPress, user, onChanged, operationNoteUndon
         </Text>
         {!!operationNoteUndone && <OperationNoteUndoneBadge />}
       </Pressable>
+      {!!p.qrCode && onPrintQr ? (
+        <PrimaryButton title="Print patient QR card" variant="secondary" testID="patient-qr-card-print" onPress={onPrintQr} />
+      ) : null}
       {user && userCanDelete(user) ? (
         <PrimaryButton title={isDc ? "Delete DC patient (admin)" : "Delete admitted patient (admin)"} variant="secondary"
           testID={`dept-delete-${admission.id}`}
@@ -674,6 +817,9 @@ function AdmitModal({ visible, user, initialQrRecordId, onClose, onDone }: {
   const insets = useSafeAreaInsets();
   const toast = useToast();
   const [search, setSearch] = useState("");
+  const [globalSearch, setGlobalSearch] = useState("");
+  const [myOnly, setMyOnly] = useState(false);
+  const [bigButtons, setBigButtons] = useState(false);
   const [patient, setPatient] = useState<DeptPatient | null>(null);
   const [ward, setWard] = useState("");
   const [bed, setBed] = useState("");
