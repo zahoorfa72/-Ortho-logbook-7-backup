@@ -4,7 +4,7 @@ import fs from "node:fs";
 const src = fs.readFileSync(new URL("../frontend/app/patient-file.tsx", import.meta.url), "utf8");
 
 test("note pages lined paper directly at top, swipe only, no prev/next or extra add button", () => {
-  assert.ok(src.indexOf("<LinedNotePages") < src.indexOf("styles.menuGrid"), "notes above menu grid");
+  assert.ok(src.indexOf("<LinedNotePages") < src.indexOf("styles.sectionHead"), "notes above section content"); assert.doesNotMatch(src, /styles\.menuGrid/);
   assert.match(src, /note-pages-pager/);
   assert.match(src, /note-pages-dots/);
   assert.doesNotMatch(src, /Previous page|Next page|note-page-prev|note-page-next|Add note page|note-pages-top-add/);

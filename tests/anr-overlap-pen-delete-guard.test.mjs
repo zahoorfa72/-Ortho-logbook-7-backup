@@ -10,7 +10,7 @@ const pen = read("frontend/src/components/PenPad.tsx");
 
 // Easy options: menu grids, DC Patients section, no horizontal-only bar
 assert.doesNotMatch(dept, /styles\.menuGrid/); assert.match(dept, /heading: "Ward"/); assert.match(dept, /DC Patients/);
-assert.match(file, /menuGrid/);
+assert.doesNotMatch(file, /menuGrid/); assert.match(file, /Sections in side menu/);
 assert.doesNotMatch(file, /ScrollView horizontal showsHorizontalScrollIndicator=\{false\} style=\{styles\.sectionBar\}/);
 
 // Delete admitted/DC/history admin

@@ -17,7 +17,7 @@ import { SideMenu, SideMenuButton } from "@/src/components/SideMenu";
 import { EmptyState } from "@/src/components/EmptyState";
 import { useToast } from "@/src/components/toast";
 import { fontFamily, fontSize, makeStyles, radius, spacing, useTheme } from "@/src/theme";
-import { canAddNotePage, canEditNotePage, clampPageIndex, mapFingerPoint, notePageIndexAfterSave, pageIndexFromSwipe, textToHandwritingStrokes, eraseStrokesNear, noteStartLineY, followUpHasContent, qrPayload, REVIEW_TYPES, dosageIsActive, validateFormDate, todayIso, DC_CARD_SIZES, emailStatusLabel, type DcCardSize, type Stroke } from "@/src/department/dept-logic";
+import { canAddNotePage, canDeleteHistoryRecord, canEditNotePage, clampPageIndex, mapFingerPoint, notePageIndexAfterSave, pageIndexFromSwipe, textToHandwritingStrokes, eraseStrokesNear, noteStartLineY, followUpHasContent, qrPayload, REVIEW_TYPES, dosageIsActive, validateFormDate, todayIso, DC_CARD_SIZES, emailStatusLabel, type DcCardSize, type Stroke } from "@/src/department/dept-logic";
 import { PenField, StrokeView } from "@/src/components/PenPad";
 import { ZoomableImageViewer } from "@/src/components/ZoomableImageViewer";
 import {
@@ -113,14 +113,10 @@ export default function PatientFileScreen() {
       </View>
 
       <LinedNotePages patient={patient} pages={data.notePages} user={deptUser} onChanged={reload} />
-      <View style={styles.menuGrid}>
-        {SECTIONS.map((name) => (
-          <Pressable key={name} testID={`file-section-${name.toLowerCase().replace(/[^a-z]+/g, "-")}`}
-            onPress={() => setSection(name)} style={[styles.menuBtn, section === name && styles.chipActive]}>
-            <Ionicons name={SECTION_ICONS[name] as any} size={15} color={section === name ? "#FFFFFF" : "#2F5D46"} />
-            <Text style={[styles.chipText, section === name && styles.chipTextActive]}>{name}</Text>
-          </Pressable>
-        ))}
+      <View style={styles.sectionHead}>
+        <Ionicons name={SECTION_ICONS[section] as any} size={18} color="#2F5D46" />
+        <Text style={styles.sectionHeadText}>{section}</Text>
+        <Text style={styles.sectionHeadHint}>Sections in side menu</Text>
       </View>
 
         {section === "Overview" && (
@@ -1115,10 +1111,12 @@ function DcCard({ patient, admission, discharge, user, onChanged }: any) {
 
 function DeleteRecordButton({ record, user, onChanged }: any) {
   const toast = useToast();
-  if (!userCanDelete(user)) return <Text style={{ color: "#888", fontSize: 12 }}>Delete history: admin only</Text>;
+  const creatorKind = record.kind === "review" || record.kind === "followup";
+  if (creatorKind && !canDeleteHistoryRecord(user, record)) return null;
+  if (!creatorKind && !userCanDelete(user)) return <Text style={{ color: "#888", fontSize: 12 }}>Delete history: admin only</Text>;
   return (
     <PrimaryButton
-      title="Delete this history (admin)"
+      title={creatorKind ? "Delete this history" : "Delete this history (admin)"}
       variant="secondary"
       onPress={() => Alert.alert("Delete history?", record.title, [
         { text: "Cancel", style: "cancel" },
@@ -1340,8 +1338,9 @@ const useStyles = makeStyles((colors) => ({
   patientName: { fontFamily: fontFamily.bold, fontSize: fontSize.xxl, color: colors.onSurface },
   meta: { fontFamily: fontFamily.regular, fontSize: fontSize.sm, color: colors.muted, lineHeight: 18 },
   sectionBar: { flexGrow: 0, marginTop: spacing.md, minHeight: 52 },
-  menuGrid: { flexDirection: "row", flexWrap: "wrap", gap: 6, paddingTop: spacing.sm },
-  menuBtn: { flexDirection: "row", gap: 5, borderWidth: 1, borderColor: colors.border, borderRadius: radius.pill, paddingHorizontal: 11, paddingVertical: 7, backgroundColor: colors.surface, alignItems: "center" },
+  sectionHead: { flexDirection: "row", alignItems: "center", gap: 7, paddingTop: spacing.md, paddingBottom: spacing.xs },
+  sectionHeadText: { fontFamily: fontFamily.bold, fontSize: fontSize.lg, color: colors.onSurface, flex: 1 },
+  sectionHeadHint: { fontFamily: fontFamily.regular, fontSize: fontSize.sm, color: colors.muted },
   sectionBarContent: { paddingHorizontal: spacing.lg, gap: spacing.sm },
   chipWrap: { flexDirection: "row", flexWrap: "wrap", gap: spacing.sm },
   chip: {

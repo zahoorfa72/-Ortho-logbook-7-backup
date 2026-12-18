@@ -194,6 +194,8 @@ export default function PatientForm() {
   const photoAnimatedStyle = useAnimatedStyle(() => ({
     transform: [{ translateX: photoTranslateX.value }, { translateY: photoTranslateY.value }, { scale: photoScale.value }],
   }));
+  const photoSwipeRef = useRef<(dx: number) => void>(() => {});
+  const handlePhotoSwipe = useCallback((dx: number) => photoSwipeRef.current(dx), []);
   const photoGesture = useMemo(() => {
     const pinch = Gesture.Pinch().enabled(!!selectedPhoto)
       .onBegin(() => { photoPinchActive.value = true; photoStartScale.value = photoScale.value; })
@@ -203,17 +205,25 @@ export default function PatientForm() {
         runOnJS(setPhotoZoomed)(photoScale.value > 1.02);
       })
       .onFinalize(() => { photoPinchActive.value = false; });
-    const pan = Gesture.Pan().enabled(!!selectedPhoto).maxPointers(1)
+    const pan = Gesture.Pan().enabled(!!selectedPhoto).maxPointers(1).minDistance(1)
       .onBegin(() => { photoStartX.value = photoTranslateX.value; photoStartY.value = photoTranslateY.value; })
       .onUpdate(e => {
         if (photoScale.value <= 1.02 || photoPinchActive.value) return;
-        const maxX = screenWidth * (photoScale.value - 1) / 2;
-        const maxY = Dimensions.get("window").height * (photoScale.value - 1) / 2;
+        const maxX = screenWidth * (photoScale.value - 1) / 2 + 40;
+        const maxY = Dimensions.get("window").height * (photoScale.value - 1) / 2 + 40;
         photoTranslateX.value = Math.max(-maxX, Math.min(maxX, photoStartX.value + e.translationX));
         photoTranslateY.value = Math.max(-maxY, Math.min(maxY, photoStartY.value + e.translationY));
+      })
+      .onEnd(e => {
+        if (photoScale.value <= 1.02 && Math.abs(e.translationX) > 60) runOnJS(handlePhotoSwipe)(e.translationX);
       });
-    return Gesture.Simultaneous(pinch, pan);
-  }, [selectedPhoto, screenWidth]);
+    const doubleTap = Gesture.Tap().enabled(!!selectedPhoto).numberOfTaps(2).maxDuration(300)
+      .onEnd(() => {
+        if (photoScale.value > 1.02) { photoScale.value = 1; photoTranslateX.value = 0; photoTranslateY.value = 0; runOnJS(setPhotoZoomed)(false); }
+        else { photoScale.value = 2.5; runOnJS(setPhotoZoomed)(true); }
+      });
+    return Gesture.Simultaneous(pinch, pan, doubleTap);
+  }, [selectedPhoto, screenWidth, handlePhotoSwipe]);
   const resetPhotoZoom = useCallback(() => {
     photoScale.value = 1; photoStartScale.value = 1;
     photoTranslateX.value = 0; photoTranslateY.value = 0;
@@ -272,6 +282,11 @@ export default function PatientForm() {
     }
   }, [p.customData?.labOcrManualResults]);
   const allViewerPhotos = [...new Set(p.photos)];
+  photoSwipeRef.current = (dx: number) => {
+    const idx = allViewerPhotos.indexOf(selectedPhoto || "");
+    const next = Math.max(0, Math.min(allViewerPhotos.length - 1, idx + (dx < 0 ? 1 : -1)));
+    if (allViewerPhotos[next] && allViewerPhotos[next] !== selectedPhoto) setSelectedPhoto(allViewerPhotos[next]);
+  };
   const [dismissedTrashMatchId, setDismissedTrashMatchId] = useState<string | null>(null);
   const selectedImplants = (Array.isArray(p.implants) ? p.implants : []).filter((value): value is SelectedImplant => !!value && typeof value === "object");
 
@@ -2987,21 +3002,11 @@ export default function PatientForm() {
             <Ionicons name="close" size={30} color="#FFFFFF" />
           </Pressable>
           {!!selectedPhoto && (
-            <ScrollView scrollEnabled={!photoZoomed} key={selectedPhoto || "none"} horizontal pagingEnabled showsHorizontalScrollIndicator={false}
-              contentOffset={{ x: Math.max(0, allViewerPhotos.indexOf(selectedPhoto)) * screenWidth, y: 0 }}
-              onMomentumScrollEnd={event => { const idx = Math.max(0, Math.min(allViewerPhotos.length - 1, Math.round(event.nativeEvent.contentOffset.x / screenWidth))); resetPhotoZoom(); setSelectedPhoto(allViewerPhotos[idx] || null); }}
-              style={{ flex: 1, width: screenWidth }} contentContainerStyle={{ alignItems: "center" }}>
-              {allViewerPhotos.map((uri, idx) => {
-                const active = uri === selectedPhoto;
-                return <View key={uri + "-" + idx} style={{ width: screenWidth, height: "100%", alignItems: "center", justifyContent: "center", overflow: "hidden" }}>
-                  {active ? <GestureDetector gesture={photoGesture}>
-                    <Animated.View collapsable={false} style={{ width: "100%", height: "100%", alignItems: "center", justifyContent: "center", overflow: "hidden" }}>
-                      <Reanimated.Image source={{ uri }} style={[styles.photoFull, photoAnimatedStyle]} resizeMode="contain" />
-                    </Animated.View>
-                  </GestureDetector> : <Image source={{ uri }} style={styles.photoFull} resizeMode="contain" />}
-                </View>;
-              })}
-            </ScrollView>
+            <GestureDetector gesture={photoGesture}>
+              <Animated.View collapsable={false} style={{ flex: 1, width: screenWidth, alignItems: "center", justifyContent: "center", overflow: "hidden" }}>
+                <Reanimated.Image source={{ uri: selectedPhoto }} style={[styles.photoFull, photoAnimatedStyle]} resizeMode="contain" />
+              </Animated.View>
+            </GestureDetector>
           )}
           {!!selectedPhoto && (
             <View style={styles.photoViewerToolbar}>

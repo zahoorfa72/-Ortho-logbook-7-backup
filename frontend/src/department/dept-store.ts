@@ -10,7 +10,7 @@
 import * as Crypto from "expo-crypto";
 import { db, initializeDatabase } from "@/src/db/database";
 import {
-  canAddNotePage, canAllotQr, canDeleteRecords, canEditNotePage, resolveDoctorRecipient, validateFormDate, todayIso,
+  canAddNotePage, canAllotQr, canDeleteHistoryRecord, canDeleteRecords, canEditNotePage, resolveDoctorRecipient, validateFormDate, todayIso,
   dcConversionIsValid,
   normalizePrefs,
   normalizeEmailPrefs,
@@ -985,9 +985,15 @@ export function deleteDischarge(dischargeId: string, user: DeptUser) {
 
 /** Admin delete any patient history entry; admission/DC route correctly. */
 export function deletePatientHistory(recordId: string, user: DeptUser) {
-  requireDelete(user);
   const record = getDeptRecord(recordId);
   if (!record) throw new Error("History record not found.");
+  if (record.kind === "review" || record.kind === "followup") {
+    if (!canDeleteHistoryRecord(user, record)) {
+      throw new Error("Only admin or the person who created this " + (record.kind === "review" ? "review" : "follow-up") + " can delete it.");
+    }
+  } else {
+    requireDelete(user);
+  }
   if (record.kind === "admission") return deleteAdmission(record.id, user);
   if (record.kind === "discharge") return deleteDischarge(record.id, user);
   if (["qr_pool", "notification_pref", "notification_read", "delete_permission"].includes(record.kind)) {

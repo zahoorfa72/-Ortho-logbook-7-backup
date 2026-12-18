@@ -13,8 +13,8 @@ test("side menu compact icon rows headings badges safe area",()=>{
  assert.match(menu,/styles\.heading/); assert.match(menu,/iconWrap/); assert.match(menu,/badgeText/);
  assert.doesNotMatch(menu,/borderWidth: 1, borderColor: colors\.border, marginBottom/);
 });
-test("patient chips compact, note paper shadow blue ink outside",()=>{
- assert.match(file,/SECTION_ICONS/); assert.match(file,/borderRadius: radius\.pill, paddingHorizontal: 11/);
+test("patient section chips removed, side menu only, note paper shadow blue ink outside",()=>{
+ assert.match(file,/SECTION_ICONS/); assert.doesNotMatch(file,/styles\.menuGrid/); assert.match(file,/Sections in side menu/);
  assert.match(file,/shadowOpacity: 0\.14/); assert.match(file,/color="#1D4ED8"/);
  assert.match(file,/LinedNotePages/); assert.doesNotMatch(file,/Pen writing attached/);
 });
