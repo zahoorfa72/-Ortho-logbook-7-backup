@@ -48,6 +48,7 @@ import {
 } from "@/src/utils/backup-reminder";
 import { buildPatientListHtml, generateAndSharePdf } from "@/src/utils/pdf";
 import { deletePatientImagePdfFromDrive, getPatientPdfUploadStatus, type PatientPdfUploadStatus } from "@/src/utils/storage/google-drive";
+import { operationNoteUndonePatientIds } from "@/src/department/dept-store";
 
 type LabScanStatus = {
   status: "not-scanned" | "queued" | "scanning" | "success" | "failed" | "stopped";
@@ -336,6 +337,11 @@ export default function Logbook() {
   const insets = useSafeAreaInsets();
   const { user, logout } = useAuth();
   const [workspaceMemberNames, setWorkspaceMemberNames] = useState<Record<string, string>>({});
+  const [operationNoteUndoneIds, setOperationNoteUndoneIds] = useState<Set<string>>(new Set());
+  useFocusEffect(useCallback(() => {
+    try { setOperationNoteUndoneIds(operationNoteUndonePatientIds(user?.role)); }
+    catch { setOperationNoteUndoneIds(new Set()); }
+  }, [user?.role]));
   const toast = useToast();
   const queryClient = useQueryClient();
   const [query, setQuery] = useState("");
@@ -1482,6 +1488,11 @@ export default function Logbook() {
                 {chip(item.diagnosis, "dx")}
                 {chip(item.procedure, "px")}
                 {chip(item.procedureII || "", "px2")}
+                {operationNoteUndoneIds.has(item.id) ? (
+                  <View testID={`operation-note-undone-${item.id}`} style={{ paddingHorizontal: spacing.sm, paddingVertical: 3, borderRadius: radius.pill, backgroundColor: "#FDE8E8" }}>
+                    <Text style={{ color: "#B3261E", fontFamily: fontFamily.semibold, fontSize: fontSize.xs }}>Operation note undone</Text>
+                  </View>
+                ) : null}
               </View>
               {(
                 <Pressable

@@ -17,15 +17,15 @@ import { SideMenu, SideMenuButton } from "@/src/components/SideMenu";
 import { EmptyState } from "@/src/components/EmptyState";
 import { useToast } from "@/src/components/toast";
 import { fontFamily, fontSize, makeStyles, radius, spacing, useTheme } from "@/src/theme";
-import { canAddNotePage, canDeleteHistoryRecord, canEditNotePage, clampPageIndex, mapFingerPoint, notePageIndexAfterSave, pageIndexFromSwipe, textToHandwritingStrokes, eraseStrokesNear, noteStartLineY, followUpHasContent, qrPayload, REVIEW_TYPES, dosageIsActive, validateFormDate, todayIso, DC_CARD_SIZES, emailStatusLabel, type DcCardSize, type Stroke } from "@/src/department/dept-logic";
+import { canAddNotePage, canDeleteHistoryRecord, canEditNotePage, clampPageIndex, mapFingerPoint, notePageIndexAfterSave, pageIndexFromSwipe, textToHandwritingStrokes, eraseStrokesNear, noteStartLineY, followUpHasContent, qrPayload, REVIEW_TYPES, dosageIsActive, validateFormDate, todayIso, DC_CARD_SIZES, emailStatusLabel, NOTE_CATEGORIES, noteCategoryForRecord, noteCategoryForSection, noteCategoryLabel, filterNotePagesByCategory, operationNoteUndone, type NoteCategory, type DcCardSize, type Stroke } from "@/src/department/dept-logic";
 import { PenField, StrokeView } from "@/src/components/PenPad";
 import { ZoomableImageViewer } from "@/src/components/ZoomableImageViewer";
 import {
-  activeAdmissionForPatient, addDosage, addFollowUp, addLabReport, addVisitNote,
+  activeAdmissionForPatient, addDosage, addLabReport,
   attachPhotoToPatient, dischargePatient, getDeptRecord, getPatientForDepartment,
   listDeptRecords, listDepartmentUsers, replyReview, requestReview, stopDosage,
-  updateAdmissionSection, addVitals, addOrder, addTask, addOperation, completeDeptEntry,
-  addNotePage, deleteNotePage, deletePatientHistory, transferPatient, updateNotePage, userCanDelete, type DeptRecord, type DeptUser,
+  addVitals, addOrder, addTask, addOperation, completeDeptEntry,
+  addNotePage, deleteNotePage, deletePatientHistory, transferPatient, updateNotePage, userCanDelete, listUnifiedNotePages, type DeptRecord, type DeptUser,
 } from "@/src/department/dept-store";
 import { QrView, qrHtmlTable, escapeHtmlText } from "@/src/department/qr-view";
 import { processEmailQueue } from "@/src/department/dept-email";
@@ -64,7 +64,7 @@ export default function PatientFileScreen() {
       admissions,
       discharges,
       notes: listDeptRecords("visit_note", patientId),
-      notePages: listDeptRecords("note_page", patientId).slice().reverse(),
+      notePages: listUnifiedNotePages(patientId),
       followUps: listDeptRecords("followup", patientId),
       labs: listDeptRecords("lab_report", patientId),
       reviews: listDeptRecords("review", patientId),
@@ -103,6 +103,9 @@ export default function PatientFileScreen() {
             {admission ? ` · ${admission.payload.ward || ""} ${admission.payload.bed ? `Bed ${admission.payload.bed}` : ""}` : " · Not admitted"}
           </Text>
           <Text style={styles.meta}>{patient.diagnosis || patient.procedure}</Text>
+          {operationNoteUndone({ role: deptUser.role, procedure: patient.procedure, operations: data.operations, notePages: data.notePages, legacyPostOp: data.admissions.map((a: DeptRecord) => String(a.payload.postOp || "")).join(" ") }) && (
+            <Text testID="operation-note-undone-badge" style={{ alignSelf: "flex-start", marginTop: 4, paddingHorizontal: 8, paddingVertical: 3, borderRadius: 10, overflow: "hidden", backgroundColor: "#FDE8E8", color: "#B3261E", fontSize: 12, fontWeight: "700" }}>Operation note undone</Text>
+          )}
         </View>
         {admission?.payload.qrCode ? (
           <View style={{ alignItems: "center" }}>
@@ -112,7 +115,8 @@ export default function PatientFileScreen() {
         ) : null}
       </View>
 
-      <LinedNotePages patient={patient} pages={data.notePages} user={deptUser} onChanged={reload} />
+      <LinedNotePages key={section} patient={patient} pages={filterNotePagesByCategory(data.notePages, noteCategoryForSection(section))}
+        category={noteCategoryForSection(section)} user={deptUser} onChanged={reload} />
       <View style={styles.sectionHead}>
         <Ionicons name={SECTION_ICONS[section] as any} size={18} color="#2F5D46" />
         <Text style={styles.sectionHeadText}>{section}</Text>
@@ -126,17 +130,7 @@ export default function PatientFileScreen() {
           />
         )}
         {(section === "Pre-op" || section === "Post-op") && (
-          <OpSection
-            title={section}
-            admission={admission}
-            value={admission ? String(admission.payload[section === "Pre-op" ? "preOp" : "postOp"] || "") : ""}
-            onSave={(text: string, pen?: Stroke[]) => {
-              if (!admission) return;
-              updateAdmissionSection(admission.id, section === "Pre-op" ? "preOp" : "postOp", text, deptUser, pen);
-              toast(`${section} saved.`, "success");
-              reload();
-            }}
-          />
+          <Text style={styles.meta} testID="single-note-pager-hint">{section} notes are the {noteCategoryLabel(noteCategoryForSection(section))} pages in the note pager above — one combined note system, no separate note below.</Text>
         )}
         {section === "Timeline" && (
           <Timeline records={data.timeline} user={deptUser} onChanged={reload} />
@@ -151,13 +145,13 @@ export default function PatientFileScreen() {
           <Operations patient={patient} operations={data.operations} user={deptUser} onChanged={reload} />
         )}
         {section === "Follow-up" && (
-          <FollowUps patient={patient} followUps={data.followUps} user={deptUser} onChanged={reload} />
+          <Text style={styles.meta} testID="single-note-pager-hint">Follow-up notes are the Follow-up Note pages in the note pager above — one combined note system, no separate follow-up paper below. Swipe to the blank page to write a new follow-up.</Text>
         )}
         {section === "Labs" && (
           <Labs patient={patient} labs={data.labs} user={deptUser} onChanged={reload} />
         )}
         {section === "Notes" && (
-          <Notes patient={patient} notes={data.notes} user={deptUser} onChanged={reload} />
+          <Text style={styles.meta} testID="single-note-pager-hint">General notes are in the note pager above. Overview shows every note type combined; Pre-op, Post-op, Follow-up and Operations filter the same pager.</Text>
         )}
         {section === "Reviews" && (
           <Reviews patient={patient} reviews={data.reviews} user={deptUser} onChanged={reload} />
@@ -272,135 +266,6 @@ function Overview({ patient, admission, admissions, discharges, user, onChanged 
   );
 }
 
-function OpSection({ title, admission, value, onSave }: any) {
-  const styles = useStyles();
-  const [text, setText] = useState(value);
-  const [pen, setPen] = useState<Stroke[]>([]);
-  const [editing, setEditing] = useState(false);
-  if (!admission) return <EmptyState icon="bed-outline" title="Patient not admitted" subtitle={`${title} notes are written during admission.`} />;
-  return (
-    <View style={{ gap: spacing.md }}>
-      <Text style={styles.sectionTitle}>{title} record</Text>
-      {editing ? (
-        <>
-          <Field
-            label={`${title} notes`}
-            value={text}
-            onChangeText={setText}
-            multiline
-            style={{ minHeight: 160, textAlignVertical: "top" }}
-            placeholder={title === "Pre-op"
-              ? "Pre-operative assessment, investigations, consent, fitness, plan…"
-              : "Operation notes, post-op condition, drains, wound, mobilization, plan…"}
-            testID={`file-${title.toLowerCase()}-text`}
-          />
-          <PenField label={`${title} pen writing`} strokes={pen} onChange={setPen} />
-          <PrimaryButton title={`Save ${title}`} onPress={() => { onSave(text, pen); setEditing(false); }} />
-          <PrimaryButton title="Cancel" variant="secondary" onPress={() => { setText(value); setEditing(false); }} />
-        </>
-      ) : (
-        <>
-          <View style={styles.card}>
-            <Text style={styles.body}>{value || `No ${title} record written yet.`}</Text>
-          </View>
-          <PrimaryButton title={`Write / edit ${title}`} onPress={() => { setText(value); setEditing(true); }} />
-        </>
-      )}
-    </View>
-  );
-}
-
-/** Follow-up uses the same lined note paper: type choice + pen + eraser on one page. */
-function FollowUpPaper({ text, onText, strokes, onStrokes, user }: any) {
-  const [mode, setMode] = useState<"pen"|"type"|"eraser">("type");
-  const [style, setStyle] = useState<"hand"|"letters">("letters");
-  const [startLine, setStartLine] = useState(0);
-  const [w, setW] = useState(340);
-  const origin = useRef<{x:number;y:number}|null>(null); const paperRef = useRef<View>(null);
-  const gesture = useRef<any>(null); const modeRef = useRef(mode); modeRef.current = mode;
-  const userKey = user?.email || user?.id || "user";
-  const shown = style === "hand" && text.trim() ? [...strokes, ...textToHandwritingStrokes(text, userKey, { startY: noteStartLineY(startLine) })] : strokes;
-  const tp = (e:any)=> origin.current ? {x:e.nativeEvent.pageX-origin.current.x,y:e.nativeEvent.pageY-origin.current.y} : {x:e.nativeEvent.locationX,y:e.nativeEvent.locationY};
-  const pan = useMemo(()=>PanResponder.create({
-    onStartShouldSetPanResponder:()=>modeRef.current!=="type", onMoveShouldSetPanResponder:()=>modeRef.current!=="type",
-    onPanResponderTerminationRequest:()=>false,
-    onPanResponderGrant:(e)=>{ paperRef.current?.measureInWindow((x,y)=>{origin.current={x,y};}); const t=tp(e); const a={x:Math.max(.005,Math.min(.995,t.x/Math.max(1,w))),y:Math.max(.005,Math.min(.995,t.y/NOTE_PAGE_H))};
-      if(modeRef.current==="eraser"){ onStrokes(eraseStrokesNear(strokes,a)); return; }
-      gesture.current={fx:t.x,fy:t.y,ax:a.x,ay:a.y}; onStrokes([...strokes,[a]]); },
-    onPanResponderMove:(e)=>{ const t=tp(e); const a={x:t.x/Math.max(1,w),y:t.y/NOTE_PAGE_H};
-      if(modeRef.current==="eraser"){ onStrokes((prev:Stroke[])=>eraseStrokesNear(prev,a)); return; }
-      const g=gesture.current; if(!g) return; const pt=mapFingerPoint({x:g.ax,y:g.ay},{x:g.fx,y:g.fy},t,{width:w,height:NOTE_PAGE_H},0.8);
-      onStrokes((prev:Stroke[])=>prev.length?[...prev.slice(0,-1),[...prev[prev.length-1],pt]]:[[pt]]); },
-    onPanResponderRelease:()=>{gesture.current=null;},
-  }),[w,strokes]);
-  const btn=(active:boolean)=>({padding:7,borderRadius:18,backgroundColor:active?"#DCE9DE":"transparent"});
-  return (<View style={{gap:6}} testID="followup-note-paper">
-    <View ref={paperRef} onLayout={(e)=>{setW(e.nativeEvent.layout.width); paperRef.current?.measureInWindow((x,y)=>{origin.current={x,y};});}}
-      onTouchEnd={(e)=>{ if(mode==="type") setStartLine(Math.max(0,Math.min(8,Math.floor(tp(e).y/NOTE_LINE_H)))); }}
-      style={{height:NOTE_PAGE_H,backgroundColor:"#FFFDF4",borderWidth:1,borderColor:"#D8DEC9",borderRadius:12,overflow:"hidden"}} {...pan.panHandlers}>
-      {Array.from({length:10}).map((_,i)=>(<View key={i} pointerEvents="none" style={{position:"absolute",left:0,right:0,top:(i+1)*NOTE_LINE_H-1,height:1,backgroundColor:i===startLine?"#9DBFA6":"#CFE0D2"}}/>))}
-      <View pointerEvents="none" style={{position:"absolute",left:34,top:0,bottom:0,width:1,backgroundColor:"#F0C4C4"}}/>
-      <View pointerEvents="none" style={{position:"absolute",left:0,right:0,top:0,bottom:0}}><StrokeView strokes={shown} width={w} height={NOTE_PAGE_H} fill color="#1D4ED8"/></View>
-      {style==="letters" && !!text && <Text pointerEvents="none" style={{position:"absolute",left:42,top:startLine*NOTE_LINE_H+3,right:10,fontSize:17,lineHeight:NOTE_LINE_H,color:"#1E2A22"}}>{text}</Text>}
-    </View>
-    {mode==="type" && <TextInput value={text} onChangeText={onText} multiline testID="file-followup-text" placeholder="Type follow-up — tap a line first for start line" placeholderTextColor="#8A978C" style={{borderWidth:1,borderColor:"#C9D4CC",borderRadius:12,padding:10,fontSize:16,backgroundColor:"#fff"}}/>}
-    <View style={{flexDirection:"row",gap:4,alignItems:"center"}}>
-      <Pressable testID="file-followup-pen" accessibilityLabel="Pen" style={btn(mode==="pen")} onPress={()=>setMode("pen")}><Ionicons name="create-outline" size={22} color="#2F5D46"/></Pressable>
-      <Pressable accessibilityLabel="Type" style={btn(mode==="type")} onPress={()=>setMode("type")}><Ionicons name="keypad-outline" size={22} color="#2F5D46"/></Pressable>
-      <Pressable testID="followup-eraser" accessibilityLabel="Eraser" style={btn(mode==="eraser")} onPress={()=>setMode("eraser")}><Ionicons name="bandage-outline" size={22} color="#2F5D46"/></Pressable>
-      {mode==="type" && (<>
-        <Pressable testID="followup-type-hand" onPress={()=>setStyle("hand")} style={{paddingHorizontal:10,paddingVertical:6,borderRadius:14,backgroundColor:style==="hand"?"#2F5D46":"#E7EFE8"}}><Text style={{color:style==="hand"?"#fff":"#2F5D46",fontSize:13}}>Type to handwriting</Text></Pressable>
-        <Pressable testID="followup-type-letters" onPress={()=>setStyle("letters")} style={{paddingHorizontal:10,paddingVertical:6,borderRadius:14,backgroundColor:style==="letters"?"#2F5D46":"#E7EFE8"}}><Text style={{color:style==="letters"?"#fff":"#2F5D46",fontSize:13}}>Only type letters</Text></Pressable>
-      </>)}
-    </View>
-  </View>);
-}
-function FollowUps({ patient, followUps, user, onChanged }: any) {
-  const styles = useStyles();
-  const toast = useToast();
-  const [text, setText] = useState("");
-  const [nextDate, setNextDate] = useState("");
-  const [strokes, setStrokes] = useState<Stroke[]>([]);
-
-  const save = () => {
-    if (!followUpHasContent(text, strokes.length)) {
-      toast("Write follow-up text or mark with pen first.", "error");
-      return;
-    }
-    const dateError = validateFormDate(nextDate, { label: "Next follow-up date", notBefore: todayIso() });
-    if (dateError) { toast(dateError, "error"); return; }
-    addFollowUp({ patient, text, strokes, nextFollowUpDate: nextDate, user });
-    setText(""); setNextDate(""); setStrokes([]);
-    toast("Follow-up saved on patient file.", "success");
-    onChanged();
-  };
-
-  return (
-    <View style={{ gap: spacing.md }}>
-      <Text style={styles.sectionTitle}>New follow-up — type, pen mark, or both</Text>
-      <FollowUpPaper text={text} onText={setText} strokes={strokes} onStrokes={setStrokes} user={user} />
-      <Field label="Next follow-up date (YYYY-MM-DD)" value={nextDate} onChangeText={setNextDate} testID="file-followup-next" />
-      <PrimaryButton title="Save follow-up" testID="file-followup-save" onPress={save} />
-      <Text style={styles.sectionTitle}>Follow-up history</Text>
-      {followUps.length === 0
-        ? <EmptyState icon="create-outline" title="No follow-up yet" />
-        : followUps.map((f: DeptRecord) => (
-          <View key={f.id} style={styles.card}>
-            <Text style={styles.meta}>{f.createdByName} ({f.createdByRole}) · {formatWhen(f.createdAt)}</Text>
-            {!!f.payload.text && <Text style={styles.body}>{String(f.payload.text)}</Text>}
-            {Array.isArray(f.payload.strokes) && f.payload.strokes.length > 0 && (
-              <View style={[styles.penBox, { height: 160 }]}>
-                <StrokeView strokes={f.payload.strokes} width={320} height={200} />
-              </View>
-            )}
-            {!!f.payload.nextFollowUpDate && <Text style={styles.meta}>Next follow-up: {String(f.payload.nextFollowUpDate)}</Text>}
-            <DeleteRecordButton record={f} user={user} onChanged={onChanged} />
-          </View>
-        ))}
-    </View>
-  );
-}
-
 function Labs({ patient, labs, user, onChanged }: any) {
   const styles = useStyles();
   const toast = useToast();
@@ -461,57 +326,13 @@ function Labs({ patient, labs, user, onChanged }: any) {
   );
 }
 
-function Notes({ patient, notes, user, onChanged }: any) {
-  const styles = useStyles();
-  const toast = useToast();
-  const [noteType, setNoteType] = useState("Doctor visit");
-  const [text, setText] = useState("");
-  const [advice, setAdvice] = useState("");
-  const [pen, setPen] = useState<Stroke[]>([]);
-  const save = () => {
-    if (!text.trim() && !pen.length) { toast("Write visit note first.", "error"); return; }
-    addVisitNote({ patient, noteType, text, advice, penStrokes: pen, user } as any);
-    setText(""); setAdvice(""); setPen([]);
-    toast("Visit note saved. All doctors notified.", "success");
-    onChanged();
-  };
-  return (
-    <View style={{ gap: spacing.md }}>
-      <Text style={styles.sectionTitle}>Doctor visit / consultation note</Text>
-      <View style={styles.chipWrap}>
-        {["Doctor visit", "Consultation", "Ward round", "Procedure note"].map((type) => (
-          <Pressable key={type} style={[styles.chip, noteType === type && styles.chipActive]} onPress={() => setNoteType(type)}>
-            <Text style={[styles.chipText, noteType === type && styles.chipTextActive]}>{type}</Text>
-          </Pressable>
-        ))}
-      </View>
-      <Field label="Visit note" value={text} onChangeText={setText} multiline style={{ minHeight: 100, textAlignVertical: "top" }} testID="file-note-text" />
-      <Field label="Advice / plan" value={advice} onChangeText={setAdvice} multiline style={{ minHeight: 70, textAlignVertical: "top" }} />
-      <PenField label="Visit note pen writing" strokes={pen} onChange={setPen} />
-      <PrimaryButton title="Save note and notify doctors" testID="file-note-save" onPress={save} />
-      <Text style={styles.sectionTitle}>Visit history</Text>
-      {notes.length === 0
-        ? <EmptyState icon="medkit-outline" title="No doctor visit note yet" />
-        : notes.map((note: DeptRecord) => (
-          <View key={note.id} style={styles.card}>
-            <Text style={styles.cardTitle}>{note.title}</Text>
-            <Text style={styles.body}>{String(note.payload.text || note.summary)}</Text>
-            {!!note.payload.advice && <Text style={styles.body}>Advice: {String(note.payload.advice)}</Text>}
-            <Text style={styles.meta}>{note.createdByName} ({note.createdByRole}) · {formatWhen(note.createdAt)}</Text>
-            <DeleteRecordButton record={note} user={user} onChanged={onChanged} />
-          </View>
-        ))}
-    </View>
-  );
-}
-
 /** Note pages directly outside at the top of the patient file: ONE
  * full-width lined paper page is visible, swipe for the next page, the
  * last page is blank for a new note. Saving a page opens the next blank
  * page. The page shows HANDWRITING ONLY — typed text is converted to
  * cursive handwriting strokes and the typed words never show on the page.
  * No inner pen box/button/preview inside the paper. */
-function LinedNotePages({ patient, pages, user, onChanged }: any) {
+function LinedNotePages({ patient, pages, category, user, onChanged }: any) {
   const styles = useStyles();
   const [pageIndex, setPageIndex] = useState(0);
   const [pageWidth, setPageWidth] = useState(320);
@@ -537,7 +358,7 @@ function LinedNotePages({ patient, pages, user, onChanged }: any) {
   }, [pages.length, canAdd, pageWidth]);
   if (!total) return (
     <View style={{ gap: spacing.sm, marginBottom: spacing.md }} testID="note-pages-top">
-      <Text style={styles.meta}>No note pages yet. Only doctor and admin can add note pages.</Text>
+      <Text style={styles.meta}>No {category ? noteCategoryLabel(category) : "note"} pages yet. Only doctor and admin can add note pages.</Text>
     </View>
   );
   return (
@@ -555,8 +376,8 @@ function LinedNotePages({ patient, pages, user, onChanged }: any) {
           </View>
         ))}
         {canAdd && (
-          <View key={`new-note-page-${pages.length}`} style={{ width: pageWidth }}>
-            <LinedNotePage patient={patient} page={null} user={user} width={pageWidth}
+          <View key={`new-note-page-${category || "all"}-${pages.length}`} style={{ width: pageWidth }}>
+            <LinedNotePage patient={patient} page={null} defaultCategory={category || "general"} user={user} width={pageWidth}
               images={[]} onWritingChange={setWriting}
               onChanged={() => { advanceAfterSave.current = true; onChanged(); }}
               onZoom={(images: string[], index: number) => setViewer({ images, index })} />
@@ -577,11 +398,13 @@ function LinedNotePages({ patient, pages, user, onChanged }: any) {
 
 const NOTE_LINE_H = 28;
 const NOTE_PAGE_H = NOTE_LINE_H * 10;
-function LinedNotePage({ patient, page, user, width, images, onChanged, onZoom, onWritingChange }: any) {
+function LinedNotePage({ patient, page, defaultCategory, user, width, images, onChanged, onZoom, onWritingChange }: any) {
   const styles = useStyles();
   const toast = useToast();
   const isNew = !page;
-  const editable = isNew ? canAddNotePage(user.role) : canEditNotePage(user, page);
+  const editable = isNew ? canAddNotePage(user.role)
+    : canEditNotePage(user, page) || (!!user.id && user.id === page.createdBy)
+      || (!!user.email && !!page.createdByEmail && user.email.toLowerCase() === page.createdByEmail.toLowerCase());
   const userKey = user.email || user.id || user.name || "user";
   // Handwriting only: legacy typed text is converted to cursive strokes
   // for display; the typed words themselves never render on the page.
@@ -601,12 +424,17 @@ function LinedNotePage({ patient, page, user, width, images, onChanged, onZoom, 
   const [startLine, setStartLine] = useState<number>(Number(page?.payload?.startLine || 0));
   const [draft, setDraft] = useState(page?.payload?.typeStyle === "letters" ? String(page.payload.text || "") : "");
   const [extraImages, setExtraImages] = useState<string[]>([]);
+  const [noteCategory, setNoteCategory] = useState<NoteCategory>(isNew ? (defaultCategory || "general") : noteCategoryForRecord(page));
+  const [nextFollowUpDate, setNextFollowUpDate] = useState(String(page?.payload?.nextFollowUpDate || ""));
   const basePenRef = useRef<Stroke[]>(initialPen);
   const paperRef = useRef<View>(null);
   const originRef = useRef<{ x: number; y: number } | null>(null);
   const gestureRef = useRef<{ fx: number; fy: number; ax: number; ay: number } | null>(null);
   const modeRef = useRef(mode); modeRef.current = mode;
-  const dirty = JSON.stringify(pen) !== JSON.stringify(initialPen) || extraImages.length > 0 || (typeStyle === "letters" && draft !== String(page?.payload?.text || ""));
+  const dirty = JSON.stringify(pen) !== JSON.stringify(initialPen) || extraImages.length > 0
+    || (typeStyle === "letters" && draft !== String(page?.payload?.text || ""))
+    || (!isNew && noteCategory !== noteCategoryForRecord(page))
+    || nextFollowUpDate !== String(page?.payload?.nextFollowUpDate || "");
 
   // Keyboard typing converts LIVE to cursive handwriting on the same page.
   const onDraftChange = (value: string) => {
@@ -666,6 +494,10 @@ function LinedNotePage({ patient, page, user, width, images, onChanged, onZoom, 
 
   const save = () => {
     if (!editable || !dirty) return;
+    if (noteCategory === "followup" && nextFollowUpDate.trim()) {
+      const dateError = validateFormDate(nextFollowUpDate, { label: "Next follow-up date", notBefore: todayIso() });
+      if (dateError) { toast(dateError, "error"); return; }
+    }
     try {
       const allUris = [...(isNew ? [] : (Array.isArray(page.payload.imageUris) ? page.payload.imageUris : [])), ...extraImages];
       const indexes: number[] = [];
@@ -675,11 +507,11 @@ function LinedNotePage({ patient, page, user, width, images, onChanged, onZoom, 
         indexes.push(idx >= 0 ? idx : (patient.photos || []).length + indexes.length);
       }
       // Handwriting only is saved/shown: typed draft already became strokes.
-      if (isNew) addNotePage({ patient, title: "", text: typeStyle === "letters" ? draft.trim() : "", penStrokes: pen, imageUris: allUris, imageIndexes: indexes, typeStyle, startLine, user });
-      else updateNotePage({ id: page.id, title: page.title, text: typeStyle === "letters" ? draft.trim() : "", penStrokes: pen, imageUris: allUris, imageIndexes: indexes, typeStyle, startLine, user });
+      if (isNew) addNotePage({ patient, title: noteCategoryLabel(noteCategory), text: typeStyle === "letters" ? draft.trim() : "", penStrokes: pen, imageUris: allUris, imageIndexes: indexes, typeStyle, startLine, noteCategory, nextFollowUpDate: noteCategory === "followup" ? nextFollowUpDate.trim() : "", user });
+      else updateNotePage({ id: page.id, title: noteCategoryLabel(noteCategory), text: typeStyle === "letters" ? draft.trim() : "", penStrokes: pen, imageUris: allUris, imageIndexes: indexes, typeStyle, startLine, noteCategory, nextFollowUpDate: noteCategory === "followup" ? nextFollowUpDate.trim() : "", user });
       toast(isNew ? "Note page saved. New blank page open." : "Note page saved.", "success");
       setExtraImages([]); setMode("read");
-      if (isNew) { setPen([]); setDraft(""); setStartLine(0); basePenRef.current = []; }
+      if (isNew) { setPen([]); setDraft(""); setStartLine(0); setNextFollowUpDate(""); basePenRef.current = []; }
       else { if (typeStyle === "hand") setDraft(""); basePenRef.current = pen; }
       onChanged();
     } catch (e: any) { toast(String(e?.message || "Note page could not be saved."), "error"); }
@@ -687,7 +519,7 @@ function LinedNotePage({ patient, page, user, width, images, onChanged, onZoom, 
   const pickImage = async () => {
     const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (!permission.granted) { toast("Photo permission is needed to add image in note page.", "error"); return; }
-    const picked = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ["images"], quality: 0.9 });
+    const picked = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ["images"], quality: 1 });
     if (!picked.canceled && picked.assets?.[0]?.uri) setExtraImages((prev) => [...prev, picked.assets[0].uri]);
   };
   const shownImages = [...images, ...extraImages];
@@ -696,10 +528,23 @@ function LinedNotePage({ patient, page, user, width, images, onChanged, onZoom, 
   });
   return (
     <View style={{ gap: spacing.sm }} testID={isNew ? "note-page-new" : "note-page-lined"}>
-      <Text style={styles.meta}>
-        {isNew ? "New note page — pen or type, handwriting shows on the page"
-          : `${page.createdByName} (${page.createdByRole}) · ${formatWhen(page.createdAt)}`}
+      <Text style={styles.meta} testID="note-page-category-label">
+        {noteCategoryLabel(noteCategory)}{isNew ? " — new page, pen or type"
+          : ` · ${page.createdByName} (${page.createdByRole}) · ${formatWhen(page.createdAt)}`}
+        {!isNew && page.payload.nextFollowUpDate ? ` · Next follow-up: ${String(page.payload.nextFollowUpDate)}` : ""}
       </Text>
+      {editable && (
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} testID="note-category-selector">
+          <View style={{ flexDirection: "row", gap: 6 }}>
+            {NOTE_CATEGORIES.map((c) => (
+              <Pressable key={c.key} testID={`note-category-${c.key}`} onPress={() => setNoteCategory(c.key)}
+                style={{ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 14, backgroundColor: noteCategory === c.key ? "#2F5D46" : "#E7EFE8" }}>
+                <Text style={{ color: noteCategory === c.key ? "#fff" : "#2F5D46", fontSize: 13 }}>{c.label}</Text>
+              </Pressable>
+            ))}
+          </View>
+        </ScrollView>
+      )}
       <View ref={paperRef} onLayout={measurePaper} testID="note-page-paper"
         style={{ height: NOTE_PAGE_H, backgroundColor: "#FFFDF4", borderWidth: 1, borderColor: "#D8DEC9", borderRadius: 12, overflow: "hidden", shadowColor: "#334155", shadowOpacity: 0.14, shadowRadius: 10, shadowOffset: { width: 0, height: 4 }, elevation: 4 }}
         onTouchEnd={(e) => { if (mode === "read" || mode === "type") { const tp = touchPoint(e); setStartLine(Math.max(0, Math.min(8, Math.floor(tp.y / NOTE_LINE_H)))); } }}
@@ -744,6 +589,9 @@ function LinedNotePage({ patient, page, user, width, images, onChanged, onZoom, 
             <Text style={{ color: typeStyle === "letters" ? "#fff" : "#2F5D46", fontSize: 13 }}>Only type letters</Text></Pressable>
           <Text style={[styles.meta, { alignSelf: "center" }]}>Line {startLine + 1}</Text>
         </View>
+      )}
+      {editable && noteCategory === "followup" && (
+        <Field label="Next follow-up date (YYYY-MM-DD)" value={nextFollowUpDate} onChangeText={setNextFollowUpDate} testID="note-followup-next-date" />
       )}
       {editable && (
         <View style={{ flexDirection: "row", gap: 4, alignItems: "center" }}>

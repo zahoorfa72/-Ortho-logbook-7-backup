@@ -643,3 +643,96 @@ export function eraseStrokesNear(strokes: Stroke[], point: {x:number;y:number}, 
 }
 /** Start Y for a selected note line (0=top). */
 export function noteStartLineY(line:number):number{const l=Math.max(0,Math.min(8,Math.round(line)||0));return l*0.10+0.014;}
+
+
+// ------------------------------------------------- unified note categories
+// ONE note system for the whole patient file. Every note page carries a
+// category; the side-menu section filters the same pager (Overview = all).
+export const NOTE_CATEGORIES = [
+  { key: "operation", label: "Operation Note" },
+  { key: "followup", label: "Follow-up Note" },
+  { key: "preop", label: "Pre-op Note" },
+  { key: "postop", label: "Post-op Note" },
+  { key: "general", label: "General Note" },
+] as const;
+export type NoteCategory = (typeof NOTE_CATEGORIES)[number]["key"];
+
+export function normalizeNoteCategory(value: any, fallback: NoteCategory = "general"): NoteCategory {
+  const v = String(value || "").trim().toLowerCase().replace(/[\s_-]+/g, "");
+  if (v === "operation" || v === "operationnote" || v === "opnote") return "operation";
+  if (v === "followup" || v === "followupnote") return "followup";
+  if (v === "preop" || v === "preopnote" || v === "preoperative") return "preop";
+  if (v === "postop" || v === "postopnote" || v === "postoperative") return "postop";
+  if (v === "general" || v === "generalnote" || v === "note" || v === "visit" || v === "visitnote") return "general";
+  return fallback;
+}
+export function noteCategoryLabel(category: any): string {
+  return NOTE_CATEGORIES.find((c) => c.key === normalizeNoteCategory(category))?.label || "General Note";
+}
+/** Category of any existing record, incl. legacy follow-up / visit notes. */
+export function noteCategoryForRecord(record: { kind?: string; title?: string; payload?: any } | null | undefined): NoteCategory {
+  if (!record) return "general";
+  const payload = record.payload || {};
+  if (payload.noteCategory || payload.category) return normalizeNoteCategory(payload.noteCategory || payload.category);
+  if (record.kind === "followup") return "followup";
+  const title = String(record.title || payload.noteType || "").toLowerCase();
+  if (/operation|procedure note/.test(title)) return "operation";
+  if (/pre[-\s]?op/.test(title)) return "preop";
+  if (/post[-\s]?op/.test(title)) return "postop";
+  if (/follow[-\s]?up/.test(title)) return "followup";
+  return "general";
+}
+/** Side-menu section -> note filter. null = show all combined. */
+export function noteCategoryForSection(section: string | null | undefined): NoteCategory | null {
+  switch (String(section || "")) {
+    case "Operations": return "operation";
+    case "Follow-up": return "followup";
+    case "Pre-op": return "preop";
+    case "Post-op": return "postop";
+    case "Notes": return "general";
+    default: return null; // Overview/Timeline/etc: all notes combined
+  }
+}
+export function filterNotePagesByCategory<T extends { kind?: string; title?: string; payload?: any }>(
+  pages: T[], category: NoteCategory | null | undefined,
+): T[] {
+  if (!category) return [...(pages || [])];
+  return (pages || []).filter((page) => noteCategoryForRecord(page) === category);
+}
+export function notePageHasContent(page: { payload?: any; summary?: string } | null | undefined): boolean {
+  if (!page) return false;
+  const payload = page.payload || {};
+  return !!String(payload.text || page.summary || "").trim()
+    || (Array.isArray(payload.penStrokes) && payload.penStrokes.length > 0)
+    || (Array.isArray(payload.strokes) && payload.strokes.length > 0)
+    || (Array.isArray(payload.imageUris) && payload.imageUris.length > 0);
+}
+/**
+ * "Operation note undone": procedure is done (logbook procedure recorded
+ * or an operation entry marked done/completed) but no Operation Note page
+ * with content exists. Shown to doctors and admin only. A legacy post-op
+ * text counts as written so old files are not falsely marked.
+ */
+export function operationNoteUndone(input: {
+  role?: string | null;
+  procedure?: string | null;
+  procedureII?: string | null;
+  operations?: { payload?: any; summary?: string }[] | null;
+  notePages?: { kind?: string; title?: string; payload?: any; summary?: string }[] | null;
+  legacyPostOp?: string | null;
+}): boolean {
+  const role = String(input.role || "").trim().toLowerCase();
+  if (role !== "doctor" && role !== "admin") return false;
+  const doneOperation = (input.operations || []).some((op) => {
+    const status = String(op.payload?.status || op.summary || "").trim().toLowerCase();
+    return ["done", "completed", "complete", "operated"].includes(status);
+  });
+  const procedureDone = !!String(input.procedure || "").trim()
+    || !!String(input.procedureII || "").trim() || doneOperation;
+  if (!procedureDone) return false;
+  if (String(input.legacyPostOp || "").trim()) return false;
+  const written = (input.notePages || []).some(
+    (page) => noteCategoryForRecord(page) === "operation" && notePageHasContent(page),
+  );
+  return !written;
+}

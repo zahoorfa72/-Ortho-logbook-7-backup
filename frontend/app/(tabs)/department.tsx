@@ -23,7 +23,7 @@ import {
   listAdmissions, listDeptRecords, listNotificationsFor, listPatientsForDepartment,
   listPendingReviews, listQrPool, markNotificationsRead, setNotificationPrefs,
   completeDeptEntry, createOutdoorPatient, deleteApprovedEmails, listDepartmentUsers,
-  setDeletePermission, deleteAdmission, deleteDischarge, userCanDelete,
+  setDeletePermission, deleteAdmission, deleteDischarge, userCanDelete, operationNoteUndonePatientIds,
   type DeptPatient, type DeptUser, type QrPoolItem,
 } from "@/src/department/dept-store";
 import { QrView, qrHtmlTable, escapeHtmlText } from "@/src/department/qr-view";
@@ -83,7 +83,8 @@ export default function DepartmentScreen() {
     const orders = listDeptRecords("order").filter((r) => r.payload.status !== "done");
     const vitalsToday = listDeptRecords("vitals").filter((r) => isToday(r.createdAt));
     const transfersToday = listDeptRecords("transfer").filter((r) => isToday(r.createdAt));
-    return { admitted, discharged, pool, notifications, pendingReviews, dueToday, visitsToday, operations, tasks, orders, vitalsToday, transfersToday };
+    const operationNoteUndoneIds = operationNoteUndonePatientIds(deptUser.role);
+    return { admitted, discharged, pool, notifications, pendingReviews, dueToday, visitsToday, operations, tasks, orders, vitalsToday, transfersToday, operationNoteUndoneIds };
   }, [refresh, user, deptUser]);
 
   const unread = data.notifications.filter((n) => !n.read).length;
@@ -225,7 +226,7 @@ export default function DepartmentScreen() {
             {data.admitted.length === 0
               ? <EmptyState icon="bed-outline" title="No admitted patients" subtitle="Tap Admit patient to start a digital file." />
               : data.admitted.slice(0, 10).map((a) => (
-                <AdmissionCard key={a.id} admission={a} user={deptUser} onChanged={reload} onPress={() => openPatientFile(a.patientId)} />
+                <AdmissionCard key={a.id} admission={a} operationNoteUndone={data.operationNoteUndoneIds.has(a.patientId)} user={deptUser} onChanged={reload} onPress={() => openPatientFile(a.patientId)} />
               ))}
             {deptUser.role === "admin" && <DeletePermissionPanel user={deptUser} onChanged={reload} />}
             <NotificationToggles user={deptUser} onChanged={reload} />
@@ -238,14 +239,14 @@ export default function DepartmentScreen() {
             <PrimaryButton title="Admit patient" testID="dept-admit-2" onPress={() => setAdmitOpen(true)} />
             <Text style={styles.sectionTitle}>Admitted ({data.admitted.length})</Text>
             {filterAdmissions(data.admitted, search).map((a) => (
-              <AdmissionCard key={a.id} admission={a} user={deptUser} onChanged={reload} onPress={() => openPatientFile(a.patientId)} />
+              <AdmissionCard key={a.id} admission={a} operationNoteUndone={data.operationNoteUndoneIds.has(a.patientId)} user={deptUser} onChanged={reload} onPress={() => openPatientFile(a.patientId)} />
             ))}
             {filterAdmissions(data.admitted, search).length === 0 && (
               <EmptyState icon="bed-outline" title="No admitted patient found" />
             )}
             <Text style={styles.sectionTitle}>Recently discharged</Text>
             {filterAdmissions(data.discharged, search).slice(0, 20).map((a) => (
-              <AdmissionCard key={a.id} admission={a} user={deptUser} onChanged={reload} onPress={() => openPatientFile(a.patientId, String(a.payload.dischargeId || ""))} />
+              <AdmissionCard key={a.id} admission={a} operationNoteUndone={data.operationNoteUndoneIds.has(a.patientId)} user={deptUser} onChanged={reload} onPress={() => openPatientFile(a.patientId, String(a.payload.dischargeId || ""))} />
             ))}
           </>
         )}
@@ -255,7 +256,7 @@ export default function DepartmentScreen() {
             <Field label="Search DC patients" value={search} onChangeText={setSearch} placeholder="Name or MR number" testID="dept-dc-search" />
             <Text style={styles.sectionTitle}>Discharged / DC patients ({data.discharged.length})</Text>
             {filterAdmissions(data.discharged, search).map((a) => (
-              <AdmissionCard key={a.id} admission={a} user={deptUser} onChanged={reload} onPress={() => openPatientFile(a.patientId, String(a.payload.dischargeId || ""))} />
+              <AdmissionCard key={a.id} admission={a} operationNoteUndone={data.operationNoteUndoneIds.has(a.patientId)} user={deptUser} onChanged={reload} onPress={() => openPatientFile(a.patientId, String(a.payload.dischargeId || ""))} />
             ))}
             {filterAdmissions(data.discharged, search).length === 0 && <EmptyState icon="exit-outline" title="No DC patient found" />}
           </>
@@ -345,6 +346,7 @@ export default function DepartmentScreen() {
                       <Text style={styles.cardTitle}>{String(a.payload.ward || "Ward")} · Bed {String(a.payload.bed || "—")} {a.payload.qrNumber ? `· QR ${a.payload.qrNumber}` : ""}</Text>
                       <Text style={styles.cardBody}>{String(a.payload.patientName || "")} · MR {String(a.payload.mrNo || "")}</Text>
                       <Text style={styles.cardMeta}>{String(a.payload.diagnosis || "")} · Admitted {String(a.payload.admissionDate || "")}</Text>
+                      {data.operationNoteUndoneIds.has(a.patientId) && <OperationNoteUndoneBadge />}
                     </Pressable>
                   ))}
             <Text style={styles.sectionTitle}>Free QR / beds ready ({data.pool.filter((q) => !q.activePatientId).length})</Text>
@@ -367,6 +369,7 @@ export default function DepartmentScreen() {
                 <Pressable key={r.id} style={styles.card} onPress={() => openPatientFile(r.patientId)}>
                   <Text style={styles.cardTitle}>{r.title} — {String(r.payload.patientName || "")} · MR {String(r.payload.mrNo || "")}</Text>
                   <Text style={styles.cardBody}>{String(r.payload.operationDate || r.eventDate)} · {String(r.payload.status || "scheduled")}{r.payload.surgeon ? ` · Surgeon ${r.payload.surgeon}` : ""}{r.payload.anesthesia ? ` · ${r.payload.anesthesia}` : ""}</Text>
+                  {data.operationNoteUndoneIds.has(r.patientId) && <OperationNoteUndoneBadge />}
                 </Pressable>
               ))}
           </>
@@ -493,7 +496,10 @@ function StatCard({ label, value, icon, onPress }: { label: string; value: numbe
   );
 }
 
-function AdmissionCard({ admission, onPress, user, onChanged }: any) {
+function OperationNoteUndoneBadge() {
+  return <Text testID="operation-note-undone-badge" style={{ alignSelf: "flex-start", marginTop: 4, paddingHorizontal: 8, paddingVertical: 3, borderRadius: 10, overflow: "hidden", backgroundColor: "#FDE8E8", color: "#B3261E", fontSize: 12, fontWeight: "700" }}>Operation note undone</Text>;
+}
+function AdmissionCard({ admission, onPress, user, onChanged, operationNoteUndone }: any) {
   const styles = useStyles();
   const toast = useToast();
   const p = admission.payload;
@@ -508,6 +514,7 @@ function AdmissionCard({ admission, onPress, user, onChanged }: any) {
             ? `Admitted ${String(p.admissionDate || "")}${p.qrNumber ? ` · QR ${p.qrNumber}` : ""}`
             : `Discharged ${String(p.dischargeDate || "")} · DC card ready`}
         </Text>
+        {!!operationNoteUndone && <OperationNoteUndoneBadge />}
       </Pressable>
       {user && userCanDelete(user) ? (
         <PrimaryButton title={isDc ? "Delete DC patient (admin)" : "Delete admitted patient (admin)"} variant="secondary"

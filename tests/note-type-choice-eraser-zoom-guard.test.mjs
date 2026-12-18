@@ -15,10 +15,11 @@ test("eraser removes touched stroke only",()=>{
  const a=[[{x:.1,y:.1},{x:.2,y:.1}]]; const b=[[{x:.8,y:.8},{x:.9,y:.8}]];
  assert.deepEqual(eraseStrokesNear([...a,...b],{x:.12,y:.1}),b); assert.match(src,/note-page-eraser/);
 });
-test("new page ghost cleared",()=>{ assert.match(src,/new-note-page-\$\{pages\.length\}/); assert.match(src,/if \(isNew\) \{ setPen\(\[\]\)/); });
-test("follow-up same lined paper no pen box",()=>{
- const fu=src.slice(src.indexOf("function FollowUpPaper"),src.indexOf("function Labs("));
- assert.match(fu,/followup-note-paper/); assert.doesNotMatch(fu,/PenField|Pen writing attached/); assert.match(fu,/followup-eraser/);
+test("new page ghost cleared",()=>{ assert.match(src,/new-note-page-\$\{category/); assert.match(src,/if \(isNew\) \{ setPen\(\[\]\)/); });
+test("follow-up only in unified top pager, no second paper",()=>{
+ assert.doesNotMatch(src,/function FollowUpPaper|function FollowUps|followup-note-paper|New follow-up/);
+ assert.match(src,/noteCategoryForSection\(section\)/); assert.match(src,/single-note-pager-hint/);
+ assert.match(src,/note-page-eraser/);
 });
 test("zoom drag pan moves and clamps, capture handlers",()=>{
  assert.deepEqual(dragPan({x:0,y:0},50,20,2,{width:400,height:800}),{x:50,y:20});
