@@ -219,10 +219,37 @@ export const VOICE_MEDICAL_TERMS = [
   "antibiotics", "analgesia", "wound", "swelling", "deformity", "crepitus",
 ];
 
-// Voice dictation uses the phone keyboard microphone (JS only, no native
-// speech module — that module crashed the app on open in PR58-60). The
-// keyboard/Google dictation provides its own noise suppression; the app
-// adds language choice + medical translation + review before insert.
+// Voice dictation starts the phone speech recognizer directly on tap
+// (expo-speech-recognition SDK 57, lazy-required in VoiceNoteButton so an
+// old APK without the native module never crashes on open). The exact
+// PR58/59/65 crash was dashboard search loading patient photos, not
+// voice. Android VOICE_RECOGNITION + Google service provide the phone's
+// noise suppression; no app DSP switch exists. Transcript is reviewed
+// (original + editable English) before insert, never auto-inserted.
+export function buildVoiceRecognitionOptions(lang = "en-PK", languageId: VoiceLanguageId = "english") {
+  return {
+    lang,
+    interimResults: true,
+    continuous: true,
+    maxAlternatives: 1,
+    addsPunctuation: true,
+    contextualStrings: voiceContextualStrings(languageId),
+    volumeChangeEventOptions: { enabled: true, intervalMillis: 150 },
+    androidIntentOptions: {
+      EXTRA_LANGUAGE_MODEL: "free_form",
+      EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS: 10000,
+      EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS: 4000,
+      EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS: 3000,
+    },
+  };
+}
+
+/** Mic level 0..1 from recognizer volume value, for the UI meter. */
+export function voiceLevel01(volume: number | null | undefined): number {
+  const v = Number(volume);
+  if (!Number.isFinite(v)) return 0;
+  return Math.max(0, Math.min(1, (v + 2) / 12));
+}
 
 /** Clean a raw transcript: spacing, sentence case, terminal full stop. */
 export function cleanTranscript(raw: string): string {

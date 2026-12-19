@@ -23,7 +23,7 @@ test("theme never calls Appearance.setColorScheme(null) at module load",()=>{
 });
 test("doctor features still present",()=>{
   const dept=read("frontend/app/(tabs)/department.tsx");
-  for(const id of ["doctor-shortcuts","daily-summary","today-list","search-everything","dark-mode-toggle","big-buttons-toggle"])
+  for(const id of ["doctor-shortcuts","daily-summary","today-list","search-everything","theme-selector","big-buttons-toggle"])
     assert.match(dept,new RegExp(id));
   assert.match(read("frontend/app/patient-file.tsx"),/VoiceNoteButton/);
 });

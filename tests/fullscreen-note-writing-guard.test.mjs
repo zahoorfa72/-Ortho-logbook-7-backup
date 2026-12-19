@@ -10,7 +10,7 @@ test("note page writing opens full screen, preview stays small", () => {
   assert.match(file, /openFull\("type"\)/);
   assert.match(file, /openFull\("eraser"\)/);
   assert.match(file, /note-fullscreen-save/);
-  assert.match(file, /win\.height - insets\.top - insets\.bottom - 300/);
+  assert.match(file, /paperViewportH/); assert.match(file, /note-page-paper-scroll/);
   assert.match(file, /NOTE_PAGE_H/); // small preview height kept
 });
 

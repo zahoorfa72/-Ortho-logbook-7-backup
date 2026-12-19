@@ -646,6 +646,33 @@ export function eraseStrokesNear(strokes: Stroke[], point: {x:number;y:number}, 
 /** Start Y for a selected note line (0=top). */
 export function noteStartLineY(line:number):number{const l=Math.max(0,Math.min(8,Math.round(line)||0));return l*0.10+0.014;}
 
+/** Current typed line on the paper: start line + wrapped/explicit lines. */
+export function noteTypingLineIndex(draft: string, startLine: number, charsPerLine = 34): number {
+  const start = Math.max(0, Math.min(9, Math.round(startLine) || 0));
+  const per = Math.max(10, Math.round(charsPerLine) || 34);
+  let lines = 0;
+  for (const part of String(draft || "").split("\n")) {
+    lines += Math.max(1, Math.ceil(part.length / per));
+  }
+  return start + Math.max(0, lines - 1);
+}
+
+/**
+ * Paper scroll offset while typing: lines run/move with typing one line
+ * at a time so the current line stays inside the visible paper viewport
+ * above the keyboard, instead of the whole page jumping up away.
+ */
+export function notePaperScrollOffset(input: {
+  currentLine: number; lineHeight: number; viewportHeight: number; contentHeight: number;
+}): number {
+  const lineH = Math.max(1, input.lineHeight || 1);
+  const viewport = Math.max(lineH, input.viewportHeight || lineH);
+  const maxOffset = Math.max(0, (input.contentHeight || 0) - viewport);
+  // Keep current line second-from-bottom of viewport when possible.
+  const wanted = (Math.max(0, input.currentLine) + 1) * lineH - viewport + lineH;
+  return Math.max(0, Math.min(maxOffset, wanted));
+}
+
 
 // ------------------------------------------------- unified note categories
 // ONE note system for the whole patient file. Every note page carries a
