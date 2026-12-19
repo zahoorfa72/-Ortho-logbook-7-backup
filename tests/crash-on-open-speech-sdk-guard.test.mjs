@@ -2,26 +2,27 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 const read=(p)=>fs.readFileSync(p,"utf8");
-// PR67/68 (1.4.1, expo-speech-recognition) and PR69 (1.4.2, local
-// ortho-voice) both crashed on open: "Ortho Logbook keeps stopping".
-// No native speech module may be autolinked. Voice = keyboard microphone.
-test("no native speech module anywhere, version 1.4.4/18",()=>{
+// Crash on open 1.4.1-1.4.3 was Auto theme null -> Appearance (PR71),
+// not voice. App opens 1.4.4, so local ortho-voice returns as small mic.
+test("local ortho-voice only, no third-party speech, version 1.5.0/19",()=>{
   const pkg=JSON.parse(read("frontend/package.json"));
   assert.equal(pkg.dependencies["expo-speech-recognition"],undefined);
   assert.doesNotMatch(read("yarn.lock"),/expo-speech-recognition@/);
   const app=JSON.parse(read("frontend/app.json")).expo;
-  assert.equal(app.version,"1.4.4"); assert.equal(app.android.versionCode,18);
-  assert.doesNotMatch(JSON.stringify(app.plugins),/speech|ortho-voice/);
-  assert.equal(fs.existsSync("frontend/modules/ortho-voice"),false);
-  assert.equal(fs.existsSync("frontend/plugins/with-ortho-voice.js"),false);
-  assert.doesNotMatch(read("frontend/app.json"),/RECORD_AUDIO/);
+  assert.equal(app.version,"1.5.0"); assert.equal(app.android.versionCode,19);
+  assert.match(JSON.stringify(app.plugins),/with-ortho-voice/);
+  assert.equal(fs.existsSync("frontend/modules/ortho-voice/android/src/main/java/expo/modules/orthovoice/OrthoVoiceModule.kt"),true);
+  assert.equal(fs.existsSync("frontend/plugins/with-ortho-voice.js"),true);
 });
-test("voice keyboard mic prominent under and inside page, review first",()=>{
+test("small mic live on page under and inside, no extra box/duplicate",()=>{
   const btn=read("frontend/src/components/VoiceNoteButton.tsx");
-  assert.doesNotMatch(btn,/requireNativeModule|expo-speech-recognition|PermissionsAndroid/);
-  assert.match(btn,/keyboard mic/); assert.match(btn,/voice-dictation-input/);
-  assert.match(btn,/voice-review-insert/); assert.match(btn,/translateMedicalTranscript/);
+  assert.match(btn,/requireNativeModule\("OrthoVoice"\)/);
+  assert.doesNotMatch(btn,/voice-dictation-input|keyboard mic|TextInput|big/);
+  assert.match(btn,/onLive\(spokenRef\.current\)/);
+  assert.match(btn,/width: 42, height: 42/);
   const file=read("frontend/app/patient-file.tsx");
   assert.match(file,/note-voice-under-page/); assert.match(file,/note-voice-inside-page/);
-  assert.match(file,/insertTextIntoNote[\s\S]*setTypeStyle\("letters"\)/);
+  assert.match(file,/voiceLive/); assert.doesNotMatch(file,/voiceInterim|Hearing:/);
+  // Forced letters: voice/template never also converts to strokes (duplicate line).
+  assert.match(file,/forceStyle/); assert.match(file,/onDraftChange\(draft\.trim\(\)[\s\S]*?"letters"\)/);
 });

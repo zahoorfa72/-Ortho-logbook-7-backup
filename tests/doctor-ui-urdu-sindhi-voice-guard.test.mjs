@@ -49,19 +49,16 @@ test("unknown words bracketed + listed, never dropped/guessed; review required",
   assert.equal(translateMedicalTranscript("patient has pain", "english").english, "Patient has pain.");
 });
 
-test("voice UI: selector, fallback note, review before insert, no auto-insert", () => {
+test("voice UI: small mic, live on page, no extra box, urdu/sindhi review row", () => {
   const button = read("frontend/src/components/VoiceNoteButton.tsx");
-  for (const id of ["voice-language-selector", "voice-language-", "voice-keyboard-mic-hint",
-    "voice-dictation-input", "voice-check-english",
-    "voice-review", "voice-review-original", "voice-review-english",
-    "voice-review-insert", "voice-review-discard", "voice-review-untranslated"])
+  for (const id of ["voice-language-selector", "voice-language-", "voice-note-button",
+    "voice-review", "voice-review-insert", "voice-review-discard"])
     assert.ok(button.includes(id), id);
-  assert.match(button, /Check English before insert/);
-  assert.match(button, /keyboard has no Sindhi/);
-  assert.match(button, /translateMedicalTranscript\(transcript, language\)/);
-  assert.doesNotMatch(button, /requireNativeModule/); assert.match(button, /keyboard mic/);
-  // Dictated text goes to review state, not straight to onTranscript.
-  assert.match(button, /setReview\(\{ original: translated\.original/);
+  assert.doesNotMatch(button, /voice-dictation-input|voice-keyboard-mic-hint|voice-check-english|TextInput/);
+  assert.match(button, /requireNativeModule\("OrthoVoice"\)/);
+  assert.match(button, /onLive\(spokenRef\.current\)/);
+  assert.match(button, /translateMedicalTranscript\(transcript, languageRef\.current\)/);
+  assert.match(button, /setReview\(\{ original: t\.original, english: t\.english \}\)/);
 });
 
 test("professional compact UI: shortcut cards, summary strip, today/search cards", () => {

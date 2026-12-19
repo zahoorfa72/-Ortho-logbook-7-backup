@@ -20,7 +20,7 @@ import { fontFamily, fontSize, makeStyles, radius, spacing, useTheme } from "@/s
 import { canAddNotePage, canDeleteHistoryRecord, canEditNotePage, clampPageIndex, mapFingerPoint, notePageIndexAfterSave, pageIndexFromSwipe, textToHandwritingStrokes, eraseStrokesNear, noteStartLineY, followUpHasContent, qrPayload, REVIEW_TYPES, dosageIsActive, validateFormDate, todayIso, DC_CARD_SIZES, emailStatusLabel, NOTE_CATEGORIES, noteCategoryForRecord, noteCategoryForSection, noteCategoryLabel, filterNotePagesByCategory, operationNoteUndone, noteTypingLineIndex, notePaperScrollOffset, type NoteCategory, type DcCardSize, type Stroke } from "@/src/department/dept-logic";
 import { PenField, StrokeView } from "@/src/components/PenPad";
 import { VoiceNoteButton } from "@/src/components/VoiceNoteButton";
-import { mergeTranscript, REVIEW_QUICK_REPLIES, reviewQuickReplyText, templatesForCategory, templateText, type NoteTemplate } from "@/src/department/doctor-tools";
+import { REVIEW_QUICK_REPLIES, reviewQuickReplyText, templatesForCategory, templateText, type NoteTemplate } from "@/src/department/doctor-tools";
 import { ZoomableImageViewer } from "@/src/components/ZoomableImageViewer";
 import {
   activeAdmissionForPatient, addDosage, addLabReport,
@@ -494,7 +494,7 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
   const [nextFollowUpDate, setNextFollowUpDate] = useState(String(page?.payload?.nextFollowUpDate || ""));
   const [template, setTemplate] = useState<NoteTemplate | null>(null);
   const [templateLines, setTemplateLines] = useState<number[]>([]);
-  const [voiceInterim, setVoiceInterim] = useState("");
+  const voiceBaseRef = useRef("");
   const basePenRef = useRef<Stroke[]>(initialPen);
   const paperRef = useRef<View>(null);
   const originRef = useRef<{ x: number; y: number } | null>(null);
@@ -507,10 +507,12 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
     || nextFollowUpDate !== String(page?.payload?.nextFollowUpDate || "");
 
   // Keyboard typing converts LIVE to cursive handwriting on the same page.
-  const onDraftChange = (value: string) => {
+  const onDraftChange = (value: string, forceStyle?: "hand" | "letters") => {
     setDraft(value);
     const base = basePenRef.current;
-    if (typeStyle === "letters") { setPen(base); return; }
+    // Forced letters (voice/template insert): never also convert to
+    // handwriting strokes — that showed the same line twice on the page.
+    if ((forceStyle || typeStyle) === "letters") { setPen(base); return; }
     const converted = value.trim()
       ? textToHandwritingStrokes(value, userKey, { startY: noteStartLineY(startLine) })
       : [];
@@ -525,8 +527,20 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
     // never handwriting strokes, even on a page saved as handwriting.
     setTypeStyle("letters");
     if (mode !== "type") { basePenRef.current = pen; setMode("type"); }
-    onDraftChange(draft.trim() ? `${draft.trim()}\n${text.trim()}` : text.trim());
+    onDraftChange(draft.trim() ? `${draft.trim()}\n${text.trim()}` : text.trim(), "letters");
   };
+  // Live voice: words type directly on the selected page line, once.
+  // No extra box, no second copy under the page.
+  const voiceStart = () => {
+    voiceBaseRef.current = draft.trim();
+    setTypeStyle("letters");
+    if (mode !== "type") { basePenRef.current = pen; setMode("type"); }
+  };
+  const voiceLive = (text: string) => {
+    const base = voiceBaseRef.current;
+    onDraftChange(text.trim() ? (base ? `${base}\n${text.trim()}` : text.trim()) : base, "letters");
+  };
+  const voiceFinal = (text: string) => voiceLive(text);
   const insertTemplate = () => {
     if (!template) return;
     insertTextIntoNote(templateText(template, templateLines));
@@ -730,7 +744,7 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
         </View>
       )}
       {editable && (
-        <ScrollView nestedScrollEnabled keyboardShouldPersistTaps="handled" style={fullOpen ? { flexShrink: 1 } : undefined} contentContainerStyle={{ gap: 8, borderWidth: 1, borderColor: "#D8DEC9", borderRadius: 14, padding: 10, backgroundColor: "#FFFFFF" }} testID={fullOpen ? "note-templates" : "note-voice-under-page"}>
+        <ScrollView nestedScrollEnabled keyboardShouldPersistTaps="handled" style={fullOpen ? { flexShrink: 1 } : undefined} contentContainerStyle={{ gap: 8 }} testID={fullOpen ? "note-templates" : "note-voice-under-page"}>
           {fullOpen && (<View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
             <Ionicons name="document-text-outline" size={17} color="#2F5D46" /><Text style={[styles.meta, { fontWeight: "700", color: "#2F5D46" }]}>Template</Text>
             {templatesForCategory(noteCategory).map((t) => (
@@ -762,11 +776,8 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
             </View>
           )}
           <View testID={fullOpen ? "note-voice-inside-page" : "note-voice-under-page-button"}>
-          <VoiceNoteButton big
-            onInterim={setVoiceInterim}
-            onTranscript={(text) => { setVoiceInterim(""); insertTextIntoNote(mergeTranscript("", text)); }} />
+          <VoiceNoteButton onStart={voiceStart} onLive={voiceLive} onFinal={voiceFinal} />
           </View>
-          {!!voiceInterim && <Text style={styles.meta} testID="voice-note-interim">Hearing: {voiceInterim}</Text>}
         </ScrollView>
       )}
       {editable && noteCategory === "operation" && shownImages.length > 0 && (
