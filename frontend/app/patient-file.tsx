@@ -20,7 +20,7 @@ import { fontFamily, fontSize, makeStyles, radius, spacing, useTheme } from "@/s
 import { canAddNotePage, canDeleteHistoryRecord, canEditNotePage, clampPageIndex, mapFingerPoint, notePageIndexAfterSave, pageIndexFromSwipe, textToHandwritingStrokes, eraseStrokesNear, noteStartLineY, followUpHasContent, qrPayload, REVIEW_TYPES, dosageIsActive, validateFormDate, todayIso, DC_CARD_SIZES, emailStatusLabel, NOTE_CATEGORIES, noteCategoryForRecord, noteCategoryForSection, noteCategoryLabel, filterNotePagesByCategory, operationNoteUndone, noteTypingLineIndex, notePaperScrollOffset, type NoteCategory, type DcCardSize, type Stroke } from "@/src/department/dept-logic";
 import { PenField, StrokeView } from "@/src/components/PenPad";
 import { VoiceNoteButton } from "@/src/components/VoiceNoteButton";
-import { REVIEW_QUICK_REPLIES, reviewQuickReplyText, templatesForCategory, templateText, type NoteTemplate } from "@/src/department/doctor-tools";
+import { REVIEW_QUICK_REPLIES, reviewQuickReplyText, templatesForCategory, templateText, VOICE_LANGUAGES, type NoteTemplate, type VoiceLanguageId } from "@/src/department/doctor-tools";
 import { ZoomableImageViewer } from "@/src/components/ZoomableImageViewer";
 import {
   activeAdmissionForPatient, addDosage, addLabReport,
@@ -421,6 +421,11 @@ function LinedNotePages({ patient, pages: allPages, category, user, onChanged }:
 
 const NOTE_LINE_H = 28;
 const NOTE_PAGE_H = NOTE_LINE_H * 10;
+// Inside (full-screen) page: fixed line height, line COUNT fills the
+// whole screen height. Stretching only 10 lines over a viewport that
+// shrinks when options render left lines in the top ~45% with empty
+// cream below (2026-12-20 screenshot).
+const FULL_LINE_H = 34;
 function LinedNotePage({ patient, page, defaultCategory, user, width, images, onChanged, onZoom, onWritingChange }: any) {
   const styles = useStyles();
   const toast = useToast();
@@ -460,10 +465,14 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
   // 10 ruled lines stretch over the measured paper viewport instead of
   // being capped at 340px with empty space below (1.5.1 screenshot).
   const [fullPaperH, setFullPaperH] = useState(0);
-  const lineH = fullOpen ? Math.max(34, Math.floor(fullPaperH / 10) || 34) : NOTE_LINE_H;
-  const pageH = lineH * 10;
-  const pageW = fullOpen ? Math.max(280, win.width - 32) : width;
-  const paperViewportH = fullOpen ? Math.max(pageH, fullPaperH) : pageH;
+  const [insideOverlayH, setInsideOverlayH] = useState(0);
+  const lineH = fullOpen ? FULL_LINE_H : NOTE_LINE_H;
+  const fullViewportH = fullPaperH || Math.max(360, win.height - insets.top - insets.bottom - 96);
+  const savedStartLine = Number(page?.payload?.startLine || 0);
+  const contentLines = fullOpen ? Math.max(10, Math.ceil(fullViewportH / FULL_LINE_H)) : Math.max(10, savedStartLine + 2);
+  const pageH = lineH * contentLines;
+  const pageW = fullOpen ? win.width : width;
+  const paperViewportH = fullOpen ? fullViewportH : NOTE_PAGE_H;
   const paperViewportHRef = useRef(pageH);
   const dimsRef = useRef({ width: pageW, height: pageH }); dimsRef.current = { width: pageW, height: pageH };
   const openFull = (m: "read" | "pen" | "type" | "eraser") => { if (m === "type") basePenRef.current = pen; setMode(m); setFullOpen(true); };
@@ -479,7 +488,7 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
   const [draft, setDraft] = useState(page?.payload?.typeStyle === "letters" ? String(page.payload.text || "") : "");
   const [selectedLine, setSelectedLine] = useState<number>(Number(page?.payload?.startLine || 0));
   const selectLine = (line: number) => {
-    const next = Math.max(0, Math.min(9, line));
+    const next = Math.max(0, Math.min(Math.max(9, contentLines - 1), line));
     setSelectedLine(next);
     if (!draft.trim() && !pen.length) setStartLine(next);
   };
@@ -487,19 +496,20 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
   const currentTypingLine = noteTypingLineIndex(draft, startLine, Math.max(18, Math.floor((pageW - 52) / 8.5)));
   // Lines run with typing: scroll paper so current line stays visible
   // above keyboard/input, moving one line at a time as text wraps.
-  const lastScrolledLineRef = useRef(-1);
+  const lastScrolledLineRef = useRef("");
   useEffect(() => {
-    if (!fullOpen || mode !== "type") { lastScrolledLineRef.current = -1; return; }
-    // Scroll ONLY when the typing line actually changes, never on
-    // keyboard open/close or viewport resize — no jump, no flicker.
-    if (lastScrolledLineRef.current === currentTypingLine) return;
-    lastScrolledLineRef.current = currentTypingLine;
+    if (!fullOpen || mode !== "type") { lastScrolledLineRef.current = ""; return; }
+    // Scroll when the typing line changes, or the keyboard/overlay
+    // changes the visible height — current line stays above both.
+    const key = `${currentTypingLine}:${Math.round(fullPaperH / 50)}:${insideOverlayH}`;
+    if (lastScrolledLineRef.current === key) return;
+    lastScrolledLineRef.current = key;
     const offset = notePaperScrollOffset({
       currentLine: currentTypingLine, lineHeight: lineH,
-      viewportHeight: paperViewportHRef.current, contentHeight: pageH,
+      viewportHeight: Math.max(FULL_LINE_H * 2, paperViewportHRef.current - insideOverlayH), contentHeight: pageH,
     });
     paperScrollRef.current?.scrollTo({ y: offset, animated: false });
-  }, [fullOpen, mode, currentTypingLine, lineH, pageH]);
+  }, [fullOpen, mode, currentTypingLine, lineH, pageH, fullPaperH, insideOverlayH]);
   const [extraImages, setExtraImages] = useState<string[]>([]);
   const [deletedImages, setDeletedImages] = useState<string[]>([]);
   const [markOperationDone, setMarkOperationDone] = useState<boolean>(page?.payload?.operationNoteDone === true);
@@ -507,6 +517,7 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
   const [nextFollowUpDate, setNextFollowUpDate] = useState(String(page?.payload?.nextFollowUpDate || ""));
   const [template, setTemplate] = useState<NoteTemplate | null>(null);
   const [templateOpen, setTemplateOpen] = useState(false);
+  const [voiceLanguage, setVoiceLanguage] = useState<VoiceLanguageId>("english");
   const [templateLines, setTemplateLines] = useState<number[]>([]);
   const voiceBaseRef = useRef("");
   const basePenRef = useRef<Stroke[]>(initialPen);
@@ -649,34 +660,45 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
   });
   const editor = (
     <View style={fullOpen
-      ? { flex: 1, gap: 6, backgroundColor: "#FFFDF4", paddingHorizontal: 10, paddingVertical: 6, overflow: "hidden" }
+      ? { flex: 1, gap: 0, backgroundColor: "#FFFDF4", paddingHorizontal: 0, paddingVertical: 0, overflow: "hidden" }
       : { gap: spacing.sm }} testID={isNew ? "note-page-new" : "note-page-lined"}>
       {fullOpen && (
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }} testID="note-fullscreen-header">
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 10, paddingTop: 6 }} testID="note-fullscreen-header">
           <Pressable testID="note-fullscreen-close" accessibilityLabel="Close full screen writing" onPress={() => { setFullOpen(false); setMode("read"); }}
-            style={{ padding: 7, borderRadius: 18, backgroundColor: "#E7EFE8" }}>
-            <Ionicons name="close" size={22} color="#2F5D46" />
+            style={{ padding: 7, borderRadius: 18, backgroundColor: "transparent" }}>
+            <Ionicons name="close" size={26} color="#1E2A22" />
           </Pressable>
-          <Text style={{ flex: 1, fontSize: 17, fontWeight: "700", color: "#1E2A22" }}>{noteCategoryLabel(noteCategory)}</Text>
-          {dirty && editable && (
-            <Pressable testID="note-fullscreen-save" accessibilityLabel="Save note page" onPress={save}
-              style={{ padding: 7, borderRadius: 18, backgroundColor: "#2F5D46" }}>
-              <Ionicons name="checkmark" size={22} color="#fff" />
-            </Pressable>
-          )}
+          <Text style={{ flex: 1, textAlign: "center", fontSize: 22, fontWeight: "800", color: "#1E2A22" }}>{noteCategoryLabel(noteCategory)}</Text>
+          <View style={{ width: 36 }} />
         </View>
       )}
       {/* Editor name/date in a reserved row ABOVE the paper — never
           overlaid on the writing, so a long first line cannot hide
           behind the editor corner. */}
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-        <Text style={[styles.meta, { flex: 1, fontSize: 12 }]} testID="note-page-category-label">
-          {noteCategoryLabel(noteCategory)}{isNew ? " — new page" : ""}
-          {!isNew && page.payload.nextFollowUpDate ? ` · Next follow-up: ${String(page.payload.nextFollowUpDate)}` : ""}
-        </Text>
-        <Text testID="note-page-author-corner" style={{ fontSize: 11, color: "#2F5D46", fontWeight: "600" }}>
-          {isNew ? `${user.name || "Doctor"} · ${todayIso()}` : `${page.createdByName || "Doctor"} · ${formatWhen(page.createdAt)}`}
-        </Text>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 8, ...(fullOpen ? { paddingHorizontal: 10, paddingBottom: 4 } : {}) }}>
+        {fullOpen ? (
+          <>
+            <Ionicons name="person-outline" size={16} color="#2F5D46" />
+            <Text testID="note-page-author-corner" style={{ flex: 1, fontSize: 13, color: "#1E2A22" }}>
+              <Text style={{ color: "#2F5D46", fontWeight: "700" }}>{isNew ? (user.name || "Doctor") : (page.createdByName || "Doctor")}</Text>
+              {`  ·  ${isNew ? todayIso() : formatWhen(page.createdAt)}`}
+              {!isNew && page.payload.nextFollowUpDate ? ` · Next follow-up: ${String(page.payload.nextFollowUpDate)}` : ""}
+            </Text>
+            <Text testID="note-page-category-label" style={{ fontSize: 11, color: "#2F5D46", fontWeight: "600", borderWidth: 1, borderColor: "#C9D4CC", borderRadius: 8, paddingHorizontal: 8, paddingVertical: 4, overflow: "hidden" }}>
+              {noteCategoryLabel(noteCategory)}{isNew ? " — new page" : ""}
+            </Text>
+          </>
+        ) : (
+          <>
+            <Text style={[styles.meta, { flex: 1, fontSize: 12 }]} testID="note-page-category-label">
+              {noteCategoryLabel(noteCategory)}{isNew ? " — new page" : ""}
+              {!isNew && page.payload.nextFollowUpDate ? ` · Next follow-up: ${String(page.payload.nextFollowUpDate)}` : ""}
+            </Text>
+            <Text testID="note-page-author-corner" style={{ fontSize: 11, color: "#2F5D46", fontWeight: "600" }}>
+              {isNew ? `${user.name || "Doctor"} · ${todayIso()}` : `${page.createdByName || "Doctor"} · ${formatWhen(page.createdAt)}`}
+            </Text>
+          </>
+        )}
       </View>
       {!isNew && !editable && (
         <Text style={styles.meta} testID="note-page-readonly">Read-only — only {page.createdByName || "the writing doctor"} or admin can edit this page.</Text>
@@ -696,6 +718,7 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
           : { height: paperViewportH, backgroundColor: "#FFFDF4", borderWidth: 1, borderColor: "#D8DEC9", borderRadius: 12, overflow: "hidden", shadowColor: "#334155", shadowOpacity: 0.14, shadowRadius: 10, shadowOffset: { width: 0, height: 4 }, elevation: 4 }}>
         <ScrollView ref={paperScrollRef} testID="note-page-paper-scroll" nestedScrollEnabled
           scrollEnabled={mode !== "pen" && mode !== "eraser"} showsVerticalScrollIndicator={false}
+          contentContainerStyle={fullOpen ? { paddingBottom: insideOverlayH } : undefined}
           keyboardShouldPersistTaps="handled">
           <View ref={paperRef} onLayout={measurePaper} testID="note-page-paper"
             style={{ height: pageH, width: pageW, backgroundColor: "#FFFDF4" }}
@@ -709,7 +732,7 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
               else if (editable && mode === "read") { basePenRef.current = pen; setMode("type"); }
             }}
             {...pan.panHandlers}>
-            {Array.from({ length: 10 }).map((_, i) => (
+            {Array.from({ length: contentLines }).map((_, i) => (
               <View key={i} pointerEvents="none" style={{ position: "absolute", left: 0, right: 0, top: (i + 1) * lineH - 1, height: 1, backgroundColor: i === (mode === "type" ? currentTypingLine : selectedLine) ? "#9DBFA6" : "#CFE0D2" }} />
             ))}
             <View pointerEvents="none" style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: 0 }}>
@@ -729,7 +752,7 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
                 placeholderTextColor="#8A978C" returnKeyType="done" onSubmitEditing={finishTyping}
                 textAlignVertical="top" underlineColorAndroid="transparent"
                 style={{ position: "absolute", left: 42, top: startLine * lineH + 3, right: 10,
-                  height: (10 - startLine) * lineH, padding: 0, margin: 0,
+                  height: Math.max(lineH, (contentLines - startLine) * lineH), padding: 0, margin: 0,
                   fontSize: 17, lineHeight: lineH, includeFontPadding: false,
                   color: typeStyle === "hand" ? "transparent" : "#1E2A22",
                   backgroundColor: "transparent" }} />
@@ -743,6 +766,16 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
         </ScrollView>
       </View>
       </Pressable>
+      {/* Inside view: ALL options live INSIDE the page as a cream
+          overlay footer on the paper (matching page colour/design),
+          never below it eating screen height as empty space. */}
+      <View testID={fullOpen ? "note-inside-overlay" : undefined}
+        onLayout={fullOpen ? (e) => { const h = e.nativeEvent.layout.height; if (Math.abs(h - insideOverlayH) > 2) setInsideOverlayH(h); } : undefined}
+        style={fullOpen
+          ? { position: "absolute", left: 0, right: 0, bottom: 0, gap: 6, maxHeight: "55%",
+              backgroundColor: "#FFFDF4", borderTopWidth: 1, borderTopColor: "#D8DEC9",
+              paddingHorizontal: 10, paddingTop: 6, paddingBottom: 6 }
+          : { gap: spacing.sm }}>
       {shownImages.length > 0 && (
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: spacing.sm }}>
           {shownImages.map((uri: string, i: number) => (
@@ -760,7 +793,7 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
           ))}
         </View>
       )}
-      {editable && mode === "type" && (
+      {editable && !fullOpen && mode === "type" && (
         <View testID="note-inside-options" style={{ flexDirection: "row", gap: 6, ...(fullOpen ? { backgroundColor: "#FFFDF4", borderTopWidth: 1, borderTopColor: "#E3E7D2", paddingTop: 8 } : {}) }}>
           <Pressable testID="note-type-hand" onPress={() => { setTypeStyle("hand"); const base = basePenRef.current; setPen(draft.trim() ? [...base, ...textToHandwritingStrokes(draft, userKey, { startY: noteStartLineY(startLine) })] : base); }} style={{ paddingHorizontal: 8, paddingVertical: 4, borderRadius: 12, backgroundColor: typeStyle === "hand" ? "#2F5D46" : "#E7EFE8" }}>
             <Text style={{ color: typeStyle === "hand" ? "#fff" : "#2F5D46", fontSize: 12 }}>Type to handwriting</Text></Pressable>
@@ -769,8 +802,124 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
           <Text style={[styles.meta, { alignSelf: "center" }]} testID="note-current-line">Line {currentTypingLine + 1}</Text>
         </View>
       )}
-      {editable && (
-        <ScrollView nestedScrollEnabled keyboardShouldPersistTaps="handled" style={fullOpen ? { flexShrink: 1, backgroundColor: "#FFFDF4" } : undefined} contentContainerStyle={{ gap: 8 }} testID={fullOpen ? "note-templates" : "note-voice-under-page"}>
+      {editable && fullOpen && (
+        <View testID="note-mockup-footer" style={{ gap: 8 }}>
+          {templateOpen && (
+            <ScrollView nestedScrollEnabled keyboardShouldPersistTaps="handled" style={{ maxHeight: template ? 220 : 110, backgroundColor: "#FFFDF4" }} contentContainerStyle={{ gap: 6 }} testID="note-templates">
+              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
+                {templatesForCategory(noteCategory).map((t) => (
+                  <Pressable key={t.id} testID={`note-template-${t.id}`}
+                    onPress={() => { setTemplate(template?.id === t.id ? null : t); setTemplateLines(t.lines.map((_, i) => i)); }}
+                    style={{ paddingHorizontal: 10, paddingVertical: 5, minHeight: 32, borderRadius: 999, justifyContent: "center", borderWidth: 1, borderColor: template?.id === t.id ? "#2F5D46" : "#C9D4CC", backgroundColor: template?.id === t.id ? "#2F5D46" : "#F4F8F4" }}>
+                    <Text style={{ color: template?.id === t.id ? "#fff" : "#2F5D46", fontSize: 12, fontWeight: "600" }}>{t.label}</Text>
+                  </Pressable>
+                ))}
+              </View>
+              {template && template.lines.map((line, i) => {
+                const checked = templateLines.includes(i);
+                return (
+                  <Pressable key={i} testID={`note-template-line-${i}`}
+                    onPress={() => setTemplateLines((prev) => checked ? prev.filter((x) => x !== i) : [...prev, i].sort((a, b) => a - b))}
+                    style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 3, minHeight: 32, borderBottomWidth: 1, borderBottomColor: "#E4EFE6" }}>
+                    <Ionicons name={checked ? "checkbox" : "square-outline"} size={21} color="#2F5D46" />
+                    <Text style={{ flex: 1, fontSize: 14, color: "#1E2A22" }}>{line}</Text>
+                  </Pressable>
+                );
+              })}
+              {template && (
+                <Pressable testID="note-template-insert" onPress={insertTemplate}
+                  style={{ alignSelf: "flex-start", paddingHorizontal: 12, paddingVertical: 7, minHeight: 34, borderRadius: 999, backgroundColor: "#2F5D46", justifyContent: "center" }}>
+                  <Text style={{ color: "#fff", fontWeight: "700" }}>Insert ticked lines</Text>
+                </Pressable>
+              )}
+            </ScrollView>
+          )}
+          {/* Mockup row 1: type mode + Template + mic, inside the page */}
+          <View testID="note-inside-options" style={{ flexDirection: "row", gap: 6, alignItems: "center" }}>
+            <Pressable testID="note-type-hand" onPress={() => { setTypeStyle("hand"); if (mode !== "type") { basePenRef.current = pen; setMode("type"); } const base = basePenRef.current; setPen(draft.trim() ? [...base, ...textToHandwritingStrokes(draft, userKey, { startY: noteStartLineY(startLine) })] : base); }}
+              style={{ flex: 1.25, minHeight: 42, borderRadius: 10, borderWidth: 1, borderColor: "#C9D4CC", justifyContent: "center", paddingHorizontal: 8, backgroundColor: typeStyle === "hand" ? "#2F5D46" : "#FFFDF4" }}>
+              <Text numberOfLines={1} style={{ color: typeStyle === "hand" ? "#fff" : "#2F5D46", fontSize: 12, fontWeight: "600" }}>✎ Type to handwriting</Text>
+            </Pressable>
+            <Pressable testID="note-type-letters" onPress={() => { setTypeStyle("letters"); setPen(basePenRef.current); if (mode !== "type") { basePenRef.current = pen; setMode("type"); } }}
+              style={{ flex: 1.1, minHeight: 42, borderRadius: 10, justifyContent: "center", paddingHorizontal: 8, backgroundColor: typeStyle === "letters" ? "#2F5D46" : "#E7EFE8" }}>
+              <Text numberOfLines={1} style={{ color: typeStyle === "letters" ? "#fff" : "#2F5D46", fontSize: 12, fontWeight: "700" }}>{typeStyle === "letters" ? "✓ " : ""}Only type letters</Text>
+            </Pressable>
+            <Pressable testID="note-template-toggle" onPress={() => setTemplateOpen((v) => !v)}
+              style={{ flex: 0.85, minHeight: 42, borderRadius: 10, borderWidth: 1, borderColor: "#C9D4CC", flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 4, backgroundColor: templateOpen ? "#E7EFE8" : "#FFFDF4" }}>
+              <Ionicons name="document-text-outline" size={16} color="#2F5D46" />
+              <Text style={{ fontWeight: "600", color: "#2F5D46", fontSize: 12 }}>Template</Text>
+            </Pressable>
+            <View testID="note-voice-inside-page">
+              <VoiceNoteButton hideLanguages language={voiceLanguage} onLanguageChange={setVoiceLanguage} onStart={voiceStart} onLive={voiceLive} onFinal={voiceFinal} />
+            </View>
+          </View>
+          {/* Mockup row 2: EN / اردو / سنڌي + Pen Grid Eraser Image */}
+          <View testID="note-inside-toolbar" style={{ flexDirection: "row", gap: 6, alignItems: "center" }}>
+            <View testID="voice-language-selector" style={{ flexDirection: "row", borderWidth: 1, borderColor: "#C9D4CC", borderRadius: 10, overflow: "hidden" }}>
+              {VOICE_LANGUAGES.map((item) => {
+                const active = voiceLanguage === item.id;
+                return (
+                  <Pressable key={item.id} testID={`voice-language-${item.id}`} accessibilityLabel={`Voice language ${item.label}`}
+                    onPress={() => setVoiceLanguage(item.id)}
+                    style={{ minHeight: 38, paddingHorizontal: 10, justifyContent: "center", backgroundColor: active ? "#2F5D46" : "#FFFDF4" }}>
+                    <Text style={{ color: active ? "#fff" : "#2F5D46", fontSize: 12, fontWeight: "700" }}>
+                      {item.id === "english" ? "EN" : item.id === "urdu" ? "اردو" : "سنڌي Sindhi"}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+            <View style={{ flex: 1 }} />
+            {([
+              { id: "note-page-pen-mode", label: "Pen", icon: "pencil-outline", active: mode === "pen", onPress: () => setMode(mode === "pen" ? "read" : "pen") },
+              { id: "note-page-type-mode", label: "Grid", icon: "grid-outline", active: mode === "type", onPress: () => { if (mode === "type") finishTyping(); else { basePenRef.current = pen; setMode("type"); } } },
+              { id: "note-page-eraser", label: "Eraser", icon: "bandage-outline", active: mode === "eraser", onPress: () => setMode(mode === "eraser" ? "read" : "eraser") },
+              { id: "note-page-add-image", label: "Image", icon: "image-outline", active: false, onPress: pickImage },
+            ] as const).map((b) => (
+              <Pressable key={b.id} testID={b.id} accessibilityLabel={b.label} onPress={b.onPress} style={{ alignItems: "center", gap: 1 }}>
+                <View style={{ width: 40, height: 40, borderRadius: 20, borderWidth: 1, borderColor: "#C9D4CC", alignItems: "center", justifyContent: "center", backgroundColor: b.active ? "#DCE9DE" : "#FFFDF4" }}>
+                  <Ionicons name={b.icon as any} size={19} color="#2F5D46" />
+                </View>
+                <Text style={{ fontSize: 10, color: "#2F5D46" }}>{b.label}</Text>
+              </Pressable>
+            ))}
+            {mode === "pen" && pen.length > 0 && (
+              <Pressable testID="note-page-undo" accessibilityLabel="Undo last stroke" onPress={() => setPen((prev) => prev.slice(0, -1))} style={{ alignItems: "center", gap: 1 }}>
+                <View style={{ width: 40, height: 40, borderRadius: 20, borderWidth: 1, borderColor: "#C9D4CC", alignItems: "center", justifyContent: "center", backgroundColor: "#FFFDF4" }}>
+                  <Ionicons name="arrow-undo-outline" size={19} color="#2F5D46" />
+                </View>
+                <Text style={{ fontSize: 10, color: "#2F5D46" }}>Undo</Text>
+              </Pressable>
+            )}
+          </View>
+          {/* Mockup row 3: words / saved state + Save Note */}
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+            <Text testID="note-current-line" style={{ fontSize: 12, color: "#5B6B5E", flex: 1 }}>
+              {draft.trim() ? draft.trim().split(/\s+/).length : 0} words · Line {currentTypingLine + 1} · {dirty ? "Not saved" : "Saved ✓"}
+            </Text>
+            {deletable && (
+              <Pressable testID="note-page-delete" accessibilityLabel="Delete note page"
+                style={{ width: 40, height: 40, borderRadius: 20, borderWidth: 1, borderColor: "#E5B4B0", alignItems: "center", justifyContent: "center" }}
+                onPress={() => Alert.alert("Delete note page?", "This note page will be deleted.", [
+                  { text: "Cancel", style: "cancel" },
+                  { text: "Delete", style: "destructive", onPress: () => {
+                    try { deleteNotePage(page.id, user); toast("Note page deleted.", "success"); setFullOpen(false); onChanged(); }
+                    catch (e: any) { toast(String(e?.message || "Delete failed."), "error"); }
+                  } },
+                ])}>
+                <Ionicons name="trash-outline" size={18} color="#B3261E" />
+              </Pressable>
+            )}
+            <Pressable testID="note-fullscreen-save" accessibilityLabel="Save note page" onPress={save} disabled={!dirty}
+              style={{ minHeight: 44, paddingHorizontal: 18, borderRadius: 10, backgroundColor: "#2F5D46", opacity: dirty ? 1 : 0.45, flexDirection: "row", alignItems: "center", gap: 6, justifyContent: "center" }}>
+              <Text style={{ color: "#fff", fontWeight: "700", fontSize: 14 }}>Save Note</Text>
+              <Ionicons name="checkmark" size={17} color="#fff" />
+            </Pressable>
+          </View>
+        </View>
+      )}
+      {editable && !fullOpen && (
+        <ScrollView nestedScrollEnabled keyboardShouldPersistTaps="handled" contentContainerStyle={{ gap: 8 }} testID="note-voice-under-page">
           {fullOpen && (<View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
             <Pressable testID="note-template-toggle" onPress={() => setTemplateOpen((v) => !v)} style={{ flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 8, paddingVertical: 4, borderRadius: 999, backgroundColor: "#E7EFE8" }}>
               <Ionicons name="document-text-outline" size={15} color="#2F5D46" /><Text style={{ fontWeight: "700", color: "#2F5D46", fontSize: 12 }}>Template</Text>
@@ -819,8 +968,8 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
       {editable && noteCategory === "followup" && (
         <Field label="Next follow-up date (YYYY-MM-DD)" value={nextFollowUpDate} onChangeText={setNextFollowUpDate} testID="note-followup-next-date" />
       )}
-      {editable && (
-        <View testID="note-inside-toolbar" style={{ flexDirection: "row", gap: 4, alignItems: "center", ...(fullOpen ? { backgroundColor: "#FFFDF4" } : {}) }}>
+      {editable && !fullOpen && (
+        <View testID="note-inside-toolbar" style={{ flexDirection: "row", gap: 4, alignItems: "center" }}>
           <Pressable testID="note-page-pen-mode" accessibilityLabel="Write with pen on note page"
             style={iconBtn(mode === "pen")} onPress={() => { if (!fullOpen) openFull("pen"); else setMode(mode === "pen" ? "read" : "pen"); }}>
             <Ionicons name="create-outline" size={20} color="#2F5D46" />
@@ -850,7 +999,7 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
           )}
         </View>
       )}
-      {deletable && (
+      {deletable && !fullOpen && (
         <Pressable testID="note-page-delete" accessibilityLabel="Delete note page"
           style={{ flexDirection: "row", alignItems: "center", gap: 6, alignSelf: "flex-end", paddingHorizontal: 10, paddingVertical: 6, borderRadius: 14, borderWidth: 1, borderColor: "#E5B4B0" }}
           onPress={() => Alert.alert("Delete note page?", "This note page will be deleted.", [
@@ -864,6 +1013,7 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
           <Text style={{ color: "#B3261E", fontSize: 13, fontWeight: "600" }}>Delete note</Text>
         </Pressable>
       )}
+      </View>
     </View>
   );
   if (!fullOpen) return editor;

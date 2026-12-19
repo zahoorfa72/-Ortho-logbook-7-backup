@@ -24,14 +24,21 @@ function loadSpeechModule(): any | null {
   }
 }
 
-export function VoiceNoteButton({ onLive, onFinal, onStart }: {
+export function VoiceNoteButton({ onLive, onFinal, onStart, language: languageProp, onLanguageChange, hideLanguages }: {
   onLive: (text: string) => void;
   onFinal: (text: string) => void;
   onStart?: () => void;
+  // Mockup layout: mic sits in row 1, language chips in row 2 of the
+  // page footer, so the page controls the language and hides chips here.
+  language?: VoiceLanguageId;
+  onLanguageChange?: (id: VoiceLanguageId) => void;
+  hideLanguages?: boolean;
 }) {
   const [listening, setListening] = useState(false);
   const [level, setLevel] = useState(0);
-  const [language, setLanguage] = useState<VoiceLanguageId>("english");
+  const [languageState, setLanguageState] = useState<VoiceLanguageId>("english");
+  const language = languageProp ?? languageState;
+  const setLanguage = (id: VoiceLanguageId) => { setLanguageState(id); onLanguageChange?.(id); };
   const [note, setNote] = useState("");
   const [review, setReview] = useState<{ original: string; english: string } | null>(null);
   const spokenRef = useRef("");
@@ -130,11 +137,11 @@ export function VoiceNoteButton({ onLive, onFinal, onStart }: {
       <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }} testID="voice-language-selector">
         <Pressable testID="voice-note-button" onPress={toggle}
           accessibilityLabel={listening ? "Stop voice, words are typing on the page" : "Tap mic and talk, words type live on the page"}
-          style={{ width: 38, height: 38, borderRadius: 19, alignItems: "center", justifyContent: "center",
+          style={{ width: hideLanguages ? 44 : 38, height: hideLanguages ? 44 : 38, borderRadius: 22, alignItems: "center", justifyContent: "center",
             backgroundColor: listening ? "#B3261E" : "#2F5D46" }}>
           <Ionicons name={listening ? "stop" : "mic"} size={20} color="#fff" />
         </Pressable>
-        {VOICE_LANGUAGES.map((item) => {
+        {!hideLanguages && VOICE_LANGUAGES.map((item) => {
           const active = language === item.id;
           return (
             <Pressable key={item.id} testID={`voice-language-${item.id}`}
@@ -158,9 +165,9 @@ export function VoiceNoteButton({ onLive, onFinal, onStart }: {
           Listening {voiceLanguage(language).label}… tap mic to stop
         </Text>}
       </View>
-      {!!note && <Text testID="voice-language-fallback" style={{ fontSize: 12, color: "#8A5A00" }}>{note}</Text>}
+      {!!note && <Text testID="voice-language-fallback" style={{ fontSize: 12, color: "#8A5A00", ...(hideLanguages ? { position: "absolute", bottom: 52, right: 0, width: 240, backgroundColor: "#FFFDF4", borderWidth: 1, borderColor: "#D8DEC9", borderRadius: 10, padding: 8 } : {}) }}>{note}</Text>}
       {review && (
-        <View testID="voice-review" style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+        <View testID="voice-review" style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap", ...(hideLanguages ? { position: "absolute", bottom: 52, right: 0, width: 260, backgroundColor: "#FFFDF4", borderWidth: 1, borderColor: "#D8DEC9", borderRadius: 10, padding: 8 } : {}) }}>
           <Text style={{ fontSize: 13, color: "#1E2A22", flexShrink: 1 }}>
             English: {review.english}
           </Text>

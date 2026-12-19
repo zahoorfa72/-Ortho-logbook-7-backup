@@ -23,11 +23,11 @@ test("stable viewport, fixed header, no keyboard jump",()=>{
   assert.match(file,/testID="note-page-fullscreen"\n\s+style=\{\{ flex: 1,[^}]*paddingTop: insets\.top,/);
   // paper flexes inside, scroll only on typing-line change, no animation
   assert.match(file,/flex: 1, minHeight: 34 \* 4, backgroundColor: "#FFFDF4", overflow: "hidden"/); assert.doesNotMatch(file,/maxHeight: paperViewportH/);
-  assert.match(file,/lastScrolledLineRef\.current === currentTypingLine/);
+  assert.match(file,/lastScrolledLineRef\.current === key/);
   assert.match(file,/scrollTo\(\{ y: offset, animated: false \}\)/);
 });
 
-test("version 1.5.5/24",()=>{
+test("version 1.5.6/25",()=>{
   const app=JSON.parse(read("frontend/app.json")).expo;
-  assert.equal(app.version,"1.5.5"); assert.equal(app.android.versionCode,24);
+  assert.equal(app.version,"1.5.6"); assert.equal(app.android.versionCode,25);
 });

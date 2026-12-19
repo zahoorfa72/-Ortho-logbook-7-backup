@@ -16,14 +16,14 @@ test("inside page true full screen, paper fills, options inside cream page",()=>
   const file=read("frontend/app/patient-file.tsx");
   assert.doesNotMatch(file,/maxHeight: paperViewportH/);
   assert.match(file,/fullPaperH/);
-  assert.match(file,/Math\.max\(34, Math\.floor\(fullPaperH \/ 10\)/);
+  assert.match(file,/contentLines = fullOpen \? Math\.max\(10, Math\.ceil\(fullViewportH \/ FULL_LINE_H\)\)/);
   assert.match(file,/note-inside-options/);
   assert.match(file,/note-inside-toolbar/);
-  assert.match(file,/backgroundColor: "#FFFDF4", paddingHorizontal: 10/);
+  assert.match(file,/testID=\{fullOpen \? "note-inside-overlay"/);
   // outside view unchanged: fixed 10-line preview height remains
   assert.match(file,/height: paperViewportH, backgroundColor: "#FFFDF4", borderWidth: 1/);
 });
-test("version 1.5.5/24",()=>{
+test("version 1.5.6/25",()=>{
   const app=JSON.parse(read("frontend/app.json")).expo;
-  assert.equal(app.version,"1.5.5"); assert.equal(app.android.versionCode,24);
+  assert.equal(app.version,"1.5.6"); assert.equal(app.android.versionCode,25);
 });
