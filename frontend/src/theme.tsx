@@ -258,7 +258,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
           if (parsed && typeof parsed === "object") setBrandingState({ ...defaultBranding, ...parsed, pdfPatientFields: (Array.isArray(parsed.pdfPatientFields) ? parsed.pdfPatientFields : defaultBranding.pdfPatientFields), pdfHeadingLevels: (Array.isArray(parsed.pdfHeadingLevels) ? parsed.pdfHeadingLevels : (defaultBranding.pdfHeadingLevels || [])).map((g: any) => ({ ...g, fields: Array.isArray(g?.fields) ? g.fields : [] })) });
         } catch {}
       }
-    });
+    }).catch(() => {});
   }, []);
 
   const setBranding = async (next: BrandingConfig) => {
@@ -289,7 +289,7 @@ export const fontFamily = {
 
 export function setColorScheme(scheme: ColorScheme | null) {
   // Appearance.setColorScheme expects ColorSchemeName; cast to satisfy TS.
-  Appearance.setColorScheme?.(scheme as any);
+  try { Appearance.setColorScheme?.(scheme as any); } catch {}
 }
 
 setColorScheme(themes.dark ? null : defaultScheme);
