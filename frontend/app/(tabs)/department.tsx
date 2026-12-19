@@ -16,7 +16,7 @@ import { SideMenu, SideMenuButton } from "@/src/components/SideMenu";
 import { PrimaryButton } from "@/src/components/PrimaryButton";
 import { EmptyState } from "@/src/components/EmptyState";
 import { useToast } from "@/src/components/toast";
-import { fontFamily, fontSize, makeStyles, radius, setPreferredColorScheme, spacing, useTheme } from "@/src/theme";
+import { fontFamily, fontSize, makeStyles, radius, spacing, THEME_PREFERENCES, useTheme } from "@/src/theme";
 import { dailySummary, patientQrCardHtml, REVIEW_QUICK_REPLIES, reviewQuickReplyText, searchEverything, todayList } from "@/src/department/doctor-tools";
 import { parseQrPayload, qrPayload, isToday, qrScanAction, validateFormDate, todayIso, canDeleteHistoryRecord, type NotificationCategory } from "@/src/department/dept-logic";
 import {
@@ -43,7 +43,7 @@ const PREF_LABELS: { key: NotificationCategory; label: string; sub: string }[] =
 
 export default function DepartmentScreen() {
   const styles = useStyles();
-  const { colors, scheme } = useTheme();
+  const { colors, scheme, themePreference, setThemePreference } = useTheme();
   const insets = useSafeAreaInsets();
   const { user } = useAuth();
   const toast = useToast();
@@ -384,12 +384,24 @@ export default function DepartmentScreen() {
               <View style={styles.toggleRowCompact}>
                 <Ionicons name="moon-outline" size={19} color={colors.brandPrimary} />
                 <View style={{ flex: 1 }}>
-                  <Text style={styles.todayTitle}>Night-duty dark mode</Text>
-                  <Text style={styles.cardMeta}>Dark screen for night duty; follows phone when off</Text>
+                  <Text style={styles.todayTitle}>Theme</Text>
+                  <Text style={styles.cardMeta}>Auto follows phone · now {scheme}</Text>
                 </View>
-                <Switch testID="dark-mode-toggle" value={scheme === "dark"}
-                  onValueChange={(value) => { void setPreferredColorScheme(value ? "dark" : null); }}
-                  trackColor={{ false: colors.border, true: colors.brandPrimary }} />
+                <View testID="theme-selector" style={{ flexDirection: "row", gap: 5 }}>
+                  {THEME_PREFERENCES.map((option) => {
+                    const active = themePreference === option.id;
+                    return (
+                      <Pressable key={option.id} testID={`theme-${option.id}`}
+                        accessibilityLabel={`Theme ${option.label}`}
+                        onPress={() => { void setThemePreference(option.id); }}
+                        style={{ minHeight: 38, paddingHorizontal: 11, borderRadius: 999, justifyContent: "center",
+                          borderWidth: 1, borderColor: active ? colors.brandPrimary : colors.border,
+                          backgroundColor: active ? colors.brandPrimary : colors.surfaceSecondary }}>
+                        <Text style={{ color: active ? colors.onBrandPrimary : colors.onSurface, fontSize: 13, fontWeight: "700" }}>{option.label}</Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
               </View>
             </View>
             <View style={styles.grid}>

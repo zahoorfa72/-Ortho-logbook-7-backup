@@ -12,7 +12,7 @@ import { ErrorBoundary } from "@/src/components/error-boundary";
 import { ToastProvider, useToast } from "@/src/components/toast";
 import { queryClient } from "@/src/query-client";
 import { initializeDatabase, repairDatabaseData } from "@/src/db/database";
-import { ThemeProvider } from "@/src/theme";
+import { ThemeProvider, useTheme } from "@/src/theme";
 import { startAutomaticDriveBackup } from "@/src/utils/storage/drive-auto-backup";
 import { attemptDueLowStockReport, checkAndSendImmediateLowStockAlerts } from "@/src/utils/low-stock-auto-report";
 import { DriveSyncIndicator } from "@/src/utils/storage/drive-sync-status";
@@ -22,6 +22,11 @@ import { AppUpdatePrompt } from "@/src/components/app-update-prompt";
 import { installGlobalErrorCapture } from "@/src/utils/problem-report";
 
 LogBox.ignoreAllLogs(true);
+
+function ThemedStatusBar() {
+  const { scheme } = useTheme();
+  return <StatusBar barStyle={scheme === "dark" ? "light-content" : "dark-content"} translucent backgroundColor="transparent" />;
+}
 
 function LowStockAlertBootstrap() {
   const toast = useToast();
@@ -145,7 +150,7 @@ export default function RootLayout() {
                 <AuthProvider>
                   <ToastProvider>
                     <LowStockAlertBootstrap />
-                    <StatusBar barStyle="dark-content" translucent backgroundColor="transparent" />
+                    <ThemedStatusBar />
                     <StatusRow />
                     <SupabaseChangeApprovalAlert />
                     <AppUpdatePrompt />

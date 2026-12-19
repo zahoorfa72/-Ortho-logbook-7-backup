@@ -78,14 +78,31 @@ export const defaultScheme = "light" satisfies ColorScheme;
 export const themes: { light: ThemeColors; dark?: ThemeColors } = { light, dark };
 
 const SCHEME_KEY = "ortho_color_scheme";
-/** Night-duty toggle: force dark/light, or null to follow the phone. */
+/** Theme choice: auto follows phone, light/dark force that scheme. */
+export type ThemePreference = "auto" | "light" | "dark";
+export const THEME_PREFERENCES: { id: ThemePreference; label: string }[] = [
+  { id: "auto", label: "Auto" },
+  { id: "light", label: "Light" },
+  { id: "dark", label: "Dark" },
+];
+export function parseThemePreference(saved: unknown): ThemePreference {
+  return saved === "dark" || saved === "light" ? saved : "auto";
+}
+export async function loadThemePreference(): Promise<ThemePreference> {
+  let saved: string | null = ""; try { saved = await storage.getItem<string>(SCHEME_KEY, ""); } catch {}
+  return parseThemePreference(saved);
+}
+export async function saveThemePreference(preference: ThemePreference) {
+  try { await storage.setItem(SCHEME_KEY, preference); } catch {}
+}
+/** Legacy wrapper: force dark/light, or null = auto (follow phone). */
 export async function setPreferredColorScheme(scheme: ColorScheme | null) {
   setColorScheme(scheme);
-  try { await storage.setItem(SCHEME_KEY, scheme || ""); } catch {}
+  await saveThemePreference(scheme || "auto");
 }
 export async function loadPreferredColorScheme(): Promise<ColorScheme | null> {
-  let saved: string | null = ""; try { saved = await storage.getItem<string>(SCHEME_KEY, ""); } catch {}
-  return saved === "dark" || saved === "light" ? saved : null;
+  const preference = await loadThemePreference();
+  return preference === "auto" ? null : preference;
 }
 
 export type BrandingConfig = {
@@ -237,20 +254,29 @@ type ThemeContextValue = {
   branding: BrandingConfig;
   setBranding: (next: BrandingConfig) => Promise<void>;
   resetBranding: () => Promise<void>;
+  themePreference: ThemePreference;
+  setThemePreference: (next: ThemePreference) => Promise<void>;
 };
 
 const ThemeContext = createContext<ThemeContextValue>({
   branding: defaultBranding,
   setBranding: async () => undefined,
   resetBranding: async () => undefined,
+  themePreference: "auto",
+  setThemePreference: async () => undefined,
 });
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
   const [branding, setBrandingState] = useState(defaultBranding);
+  const [themePreference, setThemePreferenceState] = useState<ThemePreference>("auto");
 
   useEffect(() => {
-    // Night-duty dark preference survives restart.
-    loadPreferredColorScheme().then((scheme) => { if (scheme) setColorScheme(scheme); }).catch(() => {});
+    // Saved Auto/Light/Dark choice survives restart. Applied after mount
+    // (never at module load) inside try/catch in setColorScheme.
+    loadThemePreference().then((preference) => {
+      setThemePreferenceState(preference);
+      setColorScheme(preference === "auto" ? null : preference);
+    }).catch(() => {});
     storage.getItem<string>(BRANDING_KEY, "").then((saved) => {
       if (typeof saved === "string" && saved) {
         try {
@@ -271,7 +297,13 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     await storage.setItem(BRANDING_KEY, JSON.stringify(defaultBranding));
   };
 
-  return <ThemeContext.Provider value={{ branding, setBranding, resetBranding }}>{children}</ThemeContext.Provider>;
+  const setThemePreference = async (next: ThemePreference) => {
+    setThemePreferenceState(next);
+    setColorScheme(next === "auto" ? null : next);
+    await saveThemePreference(next);
+  };
+
+  return <ThemeContext.Provider value={{ branding, setBranding, resetBranding, themePreference, setThemePreference }}>{children}</ThemeContext.Provider>;
 }
 
 export const spacing = { xs: 4, sm: 8, base: 12, md: 12, lg: 16, xl: 24, xxl: 32, xxxl: 48, huge: 48 };
@@ -346,8 +378,10 @@ function readableColor(preferred: unknown, backgrounds: string[], fallback: stri
 
 export function useTheme() {
   const system = useColorScheme();
-  const scheme: ColorScheme = system === "dark" && themes.dark ? "dark" : "light";
-  const { branding, setBranding, resetBranding } = useContext(ThemeContext);
+  const { branding, setBranding, resetBranding, themePreference, setThemePreference } = useContext(ThemeContext);
+  const scheme: ColorScheme = themePreference === "dark" ? "dark"
+    : themePreference === "light" ? "light"
+    : system === "dark" && themes.dark ? "dark" : "light";
   const base = themes[scheme] ?? themes.light;
   // In dark mode the saved (light) branding surfaces must not force a
   // light background; dark tokens win, brand colour still applies.
@@ -372,7 +406,7 @@ export function useTheme() {
     brandTertiary: scheme === "dark" ? base.brandTertiary : branding.tertiary,
     onBrandTertiary: scheme === "dark" ? base.onBrandTertiary : branding.onTertiary,
   }), [base, branding, safeBackground, safeSurface, safeText, safeMuted, scheme]);
-  return { scheme, colors, branding, setBranding, resetBranding };
+  return { scheme, colors, branding, setBranding, resetBranding, themePreference, setThemePreference };
 }
 
 export function makeStyles<T extends StyleSheet.NamedStyles<T> | StyleSheet.NamedStyles<any>>(

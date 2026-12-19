@@ -70,19 +70,19 @@ test("one-tap review replies fit / not fit / see patient", () => {
   assert.equal(reviewQuickReplyText("nope"), "");
 });
 
-test("voice JS only: keyboard mic, medical terms, no native speech module", () => {
+test("voice tap starts SDK57 recognizer, keyboard mic fallback, medical terms", () => {
   assert.ok(VOICE_MEDICAL_TERMS.includes("septic knee"));
   assert.equal(cleanTranscript("patient comfortable wound clean"), "Patient comfortable wound clean.");
   assert.equal(mergeTranscript("Wound clean.", "pain controlled"), "Wound clean. Pain controlled.");
   assert.equal(mergeTranscript("Pain controlled.", "pain controlled"), "Pain controlled.");
   const button = read("frontend/src/components/VoiceNoteButton.tsx");
-  assert.doesNotMatch(button, /require\(["']expo-speech-recognition|from ["']expo-speech-recognition/);
+  assert.match(button, /require\("expo-speech-recognition"\)/); assert.doesNotMatch(button, /from ["']expo-speech-recognition/);
   assert.match(button, /keyboard microphone/i);
   assert.match(button, /noise suppression/i);
   assert.match(button, /voice-dictation-input/);
   const pkg = JSON.parse(read("frontend/package.json"));
-  assert.equal(pkg.dependencies["expo-speech-recognition"], undefined);
-  assert.doesNotMatch(read("frontend/app.json"), /expo-speech-recognition|RECORD_AUDIO/);
+  assert.equal(pkg.dependencies["expo-speech-recognition"], "57.1.1");
+  assert.match(read("frontend/app.json"), /expo-speech-recognition/);
 });
 
 test("patient QR card html escapes and shows name/MR/bed", () => {
@@ -95,7 +95,7 @@ test("dashboard shortcuts/search/today/summary/big/dark/offline, file templates/
   const dept = read("frontend/app/(tabs)/department.tsx");
   for (const id of ["doctor-shortcuts", "my-patients", "reviews-pending",
     "operation-undone", "admit-qr", "daily-summary", "today-list",
-    "search-everything", "big-buttons-toggle", "dark-mode-toggle", "offline-first-note",
+    "search-everything", "big-buttons-toggle", "theme-selector", "offline-first-note",
     "patient-qr-card-print", "review-quick-reply"])
     assert.match(dept, new RegExp(id), id);
   const file = read("frontend/app/patient-file.tsx");

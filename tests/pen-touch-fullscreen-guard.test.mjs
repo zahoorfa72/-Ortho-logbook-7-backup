@@ -45,7 +45,7 @@ test("preview render box is uniform, never squashes 360x380 writing", () => {
 });
 
 test("full screen: no black bar, translucent status bar, app background", () => {
-  assert.match(layout, /<StatusBar barStyle="dark-content" translucent backgroundColor="transparent" \/>/);
+  assert.match(layout, /<StatusBar barStyle=\{scheme === "dark" \? "light-content" : "dark-content"\} translucent backgroundColor="transparent" \/>/);
   assert.match(layout, /GestureHandlerRootView style=\{\{ flex: 1, backgroundColor: "#F9F8F6" \}\}/);
   assert.equal(appJson.expo.android.edgeToEdgeEnabled, true);
   assert.equal(appJson.expo.androidStatusBar.translucent, true);
