@@ -5,12 +5,12 @@ const read=(p)=>fs.readFileSync(p,"utf8");
 // PR67/68 (1.4.1, expo-speech-recognition) and PR69 (1.4.2, local
 // ortho-voice) both crashed on open: "Ortho Logbook keeps stopping".
 // No native speech module may be autolinked. Voice = keyboard microphone.
-test("no native speech module anywhere, version 1.4.3/17",()=>{
+test("no native speech module anywhere, version 1.4.4/18",()=>{
   const pkg=JSON.parse(read("frontend/package.json"));
   assert.equal(pkg.dependencies["expo-speech-recognition"],undefined);
   assert.doesNotMatch(read("yarn.lock"),/expo-speech-recognition@/);
   const app=JSON.parse(read("frontend/app.json")).expo;
-  assert.equal(app.version,"1.4.3"); assert.equal(app.android.versionCode,17);
+  assert.equal(app.version,"1.4.4"); assert.equal(app.android.versionCode,18);
   assert.doesNotMatch(JSON.stringify(app.plugins),/speech|ortho-voice/);
   assert.equal(fs.existsSync("frontend/modules/ortho-voice"),false);
   assert.equal(fs.existsSync("frontend/plugins/with-ortho-voice.js"),false);
