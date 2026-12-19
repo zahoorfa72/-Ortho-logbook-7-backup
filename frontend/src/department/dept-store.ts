@@ -154,6 +154,26 @@ export function listPatientsForDepartment(search = ""): DeptPatient[] {
   });
 }
 
+/** Lightweight search rows: NO photos. Dashboard search must never load
+ * photos_json (base64 images for up to 200 patients) — that exhausted
+ * phone memory and closed the app on open (PR58/59/65 crash). */
+export function listPatientsForSearch(search = ""): DeptPatient[] {
+  initializeDatabase();
+  const term = `%${search.trim()}%`;
+  const rows = db.getAllSync<any>(
+    `SELECT id,mr_no,name,gender,age,diagnosis,procedure,date
+     FROM patients WHERE name LIKE ? OR mr_no LIKE ? OR diagnosis LIKE ? OR procedure LIKE ?
+     ORDER BY date DESC, created_at DESC LIMIT 200`,
+    [term, term, term, term],
+  );
+  return rows.map((r: any) => ({
+    id: String(r.id), mrNo: String(r.mr_no || ""), name: String(r.name || ""),
+    gender: String(r.gender || ""), age: String(r.age || ""),
+    diagnosis: String(r.diagnosis || ""), procedure: String(r.procedure || ""),
+    date: String(r.date || ""), photos: [],
+  }));
+}
+
 export function getPatientForDepartment(patientId: string): DeptPatient | null {
   return listPatientsForDepartment("").find((p) => p.id === patientId) ||
     (() => {

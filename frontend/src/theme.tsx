@@ -292,7 +292,10 @@ export function setColorScheme(scheme: ColorScheme | null) {
   try { Appearance.setColorScheme?.(scheme as any); } catch {}
 }
 
-setColorScheme(themes.dark ? null : defaultScheme);
+// Never call Appearance.setColorScheme(null) at module load: on some
+// Android builds that native call at startup closes the app. Default
+// (no saved preference) already follows the phone.
+if (!themes.dark) setColorScheme(defaultScheme);
 
 function hexRgb(value: unknown): [number, number, number] | null {
   const raw = String(value ?? "").trim().replace(/^#/, "");
