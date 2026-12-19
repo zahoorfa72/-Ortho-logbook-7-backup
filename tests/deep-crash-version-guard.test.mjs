@@ -4,7 +4,7 @@ import fs from "node:fs";
 const read=(p)=>fs.readFileSync(new URL("../"+p,import.meta.url),"utf8");
 test("version bumped so OTA runtime differs from crashing builds",()=>{
  const app=JSON.parse(read("frontend/app.json")).expo;
- assert.equal(app.version,"1.2.1"); assert.ok(app.android.versionCode>=11);
+ assert.equal(app.version,"1.3.0"); assert.ok(app.android.versionCode>=12);
  assert.equal(app.runtimeVersion.policy,"appVersion");
 });
 test("startup theme guards + voice native absent",()=>{
