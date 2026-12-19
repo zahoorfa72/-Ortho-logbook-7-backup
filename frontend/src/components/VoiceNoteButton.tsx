@@ -58,7 +58,7 @@ export function VoiceNoteButton({ onLive, onFinal, onStart }: {
     if (moduleRef.current === undefined) moduleRef.current = loadSpeechModule();
     const speech = moduleRef.current;
     if (!speech) {
-      Alert.alert("Voice", "Direct voice needs the new APK 1.5.0 installed once. Tap a line and type until then.");
+      Alert.alert("Voice", "Direct voice needs the new APK installed once. Tap a line and type until then.");
       return;
     }
     if (Platform.OS === "android") {
@@ -111,7 +111,7 @@ export function VoiceNoteButton({ onLive, onFinal, onStart }: {
       <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }} testID="voice-language-selector">
         <Pressable testID="voice-note-button" onPress={toggle}
           accessibilityLabel={listening ? "Stop voice, words are typing on the page" : "Tap mic and talk, words type live on the page"}
-          style={{ width: 42, height: 42, borderRadius: 21, alignItems: "center", justifyContent: "center",
+          style={{ width: 38, height: 38, borderRadius: 19, alignItems: "center", justifyContent: "center",
             backgroundColor: listening ? "#B3261E" : "#2F5D46" }}>
           <Ionicons name={listening ? "stop" : "mic"} size={20} color="#fff" />
         </Pressable>
@@ -121,10 +121,10 @@ export function VoiceNoteButton({ onLive, onFinal, onStart }: {
             <Pressable key={item.id} testID={`voice-language-${item.id}`}
               accessibilityLabel={`Voice language ${item.label}`}
               onPress={() => { if (!listening) setLanguage(item.id); }}
-              style={{ minHeight: 32, paddingHorizontal: 10, borderRadius: 999, justifyContent: "center",
+              style={{ minHeight: 28, paddingHorizontal: 8, borderRadius: 999, justifyContent: "center",
                 borderWidth: 1, borderColor: active ? "#2F5D46" : "#C9D4CC",
                 backgroundColor: active ? "#2F5D46" : "#F4F8F4" }}>
-              <Text style={{ color: active ? "#fff" : "#2F5D46", fontSize: 12, fontWeight: "700" }}>
+              <Text style={{ color: active ? "#fff" : "#2F5D46", fontSize: 11, fontWeight: "700" }}>
                 {item.id === "english" ? "EN" : item.nativeLabel}
               </Text>
             </Pressable>
@@ -135,9 +135,9 @@ export function VoiceNoteButton({ onLive, onFinal, onStart }: {
             <View style={{ height: 6, width: `${Math.round(level * 100)}%`, backgroundColor: "#B3261E" }} />
           </View>
         )}
-        <Text style={{ fontSize: 12, color: "#5B6B5E", flexShrink: 1 }}>
-          {listening ? `Listening ${voiceLanguage(language).label}… tap mic to stop` : "Tap mic, talk — words type on page"}
-        </Text>
+        {listening && <Text style={{ fontSize: 12, color: "#B3261E", flexShrink: 1 }}>
+          Listening {voiceLanguage(language).label}… tap mic to stop
+        </Text>}
       </View>
       {!!note && <Text testID="voice-language-fallback" style={{ fontSize: 12, color: "#8A5A00" }}>{note}</Text>}
       {review && (
