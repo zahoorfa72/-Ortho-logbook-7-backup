@@ -1559,10 +1559,10 @@ export async function ensurePatientImagePdfOnDrive(patientId: string, onProgress
       return { fileId: String(remote.id), fileName: archive.fileName, url: "https://drive.google.com/file/d/" + encodeURIComponent(String(remote.id)) + "/view" };
     }
     onProgress?.("Uploading this patient's PDF to Google Drive…");
-    try { setDriveSyncState({ phase: "uploading", updates: 1, message: "Backing up patient PDF: " + String(archive.patientName || "patient") }); } catch {}
+    try { setDriveSyncState({ phase: "uploading", updates: 1, source: "pdf", message: "Backing up patient PDF: " + String(archive.patientName || "patient") }); } catch {}
     const verified = await uploadPatientPdf(archive, folderId, remote);
     await setPatientImageArchiveDriveState(archive.fileName, archive.sourceStamp, String(verified.id));
-    try { setDriveSyncState({ phase: "success", updates: 0, message: "Patient PDF updated in Drive · " + String(archive.patientName || "patient") }); } catch {}
+    try { setDriveSyncState({ phase: "success", updates: 0, source: "pdf", message: "Patient PDF updated in Drive · " + String(archive.patientName || "patient") }); } catch {}
     return { fileId: String(verified.id), fileName: archive.fileName, url: "https://drive.google.com/file/d/" + encodeURIComponent(String(verified.id)) + "/view" };
   }, onProgress);
 }

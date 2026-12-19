@@ -112,8 +112,8 @@ test("restore confirms recent patient PDFs by patient ID, not only from the root
 // only the success state auto-cleared, so a failed backup banner covered
 // action buttons (e.g. "Scan Existing Images") forever until dragged away.
 test("Drive error banner clears by itself instead of covering buttons forever", () => {
-  assert.ok(/state\.phase === "error" \? 15000 : 7000/.test(driveSyncStatus),
-    "the error banner should auto-clear after 15s like success clears after 7s");
-  assert.ok(driveSyncStatus.includes('if (state.phase !== "success" && state.phase !== "error") return;'),
-    "the auto-clear effect should cover the error phase too");
+  assert.ok(/ERROR_HOLD_MS = 15000/.test(driveSyncStatus) && /SUCCESS_HOLD_MS = 5000/.test(driveSyncStatus),
+    "the error banner should auto-clear after 15s and success after its hold");
+  assert.ok(driveSyncStatus.includes('scheduleAutoHide("error")'),
+    "the gatekeeper should auto-clear the error phase too");
 });

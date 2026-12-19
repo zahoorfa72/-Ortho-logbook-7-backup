@@ -4,7 +4,7 @@ import { Stack } from "expo-router";
 import { AppState, InteractionManager, KeyboardAvoidingView, LogBox, Platform, Pressable, StatusBar, Text, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { KeyboardProvider } from "react-native-keyboard-controller";
-import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-context";
+import { SafeAreaProvider } from "react-native-safe-area-context";
 import { QueryClientProvider } from "@tanstack/react-query";
 
 import { AuthProvider, useAuth } from "@/src/auth/AuthContext";
@@ -73,12 +73,13 @@ function LowStockAlertBootstrap() {
   return null;
 }
 
-function StatusRow() {
-  const insets = useSafeAreaInsets();
-  // Below the phone status bar (time/battery), never over it; compact row
-  // in layout flow so it cannot cover screen content either.
+function StatusOverlay() {
+  // Movable overlay pills over the whole app screen. The container lets
+  // touches through (box-none) so only the pills themselves are touchable,
+  // and because they are out of layout flow, the backup pill appearing or
+  // hiding never shifts screen content up and down.
   return (
-    <View style={{ flexDirection: "row", flexWrap: "nowrap", gap: 6, paddingHorizontal: 8, paddingTop: insets.top + 4, paddingBottom: 4, backgroundColor: "#F9F8F6" }}>
+    <View pointerEvents="box-none" style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: 0, zIndex: 999, elevation: 12 }}>
       <DriveSyncIndicator />
       <SupabaseSyncStatus />
     </View>
@@ -151,7 +152,7 @@ export default function RootLayout() {
                   <ToastProvider>
                     <LowStockAlertBootstrap />
                     <ThemedStatusBar />
-                    <StatusRow />
+                    
                     <SupabaseChangeApprovalAlert />
                     <AppUpdatePrompt />
 
@@ -190,7 +191,7 @@ export default function RootLayout() {
                     <Stack.Screen name="google-drive" options={{ headerShown: false }} />
                   </Stack>
                   </KeyboardAvoidingView>
-
+                    <StatusOverlay />
                   </ToastProvider>
                 </AuthProvider>
               </KeyboardProvider>

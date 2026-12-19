@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Animated, AppState, InteractionManager, PanResponder, Text, View, useWindowDimensions } from "react-native";
+import { AppState, InteractionManager, Text, View, useWindowDimensions } from "react-native";
+import { MovableOverlayPill } from "@/src/components/movable-overlay-pill";
 import Ionicons from "@react-native-vector-icons/ionicons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAuth } from "@/src/auth/AuthContext";
@@ -15,10 +16,7 @@ export function SupabaseSyncStatus() {
   const { user } = useAuth();
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
-  const { width, height } = useWindowDimensions();
-  // Created once via a state initializer (not a ref read during render) so
-  // the pill can be dragged; the value never changes after first render.
-  const [position] = useState(() => new Animated.ValueXY({ x: 8, y: Math.max(120, height - insets.bottom - 118) })) // bottom, above tab bar: never covers title/tabs/patient name;
+  const { width } = useWindowDimensions();
   const [status, setStatus] = useState<CloudStatus>("");
   const [hasWorkspace, setHasWorkspace] = useState(false);
   const [internetReachable, setInternetReachable] = useState<boolean | null>(null);
@@ -111,22 +109,6 @@ export function SupabaseSyncStatus() {
     };
   }, [refresh, checkConnection, user?.id]);
 
-  const [panResponder] = useState(() => PanResponder.create({
-    onStartShouldSetPanResponder: () => true,
-    onMoveShouldSetPanResponder: (_, gesture) => Math.abs(gesture.dx) > 3 || Math.abs(gesture.dy) > 3,
-    onPanResponderGrant: () => {
-      position.stopAnimation(value => { position.setOffset(value); position.setValue({ x: 0, y: 0 }); });
-    },
-    onPanResponderMove: Animated.event([null, { dx: position.x, dy: position.y }], { useNativeDriver: false }),
-    onPanResponderRelease: (_, gesture) => {
-      position.flattenOffset();
-      if (Math.abs(gesture.dx) < 8 && Math.abs(gesture.dy) < 8) {
-        void refresh();
-        void checkConnection();
-      }
-    },
-    onPanResponderTerminate: () => position.flattenOffset(),
-  }));
 
   if (!user) return null;
 
@@ -221,8 +203,11 @@ export function SupabaseSyncStatus() {
   }
 
   return (
-    <Animated.View {...panResponder.panHandlers} style={{
-      
+    <MovableOverlayPill
+      storageKey="ortho_sync_pill_position_v1"
+      defaultPosition={{ x: Math.max(8, width - 178), y: insets.top + 4 }}
+      onTap={() => { void refresh(); void checkConnection(); }}
+      style={{
       maxWidth: 220, minHeight: 28,
       flexDirection: "row", alignItems: "center", gap: 5,
       paddingHorizontal: 9, paddingVertical: 5, borderRadius: 16,
@@ -232,6 +217,6 @@ export function SupabaseSyncStatus() {
       <Ionicons name={icon as any} size={13} color={color} />
       <Text numberOfLines={1} style={{ color: colors.onSurface, fontFamily: fontFamily.semibold, fontSize: 10, flexShrink: 1 }}>{title}</Text>
       <View style={{ width: 5, height: 5, borderRadius: 3, backgroundColor: color }} />
-    </Animated.View>
+    </MovableOverlayPill>
   );
 }
