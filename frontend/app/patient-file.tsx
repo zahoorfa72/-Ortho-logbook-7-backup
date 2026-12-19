@@ -456,13 +456,20 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
   // jump up/down and flicker, header sliding under the status bar).
   // Android resize mode shrinks the window once; flex layout keeps the
   // header fixed and the paper viewport steady above the keyboard.
-  const lineH = fullOpen ? 34 : NOTE_LINE_H;
+  const [fullLineH, setFullLineH] = useState(34);
+  const lineH = fullOpen ? fullLineH : NOTE_LINE_H;
   const pageH = lineH * 10;
   const pageW = fullOpen ? Math.max(280, win.width - 32) : width;
   const paperViewportH = pageH;
   const paperViewportHRef = useRef(pageH);
   const dimsRef = useRef({ width: pageW, height: pageH }); dimsRef.current = { width: pageW, height: pageH };
-  const openFull = (m: "read" | "pen" | "type" | "eraser") => { if (m === "type") basePenRef.current = pen; setMode(m); setFullOpen(true); };
+  const openFull = (m: "read" | "pen" | "type" | "eraser") => {
+    if (m === "type") basePenRef.current = pen;
+    // Expand the ruled sheet to use the available phone height. Keep this
+    // value fixed while the keyboard opens so the paper never jumps/resizes.
+    setFullLineH(Math.max(34, Math.min(58, Math.floor((win.height - insets.top - insets.bottom - 360) / 10))));
+    setMode(m); setFullOpen(true);
+  };
   // Default is Only type letters: opening a new/blank page needs no
   // selection, tap a line and type there. A saved handwriting page keeps
   // its saved style so its strokes/text are not duplicated or lost.
@@ -634,7 +641,9 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
     padding: 5, borderRadius: 15, backgroundColor: active ? "#DCE9DE" : "transparent",
   });
   const editor = (
-    <View style={fullOpen ? { flex: 1, gap: spacing.sm } : { gap: spacing.sm }} testID={isNew ? "note-page-new" : "note-page-lined"}>
+    <View style={fullOpen
+      ? { flex: 1, minHeight: 0, gap: spacing.sm, padding: 10, borderRadius: 16, backgroundColor: "#FFFDF4", borderWidth: 1, borderColor: "#D8DEC9" }
+      : { gap: spacing.sm }} testID={isNew ? "note-page-new" : "note-page-lined"}>
       {fullOpen && (
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }} testID="note-fullscreen-header">
           <Pressable testID="note-fullscreen-close" accessibilityLabel="Close full screen writing" onPress={() => { setFullOpen(false); setMode("read"); }}
@@ -666,6 +675,7 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
         <Text style={styles.meta} testID="note-page-readonly">Read-only — only {page.createdByName || "the writing doctor"} or admin can edit this page.</Text>
       )}
       <Pressable testID="note-page-tap-open" accessibilityLabel="Tap note page to open full screen"
+        style={fullOpen ? { flex: 1, minHeight: 120 } : undefined}
         disabled={fullOpen}
         onPress={(e) => {
           if (fullOpen) return;
@@ -676,7 +686,7 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
       <View testID="note-page-paper-viewport"
         onLayout={(e) => { paperViewportHRef.current = e.nativeEvent.layout.height; }}
         style={fullOpen
-          ? { flex: 1, minHeight: lineH * 4, maxHeight: paperViewportH, backgroundColor: "#FFFDF4", borderWidth: 1, borderColor: "#D8DEC9", borderRadius: 12, overflow: "hidden", shadowColor: "#334155", shadowOpacity: 0.14, shadowRadius: 10, shadowOffset: { width: 0, height: 4 }, elevation: 4 }
+          ? { flex: 1, minHeight: 120, backgroundColor: "#FFFDF4", borderWidth: 1, borderColor: "#D8DEC9", borderRadius: 12, overflow: "hidden", shadowColor: "#334155", shadowOpacity: 0.14, shadowRadius: 10, shadowOffset: { width: 0, height: 4 }, elevation: 4 }
           : { height: paperViewportH, backgroundColor: "#FFFDF4", borderWidth: 1, borderColor: "#D8DEC9", borderRadius: 12, overflow: "hidden", shadowColor: "#334155", shadowOpacity: 0.14, shadowRadius: 10, shadowOffset: { width: 0, height: 4 }, elevation: 4 }}>
         <ScrollView ref={paperScrollRef} testID="note-page-paper-scroll" nestedScrollEnabled
           scrollEnabled={mode !== "pen" && mode !== "eraser"} showsVerticalScrollIndicator={false}
@@ -855,7 +865,7 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
           the status bar and keyboard cannot push the page up/down.
           Android resize shrinks this view once; paper flexes inside. */}
       <View testID="note-page-fullscreen"
-        style={{ flex: 1, backgroundColor: "#F4F6F1", paddingHorizontal: 16, paddingTop: insets.top + 12, paddingBottom: insets.bottom + 12 }}>
+        style={{ flex: 1, backgroundColor: "#F4F6F1", paddingHorizontal: 10, paddingTop: insets.top + 8, paddingBottom: insets.bottom + 8 }}>
         {editor}
       </View>
     </Modal>
