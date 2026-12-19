@@ -271,11 +271,14 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   const [themePreference, setThemePreferenceState] = useState<ThemePreference>("auto");
 
   useEffect(() => {
-    // Saved Auto/Light/Dark choice survives restart. Applied after mount
-    // (never at module load) inside try/catch in setColorScheme.
+    // Saved Auto/Light/Dark choice survives restart. Startup applies only
+    // a saved Light/Dark (the exact path that worked in 1.3.1). Auto needs
+    // no native call on open: default already follows the phone, and the
+    // old code called Appearance.setColorScheme(null) here on every open,
+    // which crashed the app before the dashboard (1.4.0-1.4.3).
     loadThemePreference().then((preference) => {
       setThemePreferenceState(preference);
-      setColorScheme(preference === "auto" ? null : preference);
+      if (preference !== "auto") setColorScheme(preference);
     }).catch(() => {});
     storage.getItem<string>(BRANDING_KEY, "").then((saved) => {
       if (typeof saved === "string" && saved) {
@@ -320,13 +323,18 @@ export const fontFamily = {
 };
 
 export function setColorScheme(scheme: ColorScheme | null) {
-  // Appearance.setColorScheme expects ColorSchemeName; cast to satisfy TS.
-  try { Appearance.setColorScheme?.(scheme as any); } catch {}
+  // React Native ColorSchemeName is "light" | "dark" | "unspecified" --
+  // NEVER null. The Android native method is setColorScheme(style: String)
+  // (non-null Kotlin), so passing null throws on the native thread where
+  // this JS try/catch cannot catch it, and Android closes the app
+  // ("keeps stopping"). That was the 1.4.0-1.4.3 crash on open: Auto is
+  // the default preference, so every startup sent null. Auto must send
+  // "unspecified" (follow system) instead.
+  try { Appearance.setColorScheme?.(scheme ?? "unspecified"); } catch {}
 }
 
-// Never call Appearance.setColorScheme(null) at module load: on some
-// Android builds that native call at startup closes the app. Default
-// (no saved preference) already follows the phone.
+// Default (no saved preference) already follows the phone; no native
+// Appearance call is made at module load or for Auto on startup.
 if (!themes.dark) setColorScheme(defaultScheme);
 
 function hexRgb(value: unknown): [number, number, number] | null {
