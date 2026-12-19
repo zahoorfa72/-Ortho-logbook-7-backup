@@ -21,7 +21,7 @@ import { dailySummary, patientQrCardHtml, REVIEW_QUICK_REPLIES, reviewQuickReply
 import { parseQrPayload, qrPayload, isToday, qrScanAction, validateFormDate, todayIso, canDeleteHistoryRecord, type NotificationCategory } from "@/src/department/dept-logic";
 import {
   admitPatient, ensureQrPool, findDcByCode, findQrByCode, getNotificationPrefs, getEmailPrefs,
-  listAdmissions, listDeptRecords, listNotificationsFor, listPatientsForDepartment,
+  listAdmissions, listDeptRecords, listNotificationsFor, listPatientsForSearch,
   listPendingReviews, listQrPool, markNotificationsRead, setNotificationPrefs,
   completeDeptEntry, createOutdoorPatient, deleteApprovedEmails, listDepartmentUsers, replyReview,
   setDeletePermission, deleteAdmission, deleteDischarge, userCanDelete, operationNoteUndonePatientIds, deletePatientHistory,
@@ -88,21 +88,38 @@ export default function DepartmentScreen() {
     const vitalsToday = listDeptRecords("vitals").filter((r) => isToday(r.createdAt));
     const transfersToday = listDeptRecords("transfer").filter((r) => isToday(r.createdAt));
     const operationNoteUndoneIds = operationNoteUndonePatientIds(deptUser.role);
-    const allPatients = listPatientsForDepartment("");
-    const admissionByPatient = new Map(admitted.map((a) => [a.patientId, a]));
-    const searchable = allPatients.map((patient) => {
-      const admission = admissionByPatient.get(patient.id);
-      return { ...patient, ward: String(admission?.payload.ward || ""), bed: String(admission?.payload.bed || ""),
-        qrNumber: admission?.payload.qrNumber || "", admitted: !!admission,
-        mine: !!admission && (admission.createdByEmail === deptUser.email || admission.createdBy === deptUser.id) };
-    });
     const today = todayList({ user: deptUser, pendingReviews, operationNoteUndoneIds,
       followUps, discharges: discharged, today: todayIso() });
     const summary = dailySummary({ admittedCount: admitted.length, operations,
       operationNoteUndoneCount: operationNoteUndoneIds.size,
       pendingReviewCount: pendingReviews.length, today: todayIso() });
-    return { admitted, discharged, pool, notifications, pendingReviews, dueToday, visitsToday, operations, tasks, orders, vitalsToday, transfersToday, operationNoteUndoneIds, searchable, today, summary };
+    return { admitted, discharged, pool, notifications, pendingReviews, dueToday, visitsToday, operations, tasks, orders, vitalsToday, transfersToday, operationNoteUndoneIds, today, summary };
   }, [refresh, user, deptUser]);
+
+  // Search Everything loads lazily, only when the doctor types, and uses
+  // the photo-free query. Loading every patient + photos on dashboard
+  // open exhausted memory and closed the app (PR58/59/65 crash).
+  const searchResults = useMemo(() => {
+    const q = globalSearch.trim();
+    if (!q) return [];
+    try {
+      const admissionByPatient = new Map(data.admitted.map((a: any) => [a.patientId, a]));
+      const rows = listPatientsForSearch(q).map((patient) => {
+        const admission: any = admissionByPatient.get(patient.id);
+        return { ...patient, ward: String(admission?.payload.ward || ""), bed: String(admission?.payload.bed || ""),
+          qrNumber: admission?.payload.qrNumber || "", admitted: !!admission, mine: false };
+      });
+      // Bed/ward-only searches need admitted patients not matched by text.
+      const admittedRows = data.admitted.map((a: any) => ({
+        id: a.patientId, name: String(a.payload.patientName || ""), mrNo: String(a.payload.mrNo || ""),
+        gender: "", age: "", diagnosis: String(a.payload.diagnosis || ""), procedure: String(a.payload.procedure || ""),
+        date: "", photos: [], ward: String(a.payload.ward || ""), bed: String(a.payload.bed || ""),
+        qrNumber: a.payload.qrNumber || "", admitted: true, mine: false,
+      }));
+      const byId = new Map([...admittedRows, ...rows].map((r) => [r.id, r]));
+      return searchEverything([...byId.values()], q).slice(0, 20);
+    } catch (e) { console.error("[doctor-search]", e); return []; }
+  }, [globalSearch, data.admitted]);
 
   const unread = data.notifications.filter((n) => !n.read).length;
 
@@ -247,7 +264,7 @@ export default function DepartmentScreen() {
             </View>
             <View style={styles.shortcutGrid} testID="doctor-shortcuts">
               {[
-                { id: "my-patients", label: "My Patients", count: data.searchable.filter((x: any) => x.mine).length, icon: "people-outline",
+                { id: "my-patients", label: "My Patients", count: data.admitted.filter((a: any) => a.createdByEmail === deptUser.email || a.createdBy === deptUser.id).length, icon: "people-outline",
                   onPress: () => { setMyOnly(true); setSection("Admitted"); } },
                 { id: "reviews-pending", label: "Reviews Pending", count: data.today.myReviews.length, icon: "fitness-outline",
                   onPress: () => setSection("Reviews") },
@@ -335,7 +352,7 @@ export default function DepartmentScreen() {
                 testID="search-everything" />
               {!!globalSearch.trim() && (
                 <View testID="search-everything-results">
-                  {searchEverything(data.searchable, globalSearch).slice(0, 20).map((patient: any) => (
+                  {searchResults.map((patient: any) => (
                     <Pressable key={patient.id} style={styles.todayRow} onPress={() => openPatientFile(patient.id)}>
                       <Ionicons name="person-outline" size={18} color={colors.brandPrimary} />
                       <View style={{ flex: 1 }}>
@@ -348,7 +365,7 @@ export default function DepartmentScreen() {
                       <Ionicons name="chevron-forward" size={16} color={colors.muted} />
                     </Pressable>
                   ))}
-                  {searchEverything(data.searchable, globalSearch).length === 0 && (
+                  {searchResults.length === 0 && (
                     <Text style={styles.help}>No patient found for this search.</Text>
                   )}
                 </View>
@@ -875,7 +892,7 @@ function AdmitModal({ visible, user, initialQrRecordId, onClose, onDone }: {
   const [newMr, setNewMr] = useState("");
   const [source, setSource] = useState("Outdoor");
   const [pen, setPen] = useState<Stroke[]>([]);
-  const patients = useMemo(() => (visible ? listPatientsForDepartment(search).slice(0, 30) : []), [visible, search]);
+  const patients = useMemo(() => (visible ? listPatientsForSearch(search).slice(0, 30) : []), [visible, search]);
   const freeQrs = useMemo(() => (visible ? listQrPool().filter((q) => !q.activePatientId) : []), [visible]);
 
   const submit = () => {
