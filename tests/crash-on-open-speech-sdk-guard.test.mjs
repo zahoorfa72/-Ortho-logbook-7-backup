@@ -17,12 +17,12 @@ test("crash on open: no native speech module in package, lock, or config",()=>{
   for(const m of appJson.matchAll(/"microphonePermission":\s*("[^"]*"|false|true)/g))
     assert.equal(m[1],"false","no microphone permission may be requested");
 });
-test("PR58/59 reverted: no voice/doctor-tools files or references",()=>{
-  for(const p of ["frontend/src/components/VoiceNoteButton.tsx","frontend/src/department/doctor-tools.ts"])
-    assert.equal(fs.existsSync(p),false,p+" must be deleted");
-  for(const p of ["frontend/app/(tabs)/department.tsx","frontend/app/patient-file.tsx","frontend/src/theme.tsx"]){
+test("reimplemented features are JS only: no native speech anywhere",()=>{
+  for(const p of ["frontend/src/components/VoiceNoteButton.tsx","frontend/src/department/doctor-tools.ts","frontend/app/(tabs)/department.tsx","frontend/app/patient-file.tsx","frontend/src/theme.tsx"]){
     const src=read(p);
-    assert.doesNotMatch(src,/VoiceNoteButton|doctor-tools|expo-speech-recognition/);
-    assert.doesNotMatch(src,/urdu|sindhi|اردو|سنڌي/i);
+    assert.doesNotMatch(src,/require\(["']expo-speech-recognition|from ["']expo-speech-recognition/,p);
   }
+  const btn=read("frontend/src/components/VoiceNoteButton.tsx");
+  assert.match(btn,/keyboard microphone/i);
+  assert.match(btn,/voice-dictation-input/);
 });
