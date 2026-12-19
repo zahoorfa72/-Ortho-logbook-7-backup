@@ -40,53 +40,8 @@ const light = {
 };
 
 export type ThemeColors = typeof light;
-
-// Night-duty dark palette: same token names, dark surfaces, readable text.
-const dark: ThemeColors = {
-  surface: "#121614",
-  onSurface: "#ECEFEA",
-  surfaceSecondary: "#1C211E",
-  onSurfaceSecondary: "#D8DDD6",
-  surfaceTertiary: "#262C28",
-  onSurfaceTertiary: "#C9CFC7",
-  surfaceInverse: "#ECEFEA",
-  onSurfaceInverse: "#121614",
-  muted: "#9AA39B",
-  brand: "#7FA893",
-  onBrand: "#0E1512",
-  brandPrimary: "#7FA893",
-  onBrandPrimary: "#0E1512",
-  brandSecondary: "#5F8570",
-  onBrandSecondary: "#FFFFFF",
-  brandTertiary: "#24352C",
-  onBrandTertiary: "#CBE3D4",
-  success: "#6FBF8F",
-  onSuccess: "#0E1512",
-  warning: "#E0A63F",
-  warningSurface: "#3A2E14",
-  onWarning: "#1C1503",
-  error: "#E07A6B",
-  onError: "#2A0E0A",
-  info: "#7FB0C9",
-  onInfo: "#0B1A22",
-  border: "#333B36",
-  borderStrong: "#4A554E",
-  divider: "#262C28",
-};
-
 export const defaultScheme = "light" satisfies ColorScheme;
-export const themes: { light: ThemeColors; dark?: ThemeColors } = { light, dark };
-
-const SCHEME_KEY = "ortho_color_scheme";
-/** Night-duty toggle: force dark/light, or null to follow the phone. */
-export async function setPreferredColorScheme(scheme: ColorScheme | null) {
-  setColorScheme(scheme);
-  await storage.setItem(SCHEME_KEY, scheme || "");
-}
-export async function loadPreferredColorScheme(): Promise<ColorScheme | null> {
-  const saved = await storage.getItem<string>(SCHEME_KEY, "");
-  return saved === "dark" || saved === "light" ? saved : null;
-}
+export const themes: { light: ThemeColors; dark?: ThemeColors } = { light };
 
 export type BrandingConfig = {
   title: string;
@@ -249,8 +204,6 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   const [branding, setBrandingState] = useState(defaultBranding);
 
   useEffect(() => {
-    // Night-duty dark preference survives restart.
-    loadPreferredColorScheme().then((scheme) => { if (scheme) setColorScheme(scheme); }).catch(() => {});
     storage.getItem<string>(BRANDING_KEY, "").then((saved) => {
       if (typeof saved === "string" && saved) {
         try {
@@ -346,12 +299,8 @@ export function useTheme() {
   const scheme: ColorScheme = system === "dark" && themes.dark ? "dark" : "light";
   const { branding, setBranding, resetBranding } = useContext(ThemeContext);
   const base = themes[scheme] ?? themes.light;
-  // In dark mode the saved (light) branding surfaces must not force a
-  // light background; dark tokens win, brand colour still applies.
-  const safeBackground = scheme === "dark" ? base.surface
-    : hexRgb(branding.background) ? branding.background : base.surface;
-  const safeSurface = scheme === "dark" ? base.surfaceSecondary
-    : hexRgb(branding.surface) ? branding.surface : base.surfaceSecondary;
+  const safeBackground = hexRgb(branding.background) ? branding.background : base.surface;
+  const safeSurface = hexRgb(branding.surface) ? branding.surface : base.surfaceSecondary;
   // Old branding backups can contain low-contrast or blank text colors. Choose
   // readable foregrounds at render time without changing the saved branding.
   const safeText = readableColor(branding.text, [safeBackground, safeSurface], base.onSurface, 4.5);
@@ -362,13 +311,13 @@ export function useTheme() {
     surfaceSecondary: safeSurface,
     onSurface: safeText,
     muted: safeMuted,
-    brand: scheme === "dark" ? base.brand : branding.primary,
-    brandPrimary: scheme === "dark" ? base.brandPrimary : branding.primary,
-    onBrandPrimary: scheme === "dark" ? base.onBrandPrimary : branding.onPrimary,
-    brandSecondary: scheme === "dark" ? base.brandSecondary : branding.secondary,
-    brandTertiary: scheme === "dark" ? base.brandTertiary : branding.tertiary,
-    onBrandTertiary: scheme === "dark" ? base.onBrandTertiary : branding.onTertiary,
-  }), [base, branding, safeBackground, safeSurface, safeText, safeMuted, scheme]);
+    brand: branding.primary,
+    brandPrimary: branding.primary,
+    onBrandPrimary: branding.onPrimary,
+    brandSecondary: branding.secondary,
+    brandTertiary: branding.tertiary,
+    onBrandTertiary: branding.onTertiary,
+  }), [base, branding, safeBackground, safeSurface, safeText, safeMuted]);
   return { scheme, colors, branding, setBranding, resetBranding };
 }
 
