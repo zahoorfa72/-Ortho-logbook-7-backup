@@ -3,7 +3,7 @@
     "name": "Ortho Logbook",
     "slug": "ortho",
     "owner": "department-of-orthopaedic-1",
-    "version": "1.5.5",
+    "version": "1.5.6",
     "orientation": "portrait",
     "icon": "./assets/images/ortho-logo-app-padded.png",
     "scheme": "frontend",
@@ -28,7 +28,7 @@
       },
       "package": "com.orthologbook.com",
       "softwareKeyboardLayoutMode": "resize",
-      "versionCode": 24,
+      "versionCode": 25,
       "edgeToEdgeEnabled": true
     },
     "web": {
