@@ -35,3 +35,11 @@ test("local voice module: tap-start only, nothing at startup",()=>{
   for(const p of ["frontend/app/(tabs)/department.tsx","frontend/app/patient-file.tsx","frontend/src/theme.tsx"])
     assert.doesNotMatch(read(p),/expo-speech-recognition|OrthoVoice/,p);
 });
+test("voice record becomes typed letters on note line, review first",()=>{
+  const file=read("frontend/app/patient-file.tsx");
+  assert.match(file,/Voice record -> typed letters/);
+  assert.match(file,/insertTextIntoNote[\s\S]*setTypeStyle\("letters"\)/);
+  const btn=read("frontend/src/components/VoiceNoteButton.tsx");
+  assert.match(btn,/voice-review-insert/);
+  assert.match(btn,/translateMedicalTranscript/);
+});
