@@ -31,8 +31,9 @@ class OrthoVoiceModule : Module() {
       context != null && SpeechRecognizer.isRecognitionAvailable(context)
     }
 
+    // JS must pass ONLY the language string here, e.g. start("ur-PK").
     Function("start") { lang: String ->
-      language = lang.ifBlank { "en-PK" }
+      language = lang.trim().ifBlank { "en-PK" }
       wantListening = true
       restartCount = 0
       mainHandler.post { startListening() }
@@ -136,10 +137,15 @@ class OrthoVoiceModule : Module() {
         return
       }
       wantListening = false
+      try { recognizer?.destroy() } catch (_: Exception) {}
+      recognizer = null
       val code = when (error) {
         SpeechRecognizer.ERROR_AUDIO -> "audio-capture"
         SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "not-allowed"
         SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "network"
+        SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED, SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> "language-not-supported"
+        SpeechRecognizer.ERROR_SERVER, SpeechRecognizer.ERROR_SERVER_DISCONNECTED -> "network"
+        SpeechRecognizer.ERROR_CLIENT -> "unknown"
         SpeechRecognizer.ERROR_NO_MATCH -> "no-speech"
         SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "no-speech"
         else -> "unknown"

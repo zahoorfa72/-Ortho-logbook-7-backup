@@ -2,7 +2,8 @@ import { useCallback, useMemo, useRef, useState } from "react";
 import {
   Alert, Modal, Pressable, RefreshControl, ScrollView, Switch, Text, View,
 } from "react-native";
-import { router, useFocusEffect } from "expo-router";
+import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
+import { useEffect } from "react";
 import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Ionicons from "@react-native-vector-icons/ionicons";
@@ -48,6 +49,15 @@ export default function DepartmentScreen() {
   const { user } = useAuth();
   const toast = useToast();
   const [section, setSection] = useState<Section>("Dashboard");
+  // Android home-screen (desktop) shortcuts deep-link here:
+  // frontend://department?shortcut=my-patients|reviews-pending|operation-undone|admit-qr
+  const shortcutParam = String(useLocalSearchParams().shortcut || "");
+  useEffect(() => {
+    if (shortcutParam === "my-patients") { setMyOnly(true); setSection("Admitted"); }
+    else if (shortcutParam === "reviews-pending") setSection("Reviews");
+    else if (shortcutParam === "operation-undone") setSection("Operations");
+    else if (shortcutParam === "admit-qr") { setAdmitQrRecordId(""); setAdmitOpen(true); }
+  }, [shortcutParam]);
   const [sideMenuOpen, setSideMenuOpen] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const [search, setSearch] = useState("");
@@ -260,7 +270,7 @@ export default function DepartmentScreen() {
           <>
             <View style={styles.proHead}>
               <Ionicons name="flash-outline" size={18} color={colors.brandPrimary} />
-              <Text style={styles.proHeadTitle} testID="doctor-shortcuts-title">Doctor shortcuts</Text>
+              <Text style={styles.proHeadTitle} testID="doctor-shortcuts-title">Doctor desktop shortcuts</Text>
             </View>
             <View style={styles.shortcutGrid} testID="doctor-shortcuts">
               {[
