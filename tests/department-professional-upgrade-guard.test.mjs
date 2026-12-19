@@ -108,13 +108,13 @@ test("professional sections exist and new kinds back up via dept_records", () =>
   assert.match(read("frontend/src/utils/storage/backup.ts"), /deptRecords/);
 });
 
-test("Lab Trending removed, Dept tab label not truncated, banners at bottom", () => {
+test("Lab Trending removed, Dept tab label not truncated, banners movable overlay", () => {
   assert.equal(existsSync(join(root, "frontend/app/(tabs)/lab-trends.tsx")), false);
   const layout = read("frontend/app/(tabs)/_layout.tsx");
   assert.doesNotMatch(layout, /lab-trends|Lab Trends/);
   assert.match(layout, /title: "Dept"/);
-  assert.match(read("frontend/src/components/supabase-sync-status.tsx"), /above tab bar: never covers/);
-  assert.match(read("frontend/src/utils/storage/drive-sync-status.tsx"), /never covers header\/tabs/);
+  assert.match(read("frontend/src/components/supabase-sync-status.tsx"), /MovableOverlayPill/);
+  assert.match(read("frontend/src/utils/storage/drive-sync-status.tsx"), /MovableOverlayPill/);
 });
 
 test("date validation rejects screenshot follow-up 2002-04-02", () => {

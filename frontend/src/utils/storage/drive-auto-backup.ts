@@ -29,6 +29,8 @@ const DIRTY_TABLES_KEY = "ortho_drive_pending_tables_v1";
 let timer: ReturnType<typeof setTimeout> | null = null;
 let uploading = false;
 let refreshRequested = false;
+let verifyRequested = false;
+const LAST_CONFIRMED_KEY = "ortho_drive_last_confirmed_v1";
 let disposed = false;
 let initialized = false;
 let pendingTablesLoadPromise: Promise<void> | null = null;
@@ -176,7 +178,10 @@ function scheduleBackup(tableName?: string) {
   // the queue again. A redundant run is cheap: the incremental export diffs
   // against the local cache and reports "skipped" without uploading.
   if (timer) clearTimeout(timer);
-  setDriveSyncState({ phase: "waiting", updates: pendingTables.size, message: "Checking whether saved data changed…" });
+  // No indicator yet: most queued checks diff to "no change" inside the
+  // debounce, and showing "Backup waiting" here then hiding it seconds
+  // later was the show/hide flicker. runBackup() reports waiting only for
+  // real blocks (sign-in, suppression) and uploading once a transfer runs.
   const inventoryTouched = Array.from(pendingTables).some((name) => INVENTORY_RELATED_TABLES.has(name));
   timer = setTimeout(() => { timer = null; runBackupAfterInteractions(); }, inventoryTouched ? INVENTORY_DEBOUNCE_MS : DEBOUNCE_MS);
 }
@@ -269,13 +274,23 @@ async function runBackup(options: { verifyPatientPdfs?: boolean } = {}): Promise
         const midpoint = Math.ceil(tables.length / 2);
         const first = await syncBatch(tables.slice(0, midpoint));
         const second = await syncBatch(tables.slice(midpoint));
-        return { ...second, baselineCreated: !!first?.baselineCreated || !!second?.baselineCreated, skipped: !!first?.skipped && !!second?.skipped };
+        const halfConfirmed = (r: any) => !!(r?.skipped || r?.journalOnly || r?.completedAt);
+        const bothConfirmed = halfConfirmed(first) && halfConfirmed(second);
+        return {
+          ...second,
+          baselineCreated: !!first?.baselineCreated || !!second?.baselineCreated,
+          skipped: !!first?.skipped && !!second?.skipped,
+          journalOnly: bothConfirmed && !second?.completedAt && (!!first?.journalOnly || !!second?.journalOnly),
+          completedAt: bothConfirmed ? (second?.completedAt || first?.completedAt) : undefined,
+        };
       }
     };
         const result = await syncBatch(actualChangedTables);
-    retryAttempt = 0;
+    const confirmed = !!(result?.skipped || result?.journalOnly || result?.completedAt);
     batch.forEach((name) => inFlightTables.delete(name));
-    if (result?.skipped || result?.journalOnly || result?.completedAt) {
+    if (confirmed) {
+      retryAttempt = 0;
+      void storage.setItem(LAST_CONFIRMED_KEY, new Date().toISOString()).catch(() => {});
       // Only clear what this run actually uploaded. A table re-queued while
       // this upload was in flight is not in the exported delta: the batch
       // was taken before it arrived. The old code deleted every batch name
@@ -287,15 +302,23 @@ async function runBackup(options: { verifyPatientPdfs?: boolean } = {}): Promise
       for (const name of batch) if (!requeuedDuringUpload.has(name)) pendingTables.delete(name);
     } else {
       // A result with no skipped/journalOnly/completedAt marker is not a
-      // confirmed upload. Re-queue the batch instead of silently dropping
-      // it: without this, the "success" branch below would clear the queue
-      // and report success for data that never reached Drive.
+      // confirmed upload. Re-queue the batch and report waiting with
+      // backoff — the old code still fell through to the success message
+      // and retried after only the short debounce, so the pill flashed
+      // "Backup uploaded" for data that never reached Drive, then showed
+      // again on the retry.
       batch.forEach((name) => pendingTables.add(name));
+      retryAttempt = Math.min(retryAttempt + 1, 6);
+      requeuedDuringUpload.clear();
+      await persistPendingTables();
+      setDriveSyncState({ phase: "waiting", updates: pendingTables.size, message: "Backup not confirmed by Drive yet · will retry · changes are safe on this phone" });
+      return false;
     }
     requeuedDuringUpload.clear();
     await persistPendingTables();
     const completedAt = result.completedAt ? new Date(result.completedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
-    const successMessage = (result.baselineCreated ? "Monthly full backup uploaded and confirmed" : result.skipped ? "Drive backup already current - no changed records" : "Changed data uploaded to Google Drive") + (completedAt ? " - " + completedAt : "");
+    const successMessage = (result.baselineCreated ? "Monthly full backup uploaded and confirmed" : result.skipped ? (verifyRequested ? "Google Drive backup is up to date" : "Drive backup already current - no changed records") : "Changed data uploaded to Google Drive") + (completedAt ? " - " + completedAt : "");
+    verifyRequested = false;
     if (pendingTables.size) {
       // Edits that arrived during this upload were not in the exported delta.
       // Never clear them: only the completed batch is done. A skipped or
@@ -314,6 +337,7 @@ async function runBackup(options: { verifyPatientPdfs?: boolean } = {}): Promise
     requeuedDuringUpload.clear();
     retryAttempt = Math.min(retryAttempt + 1, 6);
     await persistPendingTables();
+    verifyRequested = false;
     const details = error instanceof Error ? error.message : String(error || "Unknown error");
     console.warn("[drive-auto-backup] sync failed:", details);
     const stalled = /no progress for|timed out|download made no progress|size changed before upload|Backup file is missing/i.test(details);
@@ -349,7 +373,17 @@ export function setAutomaticDriveBackupPaused(_paused: boolean) {
 export function refreshAutomaticDriveBackup() {
   void loadPendingTables().then(async () => {
     if (!pendingTables.size) {
-      setDriveSyncState({ phase: "success", updates: 0, message: "Google Drive backup is up to date" });
+      // An empty queue only proves nothing is queued — not that Drive ever
+      // confirmed a backup. The old code claimed "up to date" even when
+      // Drive was never connected. Verify for real: sign-in first, then a
+      // diff check whose skipped/completed result is the confirmation.
+      if (!getConnectedGoogleAccount()) await restoreGoogleAccountSilently();
+      if (!getConnectedGoogleAccount()) {
+        setDriveSyncState({ phase: "waiting", updates: 0, message: "Backup waiting for Google Drive sign-in · changes are safe on this phone" });
+        return;
+      }
+      verifyRequested = true;
+      scheduleBackup("branding");
       return;
     }
     retryAttempt = 0;
