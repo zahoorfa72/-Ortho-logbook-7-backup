@@ -98,7 +98,10 @@ export function VoiceNoteButton({ onLive, onFinal, onStart }: {
     }));
     subsRef.current.push(speech.addListener("end", () => { if (spokenRef.current.trim()) finish(); }));
     try {
-      speech.start({ lang: picked.locale, interimResults: true, continuous: true });
+      // The local OrthoVoice native module accepts a locale string (not the
+      // web SpeechRecognition options object). Passing an object throws at the
+      // Expo native bridge before Android can launch SpeechRecognizer.
+      speech.start(picked.locale);
       setListening(true);
     } catch {
       cleanup();
