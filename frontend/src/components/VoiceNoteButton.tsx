@@ -1,110 +1,48 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { Alert, Pressable, Text, TextInput, View } from "react-native";
 import Ionicons from "@react-native-vector-icons/ionicons";
 
 import {
-  buildVoiceRecognitionOptions, pickVoiceLocale, translateMedicalTranscript,
-  voiceLanguage, voiceLevel01, VOICE_LANGUAGES, type VoiceLanguageId,
+  translateMedicalTranscript, voiceLanguage, VOICE_LANGUAGES,
+  type VoiceLanguageId,
 } from "@/src/department/doctor-tools";
 
-// Voice note: English / Urdu (ur-PK) / Sindhi (sd-PK) dictation.
-// Urdu/Sindhi speech is translated on-device to an English medical draft.
-// Accuracy rule: transcript is NEVER auto-inserted. Doctor sees original
-// words + editable English, fixes any word, then taps Insert. No speech
-// system can promise zero mistakes; review prevents a wrong note.
-// Noise: Android VOICE_RECOGNITION source + phone maker noise suppression
-// (see doctor-tools). Native module ships in APK; old APK explains new
-// APK needed instead of crashing/faking.
+// Voice note is DISABLED in this APK on purpose.
+// The native speech-recognition module made the app crash on open
+// ("Ortho Logbook keeps stopping") even after its SDK version was
+// corrected in PR #60, so it has been removed entirely: no native
+// module, no config plugin, no microphone/speech permission, and no
+// import/require of it anywhere. App opening must never depend on it.
+// The English/Urdu/Sindhi selector and the on-device medical
+// translation + review-before-insert UI below are kept (pure JS, no
+// native code) so a future, separately tested APK can re-enable
+// dictation without rebuilding this flow. Until then the button says
+// so honestly instead of faking listening. Typing and pen still work.
 
-function loadSpeechModule(): any | null {
-  try {
-    const mod = require("expo-speech-recognition");
-    return mod?.ExpoSpeechRecognitionModule || null;
-  } catch {
-    return null;
-  }
+export function voiceReviewFromTranscript(transcript: string, language: VoiceLanguageId) {
+  const translated = translateMedicalTranscript(transcript, language);
+  return {
+    original: translated.original,
+    english: translated.english,
+    untranslated: translated.untranslated,
+  };
 }
 
-export function VoiceNoteButton({ onTranscript, onInterim, big = false }: {
+export function VoiceNoteButton({ onTranscript, big = false }: {
   onTranscript: (text: string) => void;
   onInterim?: (text: string) => void;
   big?: boolean;
 }) {
-  const [listening, setListening] = useState(false);
-  const [level, setLevel] = useState(0);
   const [language, setLanguage] = useState<VoiceLanguageId>("english");
-  const [fallbackNote, setFallbackNote] = useState("");
   const [review, setReview] = useState<{ original: string; english: string; untranslated: string[] } | null>(null);
-  const moduleRef = useRef<any | null>(undefined);
-  const languageRef = useRef(language); languageRef.current = language;
-  const callbacksRef = useRef({ onTranscript, onInterim });
-  callbacksRef.current = { onTranscript, onInterim };
+  const callbacksRef = useRef({ onTranscript });
+  callbacksRef.current = { onTranscript };
 
-  useEffect(() => () => { try { moduleRef.current?.abort?.(); } catch {} }, []);
-
-  const toggle = async () => {
-    if (moduleRef.current === undefined) moduleRef.current = loadSpeechModule();
-    const speech = moduleRef.current;
-    if (!speech) {
-      Alert.alert(
-        "Voice note needs new APK",
-        "Voice dictation is in the new app build. Install the new APK once, then voice note works here. Typing and pen still work now.",
-      );
-      return;
-    }
-    if (listening) {
-      try { speech.stop(); } catch {}
-      setListening(false); setLevel(0);
-      return;
-    }
-    try {
-      const permission = await speech.requestPermissionsAsync();
-      if (!permission?.granted) {
-        Alert.alert("Microphone permission", "Allow microphone permission to dictate voice notes.");
-        return;
-      }
-      const langId = languageRef.current;
-      let supported: string[] | null = null;
-      try {
-        const result = speech.getSupportedLocales?.();
-        supported = Array.isArray(result) ? result : (result?.locales || null);
-      } catch {}
-      const picked = pickVoiceLocale(langId, supported);
-      setFallbackNote(picked.fallback && langId === "sindhi"
-        ? "Sindhi voice (sd-PK) is not supported on this phone, so Urdu voice is used. Speak Sindhi slowly and check English below before insert."
-        : picked.fallback
-          ? `${voiceLanguage(langId).label} voice (${picked.requested}) is not exact on this phone; using ${picked.locale}. Check English below before insert.`
-          : "");
-      const subscriptions: { remove: () => void }[] = [];
-      const cleanup = () => subscriptions.forEach((s) => { try { s.remove(); } catch {} });
-      subscriptions.push(speech.addListener("result", (event: any) => {
-        const transcript = String(event?.results?.[0]?.transcript || "");
-        if (!transcript) return;
-        if (event?.isFinal) {
-          const translated = translateMedicalTranscript(transcript, langId);
-          setReview({ original: translated.original, english: translated.english, untranslated: translated.untranslated });
-          callbacksRef.current.onInterim?.("");
-        } else callbacksRef.current.onInterim?.(transcript);
-      }));
-      subscriptions.push(speech.addListener("volumechange", (event: any) => {
-        setLevel(voiceLevel01(event?.value));
-      }));
-      subscriptions.push(speech.addListener("error", (event: any) => {
-        setListening(false); setLevel(0); cleanup();
-        const code = String(event?.error || "");
-        if (code && code !== "aborted" && code !== "no-speech") {
-          Alert.alert("Voice note stopped", "Could not hear clearly. Move phone closer and try again, or type/pen the note.");
-        }
-      }));
-      subscriptions.push(speech.addListener("end", () => {
-        setListening(false); setLevel(0); cleanup();
-      }));
-      speech.start(buildVoiceRecognitionOptions(picked.locale, langId));
-      setListening(true);
-    } catch {
-      setListening(false);
-      Alert.alert("Voice note unavailable", "Speech recognition is not available on this phone. Typing and pen still work.");
-    }
+  const showDisabled = () => {
+    Alert.alert(
+      "Voice note disabled in this APK",
+      "Voice dictation was removed from this build because it made the app crash on open. It needs a future APK. Typing and pen work now, including Type to handwriting and Only type letters.",
+    );
   };
 
   return (
@@ -116,7 +54,7 @@ export function VoiceNoteButton({ onTranscript, onInterim, big = false }: {
           return (
             <Pressable key={item.id} testID={`voice-language-${item.id}`}
               accessibilityLabel={`Voice language ${item.label}`}
-              onPress={() => { if (!listening) { setLanguage(item.id); setFallbackNote(""); } }}
+              onPress={() => setLanguage(item.id)}
               style={{
                 minHeight: 38, paddingHorizontal: 13, borderRadius: 999, justifyContent: "center",
                 borderWidth: 1, borderColor: active ? "#2F5D46" : "#C9D4CC",
@@ -129,32 +67,25 @@ export function VoiceNoteButton({ onTranscript, onInterim, big = false }: {
           );
         })}
       </View>
-      {!!fallbackNote && (
-        <Text testID="voice-language-fallback" style={{ fontSize: 12, lineHeight: 17, color: "#8A5A00" }}>{fallbackNote}</Text>
-      )}
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-        <Pressable
-          testID="voice-note-button"
-          accessibilityLabel={listening ? "Stop voice note" : "Start voice note dictation"}
-          onPress={toggle}
-          style={{
-            flexDirection: "row", alignItems: "center", gap: 7, alignSelf: "flex-start",
-            minHeight: big ? 48 : 42, paddingHorizontal: big ? 18 : 14, borderRadius: 999,
-            backgroundColor: listening ? "#B3261E" : "#2F5D46",
-            shadowColor: "#1E3A2A", shadowOpacity: 0.18, shadowRadius: 6,
-            shadowOffset: { width: 0, height: 2 }, elevation: 2,
-          }}>
-          <Ionicons name={listening ? "stop-circle-outline" : "mic-outline"} size={big ? 24 : 20} color="#fff" />
-          <Text style={{ color: "#fff", fontSize: big ? 15 : 14, fontWeight: "700" }}>
-            {listening ? "Listening… tap to stop" : `Voice note · ${voiceLanguage(language).label}`}
-          </Text>
-        </Pressable>
-        {listening && (
-          <View testID="voice-note-level" style={{ height: 6, borderRadius: 3, backgroundColor: "#DCE9DE", overflow: "hidden", flex: 1, maxWidth: 140 }}>
-            <View style={{ height: 6, width: `${Math.round(level * 100)}%`, backgroundColor: "#2F5D46" }} />
-          </View>
-        )}
-      </View>
+      <Text testID="voice-language-fallback" style={{ fontSize: 12, lineHeight: 17, color: "#8A5A00" }}>
+        Voice dictation is disabled in this APK so the app opens safely. Urdu/Sindhi to English
+        review is kept for a future APK; type or pen the note now.
+      </Text>
+      <Pressable
+        testID="voice-note-button"
+        accessibilityLabel="Voice note disabled in this APK"
+        accessibilityState={{ disabled: true }}
+        onPress={showDisabled}
+        style={{
+          flexDirection: "row", alignItems: "center", gap: 7, alignSelf: "flex-start",
+          minHeight: big ? 48 : 42, paddingHorizontal: big ? 18 : 14, borderRadius: 999,
+          backgroundColor: "#8FA398", opacity: 0.85,
+        }}>
+        <Ionicons name="mic-off-outline" size={big ? 24 : 20} color="#fff" />
+        <Text style={{ color: "#fff", fontSize: big ? 15 : 14, fontWeight: "700" }}>
+          Voice note · {voiceLanguage(language).label} · needs future APK
+        </Text>
+      </Pressable>
       {review && (
         <View testID="voice-review" style={{
           borderWidth: 1, borderColor: "#C9D4CC", borderRadius: 14, padding: 12, gap: 8,

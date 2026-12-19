@@ -57,10 +57,9 @@ test("voice UI: selector, fallback note, review before insert, no auto-insert", 
     "voice-review-insert", "voice-review-discard", "voice-review-untranslated"])
     assert.ok(button.includes(id), id);
   assert.match(button, /Check English before insert/);
-  assert.match(button, /Sindhi voice \(sd-PK\) is not supported/);
-  assert.match(button, /translateMedicalTranscript\(transcript, langId\)/);
-  // Final transcript goes to review state, not straight to onTranscript.
-  assert.doesNotMatch(button, /isFinal[\s\S]{0,200}onTranscript\(cleanTranscript/);
+  assert.match(button, /Voice note disabled in this APK/);
+  assert.match(button, /translateMedicalTranscript\(transcript, language\)/);
+  assert.doesNotMatch(button, /expo-speech-recognition/);
 });
 
 test("professional compact UI: shortcut cards, summary strip, today/search cards", () => {

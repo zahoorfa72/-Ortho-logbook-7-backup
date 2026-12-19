@@ -84,13 +84,12 @@ test("voice options: ward-noise tuned, medical terms, honest noise handling", ()
   assert.equal(mergeTranscript("Pain controlled.", "pain controlled"), "Pain controlled.");
   assert.equal(voiceLevel01(-2), 0); assert.equal(voiceLevel01(10), 1);
   const button = read("frontend/src/components/VoiceNoteButton.tsx");
-  assert.match(button, /expo-speech-recognition/);
-  assert.match(button, /Voice note needs new APK/);
-  assert.match(button, /noise suppression/i);
+  // Native speech module removed after crash on open; voice disabled honestly.
+  assert.doesNotMatch(button, /expo-speech-recognition/);
+  assert.match(button, /Voice note disabled in this APK/);
   const pkg = JSON.parse(read("frontend/package.json"));
-  assert.equal(pkg.dependencies["expo-speech-recognition"], "57.1.1");
-  assert.match(read("frontend/app.json"), /expo-speech-recognition/);
-  assert.match(read("frontend/app.json"), /microphonePermission/);
+  assert.equal(pkg.dependencies["expo-speech-recognition"], undefined);
+  assert.doesNotMatch(read("frontend/app.json"), /expo-speech-recognition/);
 });
 
 test("patient QR card html escapes and shows name/MR/bed", () => {
