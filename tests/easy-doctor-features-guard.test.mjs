@@ -70,19 +70,18 @@ test("one-tap review replies fit / not fit / see patient", () => {
   assert.equal(reviewQuickReplyText("nope"), "");
 });
 
-test("voice keyboard mic, no native speech crash, medical terms", () => {
+test("voice small app mic live on page, medical terms", () => {
   assert.ok(VOICE_MEDICAL_TERMS.includes("septic knee"));
   assert.equal(cleanTranscript("patient comfortable wound clean"), "Patient comfortable wound clean.");
   assert.equal(mergeTranscript("Wound clean.", "pain controlled"), "Wound clean. Pain controlled.");
   assert.equal(mergeTranscript("Pain controlled.", "pain controlled"), "Pain controlled.");
   const button = read("frontend/src/components/VoiceNoteButton.tsx");
-  assert.doesNotMatch(button, /requireNativeModule|expo-speech-recognition/);
-  assert.match(button, /keyboard microphone/i);
-  assert.match(button, /noise suppression/i);
-  assert.match(button, /voice-dictation-input/);
+  assert.match(button, /requireNativeModule\("OrthoVoice"\)/);
+  assert.doesNotMatch(button, /expo-speech-recognition|voice-dictation-input|keyboard mic/);
+  assert.match(button, /onLive/);
   const pkg = JSON.parse(read("frontend/package.json"));
   assert.equal(pkg.dependencies["expo-speech-recognition"], undefined);
-  assert.doesNotMatch(read("frontend/app.json"), /with-ortho-voice/);
+  assert.match(read("frontend/app.json"), /with-ortho-voice/);
 });
 
 test("patient QR card html escapes and shows name/MR/bed", () => {
