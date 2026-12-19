@@ -10,7 +10,7 @@ test("voice SDK57 exact version, plugin, permissions, lock",()=>{
   assert.equal(pkg.dependencies["expo"].split(".")[0],"57");
   assert.match(read("yarn.lock"),/expo-speech-recognition@57\.1\.1:/);
   const app=JSON.parse(read("frontend/app.json")).expo;
-  assert.equal(app.version,"1.4.0"); assert.equal(app.android.versionCode,14);
+  assert.equal(app.version,"1.4.1"); assert.equal(app.android.versionCode,15);
   const plugin=app.plugins.find((p)=>Array.isArray(p)&&p[0]==="expo-speech-recognition");
   assert.ok(plugin); assert.match(plugin[1].microphonePermission,/microphone/);
   assert.match(plugin[1].speechRecognitionPermission,/speech recognition/);

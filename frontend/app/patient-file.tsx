@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Alert, Image, Keyboard, Modal, PanResponder, Pressable, ScrollView, Text, TextInput, View, useWindowDimensions,
+  Alert, Image, Modal, PanResponder, Pressable, ScrollView, Text, TextInput, View, useWindowDimensions,
 } from "react-native";
 import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -451,21 +451,16 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
   const [fullOpen, setFullOpen] = useState(false);
   const win = useWindowDimensions();
   const insets = useSafeAreaInsets();
-  const [keyboardHeight, setKeyboardHeight] = useState(0);
-  useEffect(() => {
-    const show = Keyboard.addListener("keyboardDidShow", (e) => setKeyboardHeight(e.endCoordinates?.height || 0));
-    const hide = Keyboard.addListener("keyboardDidHide", () => setKeyboardHeight(0));
-    return () => { show.remove(); hide.remove(); };
-  }, []);
-  // Fixed ruled-line height: paper content is 10 lines; while typing the
-  // visible viewport shrinks above the keyboard and the paper scrolls
-  // line by line inside it (lines run with typing, page does not jump up).
+  // Fixed ruled-line height, stable paper viewport: NO keyboard-height
+  // state resizing the paper (that + outer-scroll padding made the page
+  // jump up/down and flicker, header sliding under the status bar).
+  // Android resize mode shrinks the window once; flex layout keeps the
+  // header fixed and the paper viewport steady above the keyboard.
   const lineH = fullOpen ? 34 : NOTE_LINE_H;
   const pageH = lineH * 10;
   const pageW = fullOpen ? Math.max(280, win.width - 32) : width;
-  const paperViewportH = fullOpen && mode === "type" && keyboardHeight > 0
-    ? Math.max(lineH * 4, Math.min(pageH, win.height - insets.top - insets.bottom - keyboardHeight - 320))
-    : pageH;
+  const paperViewportH = pageH;
+  const paperViewportHRef = useRef(pageH);
   const dimsRef = useRef({ width: pageW, height: pageH }); dimsRef.current = { width: pageW, height: pageH };
   const openFull = (m: "pen" | "type" | "eraser") => { if (m === "type") basePenRef.current = pen; setMode(m); setFullOpen(true); };
   // Default is Only type letters: opening a new/blank page needs no
@@ -479,15 +474,19 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
   const currentTypingLine = noteTypingLineIndex(draft, startLine, Math.max(18, Math.floor((pageW - 52) / 8.5)));
   // Lines run with typing: scroll paper so current line stays visible
   // above keyboard/input, moving one line at a time as text wraps.
+  const lastScrolledLineRef = useRef(-1);
   useEffect(() => {
-    if (!fullOpen || mode !== "type") return;
+    if (!fullOpen || mode !== "type") { lastScrolledLineRef.current = -1; return; }
+    // Scroll ONLY when the typing line actually changes, never on
+    // keyboard open/close or viewport resize — no jump, no flicker.
+    if (lastScrolledLineRef.current === currentTypingLine) return;
+    lastScrolledLineRef.current = currentTypingLine;
     const offset = notePaperScrollOffset({
       currentLine: currentTypingLine, lineHeight: lineH,
-      viewportHeight: paperViewportH, contentHeight: pageH,
+      viewportHeight: paperViewportHRef.current, contentHeight: pageH,
     });
-    const t = setTimeout(() => paperScrollRef.current?.scrollTo({ y: offset, animated: true }), 30);
-    return () => clearTimeout(t);
-  }, [fullOpen, mode, currentTypingLine, lineH, paperViewportH, pageH, keyboardHeight]);
+    paperScrollRef.current?.scrollTo({ y: offset, animated: false });
+  }, [fullOpen, mode, currentTypingLine, lineH, pageH]);
   const [extraImages, setExtraImages] = useState<string[]>([]);
   const [deletedImages, setDeletedImages] = useState<string[]>([]);
   const [markOperationDone, setMarkOperationDone] = useState<boolean>(page?.payload?.operationNoteDone === true);
@@ -618,7 +617,7 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
     padding: 7, borderRadius: 18, backgroundColor: active ? "#DCE9DE" : "transparent",
   });
   const editor = (
-    <View style={{ gap: spacing.sm }} testID={isNew ? "note-page-new" : "note-page-lined"}>
+    <View style={fullOpen ? { flex: 1, gap: spacing.sm } : { gap: spacing.sm }} testID={isNew ? "note-page-new" : "note-page-lined"}>
       {fullOpen && (
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }} testID="note-fullscreen-header">
           <Pressable testID="note-fullscreen-close" accessibilityLabel="Close full screen writing" onPress={() => { setFullOpen(false); setMode("read"); }}
@@ -643,7 +642,10 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
         <Text style={styles.meta} testID="note-page-readonly">Read-only — only {page.createdByName || "the writing doctor"} or admin can edit this page.</Text>
       )}
       <View testID="note-page-paper-viewport"
-        style={{ height: paperViewportH, backgroundColor: "#FFFDF4", borderWidth: 1, borderColor: "#D8DEC9", borderRadius: 12, overflow: "hidden", shadowColor: "#334155", shadowOpacity: 0.14, shadowRadius: 10, shadowOffset: { width: 0, height: 4 }, elevation: 4 }}>
+        onLayout={(e) => { paperViewportHRef.current = e.nativeEvent.layout.height; }}
+        style={fullOpen
+          ? { flex: 1, minHeight: lineH * 4, maxHeight: paperViewportH, backgroundColor: "#FFFDF4", borderWidth: 1, borderColor: "#D8DEC9", borderRadius: 12, overflow: "hidden", shadowColor: "#334155", shadowOpacity: 0.14, shadowRadius: 10, shadowOffset: { width: 0, height: 4 }, elevation: 4 }
+          : { height: paperViewportH, backgroundColor: "#FFFDF4", borderWidth: 1, borderColor: "#D8DEC9", borderRadius: 12, overflow: "hidden", shadowColor: "#334155", shadowOpacity: 0.14, shadowRadius: 10, shadowOffset: { width: 0, height: 4 }, elevation: 4 }}>
         <ScrollView ref={paperScrollRef} testID="note-page-paper-scroll" nestedScrollEnabled
           scrollEnabled={mode !== "pen" && mode !== "eraser"} showsVerticalScrollIndicator={false}
           keyboardShouldPersistTaps="handled">
@@ -666,8 +668,23 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
               <View pointerEvents="none" style={{ position: "absolute", left: 34, top: 0, bottom: 0, width: 1, backgroundColor: "#F0C4C4" }} />
               <StrokeView strokes={pen} width={pageW} height={pageH} fill color="#1D4ED8" />
             </View>
-            {typeStyle === "letters" && !!draft && (
+            {/* Typed text shows ONCE: while typing, the on-paper input
+                below is the only copy (no duplicate box under the page);
+                when not typing, this paper text is the only copy. */}
+            {typeStyle === "letters" && !!draft && mode !== "type" && (
               <Text pointerEvents="none" testID="note-page-typed-letters" style={{ position: "absolute", left: 42, top: startLine * lineH + 3, right: 10, fontSize: 17, lineHeight: lineH, color: "#1E2A22" }}>{draft}</Text>
+            )}
+            {editable && mode === "type" && (
+              <TextInput value={draft} onChangeText={onDraftChange} autoFocus={fullOpen} multiline
+                testID="note-page-type-to-handwriting"
+                placeholder={typeStyle === "hand" ? "Type here — becomes handwriting…" : "Type letters here…"}
+                placeholderTextColor="#8A978C" returnKeyType="done" onSubmitEditing={finishTyping}
+                textAlignVertical="top" underlineColorAndroid="transparent"
+                style={{ position: "absolute", left: 42, top: startLine * lineH + 3, right: 10,
+                  height: (10 - startLine) * lineH, padding: 0, margin: 0,
+                  fontSize: 17, lineHeight: lineH, includeFontPadding: false,
+                  color: typeStyle === "hand" ? "transparent" : "#1E2A22",
+                  backgroundColor: "transparent" }} />
             )}
             <View pointerEvents="none" testID="note-page-author-corner"
               style={{ position: "absolute", top: 4, right: 6, backgroundColor: "rgba(255,253,244,0.88)", borderRadius: 8, paddingHorizontal: 7, paddingVertical: 2 }}>
@@ -675,7 +692,7 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
                 {isNew ? `${user.name || "Doctor"} · ${todayIso()}` : `${page.createdByName || "Doctor"} · ${formatWhen(page.createdAt)}`}
               </Text>
             </View>
-            {!pen.length && !draft && (
+            {!pen.length && !draft && mode !== "type" && (
               <Text pointerEvents="none" style={{ position: "absolute", left: 42, top: startLine * lineH + 4, color: "#8A978C", fontSize: 15 }}>
                 {editable ? "Tap a line and type letters there" : "Blank note page"}
               </Text>
@@ -701,13 +718,6 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
         </View>
       )}
       {editable && mode === "type" && (
-        <TextInput value={draft} onChangeText={onDraftChange} autoFocus multiline
-          testID="note-page-type-to-handwriting"
-          placeholder={typeStyle === "hand" ? "Type here — becomes handwriting from selected line…" : "Type here — letters show on selected line…"}
-          placeholderTextColor="#8A978C" returnKeyType="done" onSubmitEditing={finishTyping}
-          style={{ borderWidth: 1, borderColor: "#C9D4CC", borderRadius: 12, padding: spacing.md, fontSize: 16, color: "#1E2A22", backgroundColor: "#FFFFFF" }} />
-      )}
-      {editable && mode === "type" && (
         <View style={{ flexDirection: "row", gap: 6 }}>
           <Pressable testID="note-type-hand" onPress={() => { setTypeStyle("hand"); const base = basePenRef.current; setPen(draft.trim() ? [...base, ...textToHandwritingStrokes(draft, userKey, { startY: noteStartLineY(startLine) })] : base); }} style={{ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 14, backgroundColor: typeStyle === "hand" ? "#2F5D46" : "#E7EFE8" }}>
             <Text style={{ color: typeStyle === "hand" ? "#fff" : "#2F5D46", fontSize: 13 }}>Type to handwriting</Text></Pressable>
@@ -717,7 +727,7 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
         </View>
       )}
       {editable && (
-        <View style={{ gap: 8, borderWidth: 1, borderColor: "#D8DEC9", borderRadius: 14, padding: 10, backgroundColor: "#FFFFFF" }} testID={fullOpen ? "note-templates" : "note-voice-under-page"}>
+        <ScrollView nestedScrollEnabled keyboardShouldPersistTaps="handled" style={fullOpen ? { flexShrink: 1 } : undefined} contentContainerStyle={{ gap: 8, borderWidth: 1, borderColor: "#D8DEC9", borderRadius: 14, padding: 10, backgroundColor: "#FFFFFF" }} testID={fullOpen ? "note-templates" : "note-voice-under-page"}>
           {fullOpen && (<View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
             <Ionicons name="document-text-outline" size={17} color="#2F5D46" /><Text style={[styles.meta, { fontWeight: "700", color: "#2F5D46" }]}>Template</Text>
             {templatesForCategory(noteCategory).map((t) => (
@@ -754,7 +764,7 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
             onTranscript={(text) => { setVoiceInterim(""); insertTextIntoNote(mergeTranscript("", text)); }} />
           </View>
           {!!voiceInterim && <Text style={styles.meta} testID="voice-note-interim">Hearing: {voiceInterim}</Text>}
-        </View>
+        </ScrollView>
       )}
       {editable && noteCategory === "operation" && shownImages.length > 0 && (
         <Pressable testID="operation-note-done-checkbox" accessibilityLabel="Mark operation note done"
@@ -817,13 +827,13 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
   if (!fullOpen) return editor;
   return (
     <Modal visible animationType="slide" statusBarTranslucent onRequestClose={() => { setFullOpen(false); setMode("read"); }}>
-      {/* Plain scroll, not KeyboardAware: keyboard must not push whole
-          page up. Paper viewport shrinks + paper scrolls line by line. */}
-      <ScrollView keyboardShouldPersistTaps="handled" nestedScrollEnabled
-        testID="note-page-fullscreen"
-        contentContainerStyle={{ flexGrow: 1, backgroundColor: "#F4F6F1", paddingHorizontal: 16, paddingTop: insets.top + 12, paddingBottom: insets.bottom + keyboardHeight + 24 }}>
+      {/* Fixed layout, NO outer scroll: header can never slide under
+          the status bar and keyboard cannot push the page up/down.
+          Android resize shrinks this view once; paper flexes inside. */}
+      <View testID="note-page-fullscreen"
+        style={{ flex: 1, backgroundColor: "#F4F6F1", paddingHorizontal: 16, paddingTop: insets.top + 12, paddingBottom: insets.bottom + 12 }}>
         {editor}
-      </ScrollView>
+      </View>
     </Modal>
   );
 }
