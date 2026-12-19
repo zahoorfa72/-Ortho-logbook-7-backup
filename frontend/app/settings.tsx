@@ -15,13 +15,13 @@ import {
   downloadAppUpdate,
   restartForAppUpdate,
 } from "@/src/utils/app-update";
-import { fontFamily, fontSize, makeStyles, radius, spacing, useTheme } from "@/src/theme";
+import { fontFamily, fontSize, makeStyles, radius, spacing, THEME_PREFERENCES, useTheme } from "@/src/theme";
 
 type Row = { icon: string; label: string; sub: string; to: string; testID: string };
 
 export default function SettingsScreen() {
   const styles = useStyles();
-  const { colors, branding } = useTheme();
+  const { colors, branding, scheme, themePreference, setThemePreference } = useTheme();
   const insets = useSafeAreaInsets();
   const { user } = useAuth();
   const toast = useToast();
@@ -55,6 +55,33 @@ export default function SettingsScreen() {
       setUpdateBusy(false);
     }
   };
+
+  const appearanceCard = (
+    <View style={[styles.row, { marginBottom: spacing.md }]} testID="settings-appearance">
+      <View style={styles.rowIcon}>
+        <Ionicons name="contrast-outline" size={20} color={colors.brandPrimary} />
+      </View>
+      <View style={{ flex: 1 }}>
+        <Text style={styles.rowLabel}>Appearance</Text>
+        <Text style={styles.rowSub}>Auto follows phone · now {scheme}</Text>
+        <View style={{ flexDirection: "row", gap: 6, marginTop: spacing.sm, flexWrap: "wrap" }}>
+          {THEME_PREFERENCES.map((option) => {
+            const active = themePreference === option.id;
+            return (
+              <Pressable key={option.id} testID={`settings-theme-${option.id}`}
+                accessibilityLabel={`Appearance ${option.label}`}
+                onPress={() => { void setThemePreference(option.id); }}
+                style={{ minHeight: 38, paddingHorizontal: 14, borderRadius: 999, justifyContent: "center",
+                  borderWidth: 1, borderColor: active ? colors.brandPrimary : colors.border,
+                  backgroundColor: active ? colors.brandPrimary : colors.surfaceSecondary }}>
+                <Text style={{ color: active ? colors.onBrandPrimary : colors.onSurface, fontSize: 13, fontFamily: fontFamily.bold }}>{option.label}</Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      </View>
+    </View>
+  );
 
   const updateRow = (
     <Pressable
@@ -111,6 +138,7 @@ export default function SettingsScreen() {
             </View>
             <Ionicons name="chevron-forward" size={20} color={colors.muted} />
           </Pressable>
+          {appearanceCard}
           {updateRow}
           <Text style={styles.blockedSub}>Other Settings remain restricted to administrators.</Text>
         </View>
@@ -143,6 +171,7 @@ export default function SettingsScreen() {
         <View style={styles.headerBtn} />
       </View>
       <ScrollView contentContainerStyle={{ padding: spacing.lg, paddingBottom: insets.bottom + spacing.xxl }}>
+        {appearanceCard}
         <View style={[styles.row, { marginBottom: spacing.md }]}>
           <View style={{ flex: 1 }}>
             <Text style={styles.rowLabel}>Lab scan OCR</Text>
@@ -218,7 +247,7 @@ export default function SettingsScreen() {
 }
 
 const useStyles = makeStyles((colors) => ({
-  container: { flex: 1, backgroundColor: colors.surfaceSecondary },
+  container: { flex: 1, backgroundColor: colors.surface },
   header: {
     flexDirection: "row",
     alignItems: "center",

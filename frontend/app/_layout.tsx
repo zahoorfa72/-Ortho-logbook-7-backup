@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useFonts } from "expo-font";
 import { Stack } from "expo-router";
-import { AppState, InteractionManager, KeyboardAvoidingView, LogBox, Platform, Pressable, StatusBar, Text, View } from "react-native";
+import { Appearance, AppState, InteractionManager, KeyboardAvoidingView, LogBox, Platform, Pressable, StatusBar, Text, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { KeyboardProvider } from "react-native-keyboard-controller";
 import { SafeAreaProvider } from "react-native-safe-area-context";
@@ -24,8 +24,16 @@ import { installGlobalErrorCapture } from "@/src/utils/problem-report";
 LogBox.ignoreAllLogs(true);
 
 function ThemedStatusBar() {
-  const { scheme } = useTheme();
-  return <StatusBar barStyle={scheme === "dark" ? "light-content" : "dark-content"} translucent backgroundColor="transparent" />;
+  const { scheme, colors } = useTheme();
+  // Translucent over the themed shell below, so the status-bar strip is
+  // always the theme colour -- never a fixed white strip in dark mode.
+  return <StatusBar barStyle={scheme === "dark" ? "light-content" : "dark-content"} translucent backgroundColor={colors.surface} />;
+}
+
+/** Whole-screen themed shell: fills behind the translucent status bar. */
+function ThemedShell({ children }: { children: React.ReactNode }) {
+  const { colors } = useTheme();
+  return <View style={{ flex: 1, backgroundColor: colors.surface }}>{children}</View>;
 }
 
 function LowStockAlertBootstrap() {
@@ -109,18 +117,19 @@ function DatabaseBootstrap({ children }: { children: React.ReactNode }) {
     return stopBackup;
   }, [ready]);
 
+  const bootDark = Appearance.getColorScheme() === "dark";
   if (error) {
     return (
-      <View style={{ flex: 1, backgroundColor: "#FFFFFF", justifyContent: "center", padding: 24 }}>
-        <Text style={{ fontSize: 22, fontWeight: "700", textAlign: "center", marginBottom: 12 }}>Database recovery required</Text>
-        <Text selectable style={{ fontSize: 14, textAlign: "center", marginBottom: 20 }}>{error}</Text>
+      <View style={{ flex: 1, backgroundColor: bootDark ? "#121614" : "#F9F8F6", justifyContent: "center", padding: 24 }}>
+        <Text style={{ fontSize: 22, fontWeight: "700", textAlign: "center", marginBottom: 12, color: bootDark ? "#ECEFEA" : "#1C1C1E" }}>Database recovery required</Text>
+        <Text selectable style={{ fontSize: 14, textAlign: "center", marginBottom: 20, color: bootDark ? "#ECEFEA" : "#1C1C1E" }}>{error}</Text>
         <Pressable onPress={repair} style={{ alignSelf: "center", paddingHorizontal: 24, paddingVertical: 14, borderRadius: 12, backgroundColor: "#111827" }}>
           <Text style={{ color: "#FFFFFF", fontWeight: "700" }}>Repair and continue</Text>
         </Pressable>
       </View>
     );
   }
-  if (!ready) return <View style={{ flex: 1, backgroundColor: "#FFFFFF" }} />;
+  if (!ready) return <View style={{ flex: 1, backgroundColor: Appearance.getColorScheme() === "dark" ? "#121614" : "#F9F8F6" }} />;
   return <>{children}</>;
 }
 
@@ -143,9 +152,10 @@ export default function RootLayout() {
   return (
     <ErrorBoundary>
       <DatabaseBootstrap>
-        <GestureHandlerRootView style={{ flex: 1, backgroundColor: "#F9F8F6" }}>
+        <GestureHandlerRootView style={{ flex: 1 }}>
         <SafeAreaProvider>
           <ThemeProvider>
+            <ThemedShell>
             <QueryClientProvider client={queryClient}>
               <KeyboardProvider>
                 <AuthProvider>
@@ -196,6 +206,7 @@ export default function RootLayout() {
                 </AuthProvider>
               </KeyboardProvider>
             </QueryClientProvider>
+            </ThemedShell>
           </ThemeProvider>
         </SafeAreaProvider>
       </GestureHandlerRootView>
