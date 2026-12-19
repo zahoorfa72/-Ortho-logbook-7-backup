@@ -11,7 +11,7 @@ test("app mic symbol only, never keyboard mic",()=>{
   assert.doesNotMatch(btn,/keyboard mic|keyboard microphone|Check English|voice-dictation-input/);
   assert.doesNotMatch(file,/keyboard mic|keyboard microphone/);
   assert.match(btn,/requireNativeModule\("OrthoVoice"\)/);
-  assert.match(btn,/width: 38, height: 38/);
+  assert.match(btn,/width: hideLanguages \? 44 : 38/);
   assert.match(btn,/name=\{listening \? "stop" : "mic"\}/);
 });
 test("tap note page opens full screen directly",()=>{

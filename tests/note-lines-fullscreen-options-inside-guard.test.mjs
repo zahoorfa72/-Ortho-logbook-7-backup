@@ -9,7 +9,7 @@ test("inside lines fill entire screen height, edge to edge",()=>{
   const file=read("frontend/app/patient-file.tsx");
   // fixed line height inside; line COUNT grows to fill measured height
   // (old: 10 lines stretched over a shrinking viewport = lines top only)
-  assert.match(file,/const FULL_LINE_H = 36;/);
+  assert.match(file,/const FULL_LINE_H = 34;/);
   assert.match(file,/contentLines = fullOpen \? Math\.max\(10, Math\.ceil\(fullViewportH \/ FULL_LINE_H\)\)/);
   assert.match(file,/Array\.from\(\{ length: contentLines \}\)/);
   assert.doesNotMatch(file,/Math\.floor\(fullPaperH \/ 10\)/);
@@ -31,4 +31,14 @@ test("outside preview unchanged, version 1.5.6/25",()=>{
   assert.match(file,/height: paperViewportH, backgroundColor: "#FFFDF4", borderWidth: 1/);
   const app=JSON.parse(read("frontend/app.json")).expo;
   assert.equal(app.version,"1.5.6"); assert.equal(app.android.versionCode,25);
+});
+test("mockup layout: two compact rows + Save Note inside page",()=>{
+  const file=read("frontend/app/patient-file.tsx");
+  assert.match(file,/note-mockup-footer/);
+  assert.match(file,/Save Note/);
+  assert.match(file,/hideLanguages language=\{voiceLanguage\}/);
+  assert.match(file,/سنڌي Sindhi/);
+  assert.match(file,/label: "Pen"/); assert.match(file,/label: "Grid"/);
+  assert.match(file,/label: "Eraser"/); assert.match(file,/label: "Image"/);
+  assert.match(file,/textAlign: "center", fontSize: 22/);
 });

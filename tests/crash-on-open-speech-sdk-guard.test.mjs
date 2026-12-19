@@ -19,7 +19,7 @@ test("small mic live on page under and inside, no extra box/duplicate",()=>{
   assert.match(btn,/requireNativeModule\("OrthoVoice"\)/);
   assert.doesNotMatch(btn,/voice-dictation-input|keyboard mic|TextInput|big/);
   assert.match(btn,/onLive\(spokenRef\.current\)/);
-  assert.match(btn,/width: 38, height: 38/);
+  assert.match(btn,/width: hideLanguages \? 44 : 38/);
   const file=read("frontend/app/patient-file.tsx");
   assert.match(file,/note-voice-under-page/); assert.match(file,/note-voice-inside-page/);
   assert.match(file,/voiceLive/); assert.doesNotMatch(file,/voiceInterim|Hearing:/);
