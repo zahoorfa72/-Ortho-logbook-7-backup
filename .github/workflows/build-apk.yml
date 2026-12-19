@@ -206,43 +206,35 @@ jobs:
           settings = root / "settings.gradle.kts"
           if settings.exists():
               s = settings.read_text()
-              # Foojay is only needed for automatic JDK provisioning. CI
-              # already installs JDK 17, so remove that optional resolver.
+              # JDK 17 is installed by this workflow; Foojay provisioning is unnecessary.
               lines = s.splitlines()
               filtered = [line for line in lines if "org.gradle.toolchains.foojay-resolver-convention" not in line]
               if len(filtered) != len(lines):
-                  s = "\\n".join(filtered) + "\\n"
+                  s = "\n".join(filtered) + "\n"
                   print("Removed Foojay resolver; CI uses installed JDK 17")
 
-              # RN applies ktfmt from its included build's build.gradle.kts.
-              # Plugin resolution rules belong in settings.gradle.kts; the
-              # plugin request itself is NOT expected in this settings file.
+              # The ktfmt plugin request is in build.gradle.kts, while its
+              # resolution strategy and repositories belong in settings.gradle.kts.
               if "pluginManagement {" not in s:
                   raise SystemExit("pluginManagement block missing from React Native settings.gradle.kts")
-              if "requested.id.id == \"com.ncorti.ktfmt.gradle\"" not in s:
-                  s = s.replace(
-                      "pluginManagement {",
-                      """pluginManagement {
+              if 'requested.id.id == "com.ncorti.ktfmt.gradle"' not in s:
+                  rule = """pluginManagement {
               resolutionStrategy {
                   eachPlugin {
                       if (requested.id.id == "com.ncorti.ktfmt.gradle") {
-                          useModule("com.ncorti.ktfmt.gradle:plugin:\\${requested.version}")
+                          useModule("com.ncorti.ktfmt.gradle:plugin:${requested.version}")
                       }
                   }
-              }""",
-                      1
-                  )
+              }"""
+                  s = s.replace("pluginManagement {", rule, 1)
 
-              # Ensure the actual implementation artifact is reachable from
-              # the Gradle Plugin Portal Maven repository.
               if "https://plugins.gradle.org/m2/" not in s:
                   s = s.replace(
                       "repositories {",
-                      'repositories {\\n        maven { url = uri("https://plugins.gradle.org/m2/") }',
+                      'repositories {\n        maven { url = uri("https://plugins.gradle.org/m2/") }',
                       1
                   )
               settings.write_text(s)
-                    print(f"Added Maven Central mirror to {changed} Gradle file(s)")
           print(f"Added Maven Central mirror to {changed} Gradle file(s)")
           PY
 
