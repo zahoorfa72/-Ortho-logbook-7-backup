@@ -13,7 +13,7 @@ test("typing lines run with keyboard: current line + paper offset",()=>{
   const file=read("frontend/app/patient-file.tsx");
   assert.match(file,/note-page-paper-viewport/); assert.match(file,/note-page-paper-scroll/);
   assert.match(file,/paperScrollRef\.current\?\.scrollTo/);
-  assert.match(file,/keyboardHeight/);
+  assert.doesNotMatch(file,/keyboardHeight/); // keyboard-height resizing caused page jump/flicker (video)
   assert.doesNotMatch(file,/KeyboardAwareScrollView bottomOffset=\{90\}/);
 });
 
