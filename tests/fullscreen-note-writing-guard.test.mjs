@@ -12,6 +12,10 @@ test("note page writing opens full screen, preview stays small", () => {
   assert.match(file, /note-fullscreen-save/);
   assert.match(file, /paperViewportH/); assert.match(file, /note-page-paper-scroll/);
   assert.match(file, /NOTE_PAGE_H/); // small preview height kept
+  assert.match(file, /setFullLineH\(Math\.max\(34, Math\.min\(58/); // full-height ruled page, stable during keyboard resize
+  assert.match(file, /style=\{fullOpen \? \{ flex: 1, minHeight: 120 \} : undefined\}/);
+  assert.match(file, /minHeight: 120, backgroundColor: "#FFFDF4"/);
+  assert.match(file, /padding: 10, borderRadius: 16, backgroundColor: "#FFFDF4"/); // controls sit on matching paper theme
 });
 
 test("same lined paper design everywhere pen writing", () => {
