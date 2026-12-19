@@ -88,7 +88,7 @@ test("voice options: ward-noise tuned, medical terms, honest noise handling", ()
   assert.match(button, /Voice note needs new APK/);
   assert.match(button, /noise suppression/i);
   const pkg = JSON.parse(read("frontend/package.json"));
-  assert.equal(pkg.dependencies["expo-speech-recognition"], "56.0.4");
+  assert.equal(pkg.dependencies["expo-speech-recognition"], "57.1.1");
   assert.match(read("frontend/app.json"), /expo-speech-recognition/);
   assert.match(read("frontend/app.json"), /microphonePermission/);
 });
