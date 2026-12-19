@@ -31,9 +31,7 @@ import { Field } from "@/src/components/Field";
 import { PrimaryButton } from "@/src/components/PrimaryButton";
 import { Segmented } from "@/src/components/Segmented";
 import { useToast } from "@/src/components/toast";
-import { PenField, type Stroke } from "@/src/components/PenPad";
 import { ZoomableImageViewer } from "@/src/components/ZoomableImageViewer";
-import { addFollowUp, getPatientForDepartment } from "@/src/department/dept-store";
 import { uniqueTempName } from "@/src/utils/unique-temp-name";
 import { formatInventoryLabel } from "@/src/utils/inventory-label";
 import { removeDuplicateProcedureAliases } from "@/src/utils/procedure-names";
@@ -103,7 +101,6 @@ export default function PatientForm() {
   const { id, downloadDriveImages } = useLocalSearchParams<{ id?: string; downloadDriveImages?: string }>();
   const isEdit = !!id;
   const [implantSearch, setImplantSearch] = useState("");
-  const [penNote, setPenNote] = useState<Stroke[]>([]);
 
   const { data: patientsRaw } = useQuery<Patient[]>({ queryKey: ["patients"], queryFn: () => api.get("/patients") });
   // Legacy backups and older API deployments can contain null rows. Normalize at
@@ -2204,8 +2201,9 @@ export default function PatientForm() {
       </View>
 
       <KeyboardAwareScrollView
-        contentContainerStyle={{ padding: spacing.lg, paddingBottom: spacing.xxxl }}
-        bottomOffset={100}
+        contentContainerStyle={{ padding: spacing.lg, paddingBottom: 180 }}
+        bottomOffset={140}
+        extraKeyboardSpace={32}
         keyboardShouldPersistTaps="handled"
       >
         <Modal
@@ -2771,16 +2769,16 @@ export default function PatientForm() {
           const customByKey = new Map(customFields.filter((f:any)=>f?.key).map((f:any)=>[String(f.key),f]));
           return order.map((key:string) => {
             switch (key) {
-              case "mrNo": return <Field key={key} label="MRNo" testID="patient-mrno-input" value={p.mrNo} onChangeText={set("mrNo")} placeholder="e.g. 10234" />;
-              case "name": return <Field key={key} label="Patient Name" testID="patient-name-input" value={p.name} onChangeText={set("name")} placeholder="Full name" autoCapitalize="words" />;
+              case "mrNo": return <Field key={key} label="MRNo" testID="patient-mrno-input" returnKeyType="next" blurOnSubmit={false} value={p.mrNo} onChangeText={set("mrNo")} placeholder="e.g. 10234" />;
+              case "name": return <Field key={key} label="Patient Name" testID="patient-name-input" returnKeyType="next" blurOnSubmit={false} value={p.name} onChangeText={set("name")} placeholder="Full name" autoCapitalize="words" />;
               case "gender": return <View key={key}><Text style={styles.label}>Gender</Text><View style={{ marginBottom: spacing.lg }}><Segmented options={["Male", "Female", "Other"]} value={p.gender} onChange={set("gender")} /></View></View>;
-              case "age": return <Field key={key} label="Age" testID="patient-age-input" value={p.age} onChangeText={set("age")} keyboardType="number-pad" placeholder="e.g. 45" />;
-              case "address": return <Field key={key} label="Address" testID="patient-address-input" value={p.address} onChangeText={set("address")} placeholder="Patient address" />;
-              case "diagnosis": return <Field key={key} label="Diagnosis" testID="patient-diagnosis-input" value={p.diagnosis} onChangeText={set("diagnosis")} placeholder="Diagnosis" />;
-              case "procedure": return <View key={key}><AutocompleteField label="Procedure" testID="patient-procedure-input" value={p.procedure} onChangeText={set("procedure")} placeholder="Type to search procedures" suggestions={procedureSuggestions} />{!!procedures?.length && <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.quickScroller} contentContainerStyle={styles.quickRow}>{procedures.map((x) => <Pressable key={x.id} style={styles.quickChip} onPress={() => set("procedure")(x.name)}><Text style={styles.quickChipText}>{x.name}</Text></Pressable>)}</ScrollView>}</View>;
-              case "procedureII": return <View key={key}><AutocompleteField label={branding.procedureSecondLabel?.trim() || "Procedure 2"} testID="patient-procedure2-input" value={p.procedureII || ""} onChangeText={set("procedureII")} placeholder="Type to search second procedure" suggestions={procedureSuggestions} />{!!procedures?.length && <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.quickScroller} contentContainerStyle={styles.quickRow}>{procedures.map((x) => <Pressable key={x.id} style={styles.quickChip} onPress={() => set("procedureII")(x.name)}><Text style={styles.quickChipText}>{x.name}</Text></Pressable>)}</ScrollView>}</View>;
-              case "fileName": return <Field key={key} label="File / Reference" testID="patient-file-input" value={p.fileName} onChangeText={set("fileName")} placeholder="File reference" />;
-              case "date": return <Field key={key} label="Date" testID="patient-date-input" value={p.date} onChangeText={set("date")} placeholder="DD-MMM-YYYY" />;
+              case "age": return <Field key={key} label="Age" testID="patient-age-input" returnKeyType="next" blurOnSubmit={false} value={p.age} onChangeText={set("age")} keyboardType="number-pad" placeholder="e.g. 45" />;
+              case "address": return <Field key={key} label="Address" testID="patient-address-input" returnKeyType="next" blurOnSubmit={false} value={p.address} onChangeText={set("address")} placeholder="Patient address" />;
+              case "diagnosis": return <Field key={key} label="Diagnosis" testID="patient-diagnosis-input" returnKeyType="next" blurOnSubmit={false} value={p.diagnosis} onChangeText={set("diagnosis")} placeholder="Diagnosis" />;
+              case "procedure": return <View key={key}><AutocompleteField label="Procedure" testID="patient-procedure-input" returnKeyType="next" blurOnSubmit={false} value={p.procedure} onChangeText={set("procedure")} placeholder="Type to search procedures" suggestions={procedureSuggestions} />{!!procedures?.length && <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.quickScroller} contentContainerStyle={styles.quickRow}>{procedures.map((x) => <Pressable key={x.id} style={styles.quickChip} onPress={() => set("procedure")(x.name)}><Text style={styles.quickChipText}>{x.name}</Text></Pressable>)}</ScrollView>}</View>;
+              case "procedureII": return <View key={key}><AutocompleteField label={branding.procedureSecondLabel?.trim() || "Procedure 2"} testID="patient-procedure2-input" returnKeyType="next" blurOnSubmit={false} value={p.procedureII || ""} onChangeText={set("procedureII")} placeholder="Type to search second procedure" suggestions={procedureSuggestions} />{!!procedures?.length && <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.quickScroller} contentContainerStyle={styles.quickRow}>{procedures.map((x) => <Pressable key={x.id} style={styles.quickChip} onPress={() => set("procedureII")(x.name)}><Text style={styles.quickChipText}>{x.name}</Text></Pressable>)}</ScrollView>}</View>;
+              case "fileName": return <Field key={key} label="File / Reference" testID="patient-file-input" returnKeyType="next" blurOnSubmit={false} value={p.fileName} onChangeText={set("fileName")} placeholder="File reference" />;
+              case "date": return <Field key={key} label="Date" testID="patient-date-input" returnKeyType="done" value={p.date} onChangeText={set("date")} placeholder="DD-MMM-YYYY" />;
               default: {
                 const f:any = customByKey.get(key);
                 if (!f) return null;
@@ -2952,17 +2950,6 @@ export default function PatientForm() {
         ]}
       />
 
-      <View style={{ paddingHorizontal: spacing.lg, paddingBottom: spacing.sm }}>
-        <PenField label="Patient record pen note" strokes={penNote} onChange={setPenNote} testID="patient-pen-note" />
-        {penNote.length > 0 && !!p.id && (
-          <PrimaryButton title="Save pen note to patient timeline" variant="secondary" onPress={() => {
-            const deptPatient = getPatientForDepartment(String(p.id));
-            if (!deptPatient || !user) return;
-            addFollowUp({ patient: deptPatient, text: "Pen note (patient record)", strokes: penNote, nextFollowUpDate: "", user: { id: user.id, email: user.email || "", name: user.name || "User", role: user.role || "staff" } });
-            setPenNote([]);
-          }} />
-        )}
-      </View>
       <View style={[styles.footer, { paddingBottom: insets.bottom + spacing.md }]}>
         {canEditCurrentPatient ? (
           <PrimaryButton title={isEdit ? "Update Record" : "Save Record"} onPress={onSave} testID="save-patient-button" loading={save.isPending} />
