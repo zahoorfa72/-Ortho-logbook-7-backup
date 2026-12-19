@@ -39,7 +39,7 @@ function shortcutStringsXml() {
     const value = s.label.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
     return `  <string name="${name}">${value}</string>`;
   }).join("\n");
-  return `<?xml version="1.0" encoding="utf-8"?>\n<resources>\\n${items}\\n</resources>\\n`;
+  return `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n${items}\n</resources>\n`;
 }
 
 const withAppShortcuts = (config) => {
