@@ -220,7 +220,7 @@ export const VOICE_MEDICAL_TERMS = [
 ];
 
 // Voice dictation starts the phone speech recognizer directly on tap
-// (expo-speech-recognition SDK 57, lazy-required in VoiceNoteButton so an
+// (phone keyboard microphone in VoiceNoteButton; native speech modules crashed app on open, so an
 // old APK without the native module never crashes on open). The exact
 // PR58/59/65 crash was dashboard search loading patient photos, not
 // voice. Android VOICE_RECOGNITION + Google service provide the phone's
