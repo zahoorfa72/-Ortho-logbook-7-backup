@@ -139,16 +139,17 @@ export function PenPadModal({ visible, title, initial, onDone, onClose, onText }
     onPanResponderTerminationRequest: () => false,
   }), []);
 
-  const iconBtn = (active: boolean) => ({ padding: 8, borderRadius: 18, backgroundColor: active ? "#DCE9DE" : "#E7EFE8" });
+  const iconBtn = (active: boolean) => ({ padding: 6, borderRadius: 15, backgroundColor: active ? "#DCE9DE" : "#E7EFE8" });
   const today = new Date().toISOString().slice(0, 10);
   return (
     <Modal visible={visible} animationType="slide" onRequestClose={onClose} statusBarTranslucent>
       <KeyboardAwareScrollView bottomOffset={90} extraKeyboardSpace={16} scrollEnabled={!writing} keyboardShouldPersistTaps="handled" contentContainerStyle={[styles.page, { paddingTop: insets.top + spacing.md, paddingBottom: insets.bottom + spacing.lg }]}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }} testID="penpad-fullscreen-header">
           <Pressable testID="penpad-close" accessibilityLabel="Close full screen writing" onPress={onClose} style={iconBtn(false)}>
-            <Ionicons name="close" size={22} color="#2F5D46" />
+            <Ionicons name="close" size={20} color="#2F5D46" />
           </Pressable>
           <Text style={[styles.title, { flex: 1 }]}>{title}</Text>
+          <Text testID="penpad-author-corner" style={{ fontSize: 11, color: "#2F5D46", fontWeight: "600" }}>{user?.name || "Doctor"} · {today}</Text>
           <Pressable testID="penpad-done" accessibilityLabel="Save pen writing" onPress={() => onDone(strokes)}
             style={{ padding: 8, borderRadius: 18, backgroundColor: "#2F5D46" }}>
             <Ionicons name="checkmark" size={22} color="#fff" />
@@ -166,27 +167,23 @@ export function PenPadModal({ visible, title, initial, onDone, onClose, onText }
           ))}
           <View pointerEvents="none" style={{ position: "absolute", left: 34, top: 0, bottom: 0, width: 1, backgroundColor: "#F0C4C4" }} />
           <StrokeView strokes={strokes} width={box.width} height={box.height} fill color="#1D4ED8" />
-          <View pointerEvents="none" testID="penpad-author-corner"
-            style={{ position: "absolute", top: 4, right: 6, backgroundColor: "rgba(255,253,244,0.88)", borderRadius: 8, paddingHorizontal: 7, paddingVertical: 2 }}>
-            <Text style={{ fontSize: 11, color: "#2F5D46", fontWeight: "600" }}>{user?.name || "Doctor"} · {today}</Text>
-          </View>
         </View>
         <View style={{ flexDirection: "row", gap: 4, alignItems: "center" }} testID="penpad-toolbar">
           <Pressable testID="penpad-pen" accessibilityLabel="Pen" style={iconBtn(tool === "pen")} onPress={() => setTool("pen")}>
-            <Ionicons name="create-outline" size={22} color="#2F5D46" /></Pressable>
+            <Ionicons name="create-outline" size={20} color="#2F5D46" /></Pressable>
           <Pressable testID="penpad-eraser" accessibilityLabel="Eraser" style={iconBtn(tool === "eraser")} onPress={() => setTool("eraser")}>
-            <Ionicons name="bandage-outline" size={22} color="#2F5D46" /></Pressable>
+            <Ionicons name="bandage-outline" size={20} color="#2F5D46" /></Pressable>
           <Pressable testID="penpad-undo" accessibilityLabel="Undo last stroke" style={iconBtn(false)} onPress={() => setStrokes((p) => p.slice(0, -1))}>
-            <Ionicons name="arrow-undo-outline" size={22} color="#2F5D46" /></Pressable>
+            <Ionicons name="arrow-undo-outline" size={20} color="#2F5D46" /></Pressable>
           <Pressable testID="penpad-clear" accessibilityLabel="Clear page" style={iconBtn(false)} onPress={() => setStrokes([])}>
-            <Ionicons name="trash-outline" size={22} color="#2F5D46" /></Pressable>
+            <Ionicons name="trash-outline" size={20} color="#2F5D46" /></Pressable>
           <Pressable testID="penpad-pen-to-type" accessibilityLabel="Convert pen to type" style={iconBtn(false)} onPress={async () => {
             setConverting(true); setConvertError("");
             try { const text = await penStrokesToText(strokes.map((st) => filterStrokePoints(st))); setConverted(text); onText?.(text); }
             catch (e: any) { setConvertError(String(e?.message || "Could not read handwriting.")); }
             finally { setConverting(false); }
           }}>
-            <Ionicons name="text-outline" size={22} color="#2F5D46" /></Pressable>
+            <Ionicons name="text-outline" size={20} color="#2F5D46" /></Pressable>
           <View style={{ flex: 1 }} />
           {converting && <Text style={styles.help}>Converting…</Text>}
         </View>
@@ -197,7 +194,7 @@ export function PenPadModal({ visible, title, initial, onDone, onClose, onText }
             setStrokes(textToHandwritingStrokes(typed, user?.email || user?.id || user?.name || "user"));
             setConverted(""); setConvertError("");
           }}>
-            <Ionicons name="checkmark-done-outline" size={22} color="#2F5D46" /></Pressable>
+            <Ionicons name="checkmark-done-outline" size={20} color="#2F5D46" /></Pressable>
         </View>
         {!!converted && <TextInput value={converted} onChangeText={(t) => { setConverted(t); onText?.(t); }} multiline style={styles.typeBox} placeholder="Converted text (editable)" placeholderTextColor="#6B7A6E" />}
         {!!convertError && <Text style={styles.error}>{convertError}</Text>}
