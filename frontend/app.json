@@ -3,7 +3,7 @@
     "name": "Ortho Logbook",
     "slug": "ortho",
     "owner": "department-of-orthopaedic-1",
-    "version": "1.4.1",
+    "version": "1.4.2",
     "orientation": "portrait",
     "icon": "./assets/images/ortho-logo-app-padded.png",
     "scheme": "frontend",
@@ -28,7 +28,7 @@
       },
       "package": "com.orthologbook.com",
       "softwareKeyboardLayoutMode": "resize",
-      "versionCode": 15,
+      "versionCode": 16,
       "edgeToEdgeEnabled": true
     },
     "web": {
@@ -58,15 +58,15 @@
         {
           "photosPermission": "Attach patient photos from your gallery.",
           "cameraPermission": "Take patient photos with the camera.",
-          "microphonePermission": false
+          "microphonePermission": "Allow Ortho Logbook to use the microphone for voice notes."
         }
       ],
       [
         "expo-camera",
         {
           "cameraPermission": "Take patient photos with the camera.",
-          "microphonePermission": false,
-          "recordAudioAndroid": false
+          "microphonePermission": "Allow Ortho Logbook to use the microphone for voice notes.",
+          "recordAudioAndroid": true
         }
       ],
       "expo-sqlite",
@@ -88,13 +88,7 @@
       "./plugins/with-ocr-word-boxes",
       "./plugins/with-drive-background-upload",
       "expo-updates",
-      [
-        "expo-speech-recognition",
-        {
-          "microphonePermission": "Allow Ortho Logbook to use the microphone for voice notes.",
-          "speechRecognitionPermission": "Allow Ortho Logbook to use speech recognition for voice notes."
-        }
-      ]
+      "./plugins/with-ortho-voice"
     ],
     "experiments": {
       "typedRoutes": true

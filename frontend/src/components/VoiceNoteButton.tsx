@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { Alert, Pressable, Text, TextInput, View } from "react-native";
+import { Alert, PermissionsAndroid, Platform, Pressable, Text, TextInput, View } from "react-native";
 import Ionicons from "@react-native-vector-icons/ionicons";
 
 import {
-  buildVoiceRecognitionOptions, pickVoiceLocale, translateMedicalTranscript,
+  pickVoiceLocale, translateMedicalTranscript,
   voiceLanguage, voiceLevel01, VOICE_LANGUAGES, type VoiceLanguageId,
 } from "@/src/department/doctor-tools";
 
@@ -20,8 +20,11 @@ import {
 function loadSpeechModule(): any | null {
   try {
     // Lazy require inside tap handler only — never at module load/startup.
-    const mod = require("expo-speech-recognition");
-    return mod?.ExpoSpeechRecognitionModule || null;
+    // Local ortho-voice module (Android SpeechRecognizer). The third-party
+    // expo-speech-recognition native module crashed this app on open, so it
+    // is removed; this module creates no recognizer until start() on tap.
+    const { requireNativeModule } = require("expo-modules-core");
+    return requireNativeModule("OrthoVoice") || null;
   } catch {
     return null;
   }
@@ -54,7 +57,7 @@ export function VoiceNoteButton({ onTranscript, onInterim, big = false }: {
     if (!speech) {
       // Old APK (OTA only): honest fallback, keyboard microphone box.
       setKeyboardFallback(true);
-      setFallbackNote("Direct voice needs the new APK 1.4.0 installed once. Until then tap the microphone key on your phone keyboard and speak, then Check English.");
+      setFallbackNote("Direct voice needs the new APK 1.4.2 installed once. Until then tap the microphone key on your phone keyboard and speak, then Check English.");
       setTimeout(() => { try { inputRef.current?.focus(); } catch {} }, 50);
       return;
     }
@@ -64,17 +67,25 @@ export function VoiceNoteButton({ onTranscript, onInterim, big = false }: {
       return;
     }
     try {
-      const permission = await speech.requestPermissionsAsync();
-      if (!permission?.granted) {
+      let granted = true;
+      if (Platform.OS === "android") {
+        const result = await PermissionsAndroid.request(
+          PermissionsAndroid.PERMISSIONS.RECORD_AUDIO,
+          {
+            title: "Microphone permission",
+            message: "Allow Ortho Logbook to use the microphone for voice notes.",
+            buttonPositive: "Allow",
+            buttonNegative: "Cancel",
+          },
+        );
+        granted = result === PermissionsAndroid.RESULTS.GRANTED;
+      }
+      if (!granted) {
         Alert.alert("Microphone permission", "Allow microphone permission to dictate voice notes.");
         return;
       }
       const langId = languageRef.current;
-      let supported: string[] | null = null;
-      try {
-        const result = speech.getSupportedLocales?.();
-        supported = Array.isArray(result) ? result : (result?.locales || null);
-      } catch {}
+      const supported: string[] | null = null;
       const picked = pickVoiceLocale(langId, supported);
       setFallbackNote(picked.fallback && langId === "sindhi"
         ? "Sindhi voice (sd-PK) is not supported on this phone, so Urdu voice is used. Speak Sindhi slowly and check English below before insert."
@@ -113,7 +124,7 @@ export function VoiceNoteButton({ onTranscript, onInterim, big = false }: {
       subscriptions.push(speech.addListener("end", () => {
         setListening(false); setLevel(0); cleanup(); showReview();
       }));
-      speech.start(buildVoiceRecognitionOptions(picked.locale, langId));
+      speech.start(picked.locale);
       setListening(true);
     } catch {
       setListening(false);

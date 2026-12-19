@@ -521,6 +521,9 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
   // Only-type-letters both work with dictated / templated text.
   const insertTextIntoNote = (text: string) => {
     if (!text.trim()) return;
+    // Voice record -> typed letters on the note line (Only type letters),
+    // never handwriting strokes, even on a page saved as handwriting.
+    setTypeStyle("letters");
     if (mode !== "type") { basePenRef.current = pen; setMode("type"); }
     onDraftChange(draft.trim() ? `${draft.trim()}\n${text.trim()}` : text.trim());
   };
