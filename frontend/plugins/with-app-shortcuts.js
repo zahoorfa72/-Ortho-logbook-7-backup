@@ -29,8 +29,8 @@ function shortcutsXml(packageName) {
         android:targetClass="${packageName}.MainActivity" />
     <categories android:name="android.shortcut.conversation" />
   </shortcut>`;
-  }).join("\\n");
-  return `<?xml version="1.0" encoding="utf-8"?>\\n<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">\\n${items}\\n</shortcuts>\\n`;
+  }).join("\n");
+  return `<?xml version="1.0" encoding="utf-8"?>\n<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">\n${items}\n</shortcuts>\n`;
 }
 
 function shortcutStringsXml() {
@@ -38,8 +38,8 @@ function shortcutStringsXml() {
     const name = `shortcut_${s.id.replace(/-/g, "_")}`;
     const value = s.label.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
     return `  <string name="${name}">${value}</string>`;
-  }).join("\\n");
-  return `<?xml version="1.0" encoding="utf-8"?>\\n<resources>\\n${items}\\n</resources>\\n`;
+  }).join("\n");
+  return `<?xml version="1.0" encoding="utf-8"?>\n<resources>\\n${items}\\n</resources>\\n`;
 }
 
 const withAppShortcuts = (config) => {
