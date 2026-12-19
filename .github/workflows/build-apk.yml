@@ -206,15 +206,38 @@ jobs:
           settings = root / "settings.gradle.kts"
           if settings.exists():
               s = settings.read_text()
+              # Resolve ktfmt's implementation module directly instead of
+              # relying on the plugin-marker lookup in the RN included build.
+              if "com.ncorti.ktfmt.gradle" not in s:
+                  raise SystemExit("Expected ktfmt plugin request was not found in React Native settings.gradle.kts")
+              if "useModule(\"com.ncorti.ktfmt.gradle:plugin:" not in s:
+                  anchor = "pluginManagement {"
+                  if anchor not in s:
+                      raise SystemExit("pluginManagement block missing from React Native settings.gradle.kts")
+                  rule = """pluginManagement {
+              resolutionStrategy {
+                  eachPlugin {
+                      if (requested.id.id == "com.ncorti.ktfmt.gradle") {
+                          useModule("com.ncorti.ktfmt.gradle:plugin:${requested.version}")
+                      }
+                  }
+              }"""
+                  s = s.replace(anchor, rule, 1)
               # Foojay is only needed for automatic JDK provisioning. This
-              # workflow already installs JDK 17, so remove its plugin request
-              # to avoid a needless external plugin-marker lookup.
+              # workflow already installs JDK 17, so remove its plugin request.
               lines = s.splitlines()
               filtered = [line for line in lines if "org.gradle.toolchains.foojay-resolver-convention" not in line]
               if len(filtered) != len(lines):
                   s = "\n".join(filtered) + "\n"
-                  settings.write_text(s)
                   print("Removed Foojay resolver; CI uses installed JDK 17")
+              # Add the Plugin Portal Maven endpoint explicitly for ktfmt.
+              if "https://plugins.gradle.org/m2/" not in s:
+                  s = s.replace(
+                      "repositories {",
+                      'repositories {\\n        maven { url = uri("https://plugins.gradle.org/m2/") }',
+                      1
+                  )
+              settings.write_text(s)
               if "org.gradle.toolchains.foojay-resolver-convention" in settings.read_text():
                   raise SystemExit("Foojay resolver plugin request remains in React Native settings.gradle.kts")
           print(f"Added Maven Central mirror to {changed} Gradle file(s)")
