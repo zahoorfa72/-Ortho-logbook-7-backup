@@ -4,10 +4,10 @@ import fs from "node:fs";
 const read=(p)=>fs.readFileSync(new URL("../"+p,import.meta.url),"utf8");
 test("version bumped so OTA runtime differs from crashing builds",()=>{
  const app=JSON.parse(read("frontend/app.json")).expo;
- assert.equal(app.version,"1.4.2"); assert.ok(app.android.versionCode>=16);
+ assert.equal(app.version,"1.4.3"); assert.ok(app.android.versionCode>=17);
  assert.equal(app.runtimeVersion.policy,"appVersion");
 });
-test("startup theme guards + local voice module",()=>{
+test("startup theme guards, no local voice module",()=>{
  const t=read("frontend/src/theme.tsx");
  assert.match(t,/BRANDING_KEY.*catch/s); assert.match(t,/try \{ Appearance\.setColorScheme/);
  assert.doesNotMatch(read("frontend/package.json"),/expo-speech-recognition/);
