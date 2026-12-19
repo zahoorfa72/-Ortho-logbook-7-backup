@@ -92,20 +92,36 @@ export function VoiceNoteButton({ onLive, onFinal, onStart }: {
     subsRef.current.push(speech.addListener("error", (event: any) => {
       const code = String(event?.error || "");
       if (code && code !== "aborted" && code !== "no-speech" && !spokenRef.current.trim()) {
-        setNote("Voice could not hear. Tap mic and speak again.");
+        setNote(code === "not-allowed"
+          ? "Microphone permission needed — allow it, then tap mic again."
+          : code === "network"
+            ? "Voice needs internet on this phone. Check connection, then tap mic again."
+            : code === "language-not-supported"
+              ? "This voice language is not supported on this phone. Try EN or اردو."
+              : code === "service-not-allowed"
+                ? "Speech recognition is not available on this phone. Tap a line and type."
+                : "Voice could not hear. Tap mic and speak again.");
       }
       finish();
     }));
     subsRef.current.push(speech.addListener("end", () => { if (spokenRef.current.trim()) finish(); }));
+    // Native OrthoVoice.start(lang: String) takes ONLY the language
+    // string. Passing an options object threw before SpeechRecognizer
+    // ever started ("Voice could not start on this phone", 1.5.1).
     try {
-      // The local OrthoVoice native module accepts a locale string (not the
-      // web SpeechRecognition options object). Passing an object throws at the
-      // Expo native bridge before Android can launch SpeechRecognizer.
-      speech.start(picked.locale);
+      if (typeof speech.isAvailable === "function" && !speech.isAvailable()) {
+        cleanup();
+        Alert.alert("Voice", "Speech recognition is not available on this phone. Tap a line and type.");
+        return;
+      }
+      speech.start(String(picked.locale || "en-PK"));
       setListening(true);
-    } catch {
+    } catch (e: any) {
       cleanup();
-      Alert.alert("Voice", "Voice could not start on this phone. Tap a line and type.");
+      const detail = String(e?.message || e || "");
+      Alert.alert("Voice", /permission/i.test(detail)
+        ? "Microphone permission is needed. Allow microphone for Ortho Logbook in phone Settings, then tap mic again."
+        : "Voice could not start on this phone. Tap a line and type.");
     }
   };
 

@@ -20,14 +20,14 @@ test("stable viewport, fixed header, no keyboard jump",()=>{
   assert.doesNotMatch(file,/keyboardHeight/);
   assert.doesNotMatch(file,/keyboardDidShow/);
   // fullscreen is fixed View with safe-area top, not outer ScrollView
-  assert.match(file,/testID="note-page-fullscreen"\n\s+style=\{\{ flex: 1,[^}]*paddingTop: insets\.top \+ 12/);
+  assert.match(file,/testID="note-page-fullscreen"\n\s+style=\{\{ flex: 1,[^}]*paddingTop: insets\.top,/);
   // paper flexes inside, scroll only on typing-line change, no animation
-  assert.match(file,/flex: 1, minHeight: lineH \* 4, maxHeight: paperViewportH/);
+  assert.match(file,/flex: 1, minHeight: 34 \* 4, backgroundColor: "#FFFDF4", overflow: "hidden"/); assert.doesNotMatch(file,/maxHeight: paperViewportH/);
   assert.match(file,/lastScrolledLineRef\.current === currentTypingLine/);
   assert.match(file,/scrollTo\(\{ y: offset, animated: false \}\)/);
 });
 
-test("version 1.5.1/20",()=>{
+test("version 1.5.3/22",()=>{
   const app=JSON.parse(read("frontend/app.json")).expo;
-  assert.equal(app.version,"1.5.1"); assert.equal(app.android.versionCode,20);
+  assert.equal(app.version,"1.5.3"); assert.equal(app.android.versionCode,22);
 });
