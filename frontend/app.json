@@ -87,14 +87,7 @@
       ],
       "./plugins/with-ocr-word-boxes",
       "./plugins/with-drive-background-upload",
-      "expo-updates",
-      [
-        "expo-speech-recognition",
-        {
-          "microphonePermission": "Allow Ortho Logbook to use the microphone for voice notes.",
-          "speechRecognitionPermission": "Allow Ortho Logbook to use speech recognition for voice notes."
-        }
-      ]
+      "expo-updates"
     ],
     "experiments": {
       "typedRoutes": true
