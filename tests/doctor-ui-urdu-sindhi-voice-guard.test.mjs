@@ -59,7 +59,7 @@ test("voice UI: selector, fallback note, review before insert, no auto-insert", 
   assert.match(button, /Check English before insert/);
   assert.match(button, /keyboard has no Sindhi/);
   assert.match(button, /translateMedicalTranscript\(transcript, language\)/);
-  assert.match(button, /require\("expo-speech-recognition"\)/); assert.match(button, /Listening… tap to stop/);
+  assert.match(button, /requireNativeModule\("OrthoVoice"\)/); assert.match(button, /Listening… tap to stop/);
   // Dictated text goes to review state, not straight to onTranscript.
   assert.match(button, /setReview\(\{ original: translated\.original/);
 });
