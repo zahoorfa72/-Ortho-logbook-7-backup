@@ -36,7 +36,7 @@ test("pen: smooth line not dots, full-screen pad reused in every form", () => {
     assert.ok(file.includes(label), `patient-file missing ${label}`);
   }
   assert.match(read("frontend/app/(tabs)/department.tsx"), /Admission pen writing/);
-  assert.match(read("frontend/app/patient-form.tsx"), /Patient record pen note/);
+  assert.doesNotMatch(read("frontend/app/patient-form.tsx"), /Patient record pen note/); // removed 2026-12-19: covered Procedure, pen stays in patient file notes
 });
 
 test("delete only admin or admin-approved user", () => {
