@@ -300,6 +300,10 @@ async function runBackup(options: { verifyPatientPdfs?: boolean } = {}): Promise
       // until the next edit. Keep re-queued tables so the finally block
       // below re-arms the timer for them.
       for (const name of batch) if (!requeuedDuringUpload.has(name)) pendingTables.delete(name);
+      // The marker belongs only to this upload attempt. Keeping it across
+      // successful runs caused later uploads of the same table to be treated
+      // as newly queued forever, leaving the backup pill stuck on uploading.
+      requeuedDuringUpload.clear();
     } else {
       // A result with no skipped/journalOnly/completedAt marker is not a
       // confirmed upload. Re-queue the batch and report waiting with

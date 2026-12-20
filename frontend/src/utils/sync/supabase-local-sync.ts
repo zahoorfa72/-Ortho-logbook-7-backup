@@ -130,7 +130,7 @@ let currentDeviceId = "";
 let currentUserId = "";
 let registeredDeviceKey = "";
 let currentRole: OrthoRole = "doctor";
-let permissionSignature = "";
+
 // A single failed pass must not flip the phone to "Reconnecting" or lock the
 // user out: on flaky mobile data one request in a pass routinely fails while
 // the next pass succeeds. Only repeated failures change the status, and only
@@ -1308,10 +1308,17 @@ async function runSync(workspaceId: string, deviceId: string, userId: string): P
           console.warn("[ortho-supabase-sync] could not clear admin self-pending:", error);
         }
       }
-      const signature = liveRole + ":" + Number(livePermissions.can_edit_patients) + ":" + Number(livePermissions.full_app_access);
-      if (signature !== permissionSignature) {
-        db.runSync("UPDATE ortho_sync_outbox SET status='pending' WHERE status='blocked_permission'");
-        permissionSignature = signature;
+      // Re-evaluate held-back rows against the CURRENT server permissions on
+      // every pass. A signature-only reset left stale permission blocks behind
+      // when a permission was already updated before this process restarted.
+      // Only rows the member can now write are returned to the normal queue.
+      const blockedRows = db.getAllSync<any>(
+        "SELECT id,entity_type FROM ortho_sync_outbox WHERE status='blocked_permission'",
+      );
+      for (const blocked of blockedRows) {
+        if (canWriteEntity(String(blocked.entity_type || ""), liveRole, livePermissions)) {
+          db.runSync("UPDATE ortho_sync_outbox SET status='pending' WHERE id=? AND status='blocked_permission'", [blocked.id]);
+        }
       }
       currentRole = liveRole;
       const { data: authSession } = await supabase.auth.getSession();
@@ -1541,7 +1548,6 @@ export function stopOrthoCloudSync() {
   runningWorkspace = "";
   currentDeviceId = "";
   currentUserId = "";
-  permissionSignature = "";
   registeredDeviceKey = "";
   // A restart must not inherit a stale failure count: one failure before
   // the restart plus one after it used to flip the phone offline.
