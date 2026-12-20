@@ -105,7 +105,10 @@ export function SupabaseChangeApprovalAlert() {
           const lastReminder = Number(await storage.secureGet(reminderKey, "0") || 0);
           const now = Date.now();
           const twelveHours = 12 * 60 * 60 * 1000;
-          if (Number.isFinite(createdAt) && now - createdAt >= twelveHours && now - lastReminder >= twelveHours) {
+          // Notify once for each pending request. The persistent admin banner
+          // remains available until a decision, but repeated modal alerts are
+          // disruptive and must not keep interrupting the user.
+          if (Number.isFinite(createdAt) && now - createdAt >= twelveHours && !lastReminder) {
             Alert.alert(
               "Ortho changes still pending",
               "Team changes are waiting for one administrator decision. Open the app banner to approve or decline all pending changes.",
