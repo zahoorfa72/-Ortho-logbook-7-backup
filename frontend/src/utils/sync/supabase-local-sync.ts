@@ -130,7 +130,7 @@ let currentDeviceId = "";
 let currentUserId = "";
 let registeredDeviceKey = "";
 let currentRole: OrthoRole = "doctor";
-let permissionSignature = "";
+
 // A single failed pass must not flip the phone to "Reconnecting" or lock the
 // user out: on flaky mobile data one request in a pass routinely fails while
 // the next pass succeeds. Only repeated failures change the status, and only
@@ -1320,7 +1320,6 @@ async function runSync(workspaceId: string, deviceId: string, userId: string): P
           db.runSync("UPDATE ortho_sync_outbox SET status='pending' WHERE id=? AND status='blocked_permission'", [blocked.id]);
         }
       }
-      permissionSignature = liveRole + ":" + Number(livePermissions.can_edit_patients) + ":" + Number(livePermissions.full_app_access);
       currentRole = liveRole;
       const { data: authSession } = await supabase.auth.getSession();
       const memberEmail = String(authSession.session?.user?.email || "").trim().toLowerCase();
