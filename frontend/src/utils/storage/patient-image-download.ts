@@ -20,7 +20,7 @@
 // quietly for auto mode and the manual button reports the error.
 import * as FileSystem from "expo-file-system/legacy";
 import * as ImageManipulator from "expo-image-manipulator";
-import { convert as convertPdfPagesToImages } from "@uzimandias/react-native-pdf-to-image";
+import { convert as convertPdfPagesToImages } from "@/src/utils/pdf-to-image";
 import { db, initializeDatabase } from "@/src/db/database";
 import {
   PATIENT_IMAGE_META_KEY,

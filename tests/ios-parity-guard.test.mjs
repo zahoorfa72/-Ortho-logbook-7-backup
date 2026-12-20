@@ -7,9 +7,9 @@ const app = JSON.parse(read("frontend/app.json")).expo;
 const eas = JSON.parse(read("frontend/eas.json"));
 
 test("iOS version/buildNumber in sync, permissions declared", () => {
-  assert.equal(app.version, "1.6.3");
-  assert.equal(app.android.versionCode, 32);
-  assert.equal(app.ios.buildNumber, "32");
+  assert.equal(app.version, "1.6.4");
+  assert.equal(app.android.versionCode, 33);
+  assert.equal(app.ios.buildNumber, "33");
   assert.equal(app.ios.bundleIdentifier, "com.orthologbook.com");
   const plist = app.ios.infoPlist;
   for (const key of [
@@ -51,4 +51,26 @@ test("iOS install doc is honest about limits", () => {
   for (const token of ["TestFlight", "$99", "90 days", "Expo Go cannot",
     "iosUrlScheme", "com.orthologbook.com"])
     assert.ok(doc.includes(token), token);
+});
+
+test("free SideStore sideload doc + unsigned IPA workflow", () => {
+  const doc = read("docs/ios-free-sideload.md");
+  for (const token of ["SideStore", "7 days", "CODE_SIGNING_ALLOWED=NO",
+    "OrthoLogbook-unsigned.ipa", "workflow_dispatch", "Developer Mode"])
+    assert.ok(doc.includes(token), token);
+});
+
+test("web app: responsive, PWA, Drive/Supabase parity shims", () => {
+  const layout = read("frontend/app/_layout.tsx");
+  assert.ok(layout.includes("maxWidth: 1100"));
+  const html = read("frontend/app/+html.tsx");
+  for (const t of ["manifest.json", "apple-mobile-web-app-capable", "coi-serviceworker.js"])
+    assert.ok(html.includes(t), t);
+  const manifest = JSON.parse(read("frontend/public/manifest.json"));
+  assert.equal(manifest.display, "standalone");
+  assert.ok(read("frontend/src/utils/google-signin.ts").includes("EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID"));
+  assert.ok(read("frontend/src/utils/ocr.ts").includes("tesseract"));
+  assert.ok(read("frontend/src/utils/pdf-to-image.ts").includes("pdfjs"));
+  assert.ok(read("frontend/src/components/VoiceNoteButton.tsx").includes("webkitSpeechRecognition"));
+  assert.ok(read("docs/web-app.md").includes("zahoorfa72.github.io"));
 });

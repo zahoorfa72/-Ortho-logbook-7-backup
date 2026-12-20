@@ -1,4 +1,4 @@
-import { GoogleSignin, statusCodes } from "@react-native-google-signin/google-signin";
+import { GoogleSignin, statusCodes } from "@/src/utils/google-signin";
 import * as Crypto from "expo-crypto";
 import { NativeModules, Platform } from "react-native";
 import * as FileSystem from "expo-file-system/legacy";

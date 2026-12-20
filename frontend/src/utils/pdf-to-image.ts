@@ -1,0 +1,57 @@
+import { Platform } from "react-native";
+
+// PDF page rendering: native module on Android/iOS; pdf.js in browser.
+async function loadPdfJs(): Promise<any> {
+  const w: any = globalThis as any;
+  if (w.pdfjsLib) return w.pdfjsLib;
+  await new Promise<void>((resolve, reject) => {
+    const script = document.createElement("script");
+    script.src = "https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js";
+    script.onload = () => resolve();
+    script.onerror = () => reject(new Error("PDF reader could not load. Check internet and try again."));
+    document.head.appendChild(script);
+  });
+  w.pdfjsLib.GlobalWorkerOptions.workerSrc =
+    "https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js";
+  return w.pdfjsLib;
+}
+
+async function openPdf(uri: string): Promise<any> {
+  const pdfjs = await loadPdfJs();
+  const data = await (await fetch(uri)).arrayBuffer();
+  return pdfjs.getDocument({ data }).promise;
+}
+
+export async function getPdfInfo(uri: string): Promise<any> {
+  if (Platform.OS !== "web") return require("@uzimandias/react-native-pdf-to-image").getPdfInfo(uri);
+  const pdf = await openPdf(uri);
+  return { pageCount: pdf.numPages };
+}
+
+export async function convertPage(uri: string, page: number, options: any = {}): Promise<any> {
+  if (Platform.OS !== "web") return require("@uzimandias/react-native-pdf-to-image").convertPage(uri, page, options);
+  const pdf = await openPdf(uri);
+  const pdfPage = await pdf.getPage(page + 1);
+  const scale = Number(options.scale || 2);
+  const viewport = pdfPage.getViewport({ scale });
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.floor(viewport.width);
+  canvas.height = Math.floor(viewport.height);
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("PDF page could not be rendered in this browser.");
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  await pdfPage.render({ canvasContext: ctx, viewport }).promise;
+  return { uri: canvas.toDataURL("image/jpeg", Number(options.quality || 0.92)) };
+}
+
+export async function convert(uri: string, options: any = {}): Promise<any[]> {
+  if (Platform.OS !== "web") return require("@uzimandias/react-native-pdf-to-image").convert(uri, options);
+  const info = await getPdfInfo(uri);
+  const pages: any[] = [];
+  for (let i = 0; i < info.pageCount; i++) {
+    const rendered = await convertPage(uri, i, options);
+    pages.push(rendered.uri);
+  }
+  return pages;
+}
