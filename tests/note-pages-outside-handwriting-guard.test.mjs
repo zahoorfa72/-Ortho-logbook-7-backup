@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { textToHandwritingStrokes, notePageIndexAfterSave } from "../frontend/src/department/dept-logic.ts";
+import { textToHandwritingStrokes, notePageIndexAfterSave, fitHandwritingToLinedPage } from "../frontend/src/department/dept-logic.ts";
 const src = fs.readFileSync(new URL("../frontend/app/patient-file.tsx", import.meta.url), "utf8");
 const page = src.slice(src.indexOf("function LinedNotePages"), src.indexOf("function Reviews("));
 
@@ -43,4 +43,15 @@ test("type to pen is connected cursive like real handwriting", () => {
   // Connectors: some stroke starts near previous letter exit at baseline.
   const other = textToHandwritingStrokes("Patient comes with pain", "other@example.com");
   assert.notDeepEqual(other, strokes);
+});
+
+test("freehand ink is fitted inside ruled lines without mutating saved strokes", () => {
+  const original = [[{x:0.2,y:0.10},{x:0.24,y:0.16},{x:0.29,y:0.11}], [{x:0.31,y:0.12},{x:0.35,y:0.17}]];
+  const snapshot = JSON.stringify(original);
+  const fitted = fitHandwritingToLinedPage(original, 0.1);
+  assert.equal(JSON.stringify(original), snapshot, "saved pen coordinates remain unchanged");
+  const ys = fitted.flat().map((point) => point.y);
+  assert.ok(Math.max(...ys) - Math.min(...ys) <= 0.062 + 1e-9, "one line's ink fits within 62% of line spacing");
+  assert.ok(fitted[0][1].x > fitted[0][0].x, "horizontal stroke direction is preserved");
+  assert.ok(fitted[0][1].y > fitted[0][0].y, "vertical handwriting shape is preserved");
 });
