@@ -27,8 +27,10 @@ import {
   isAdminUser,
   isRecentPatientForAutoDownload,
   isTombstoned,
+  classifyPatientImageDownloadError,
   parsePatientImageMeta,
   shouldAutoDownload,
+  shouldProbeDriveForImages,
 } from "@/src/utils/patient-image-policy";
 import {
   getPatientImageLocalState,
@@ -57,6 +59,11 @@ export type PatientImageImportResult = {
   photos: string[];
   sourceStamp: string;
   alreadyUpToDate: boolean;
+  // Auto mode never throws for a missing PDF / disconnected Google: it
+  // reports the status so the patient file can show an honest banner
+  // instead of a silent "No photos yet".
+  status?: "imported" | "up-to-date" | "no-drive-pdf" | "google-not-connected" | "drive-unavailable";
+  message?: string;
 };
 
 function parsePhotos(row: { photo_uri: string; photos_json: string }): string[] {
@@ -173,7 +180,21 @@ async function doImportPatientImagesFromDrive(
     if (seenMetaId) presentMetaIds.add(seenMetaId);
   }
 
-  if (options.mode === "auto" && !shouldAutoDownload({
+  // Probe case: this phone knows no metadata/stamp for this patient
+  // (fresh doctor/staff phone, legacy patient). shouldAutoDownload can
+  // never fire then, which was the silent "images not auto download"
+  // failure. Probe Drive for this exact patient's PDF instead, bounded
+  // by the negative-result cache in shouldProbeDriveForImages.
+  const probingUnknown = options.mode === "auto" && shouldProbeDriveForImages({
+    role: user.role,
+    expectedCount,
+    knownStamp,
+    localPresentCount: presentCount,
+    tombstoneCount: local.expired.length,
+    lastProbeAt: local.lastDriveProbeAt,
+    lastProbeResult: local.lastDriveProbeResult,
+  });
+  if (options.mode === "auto" && !probingUnknown && !shouldAutoDownload({
     role: user.role,
     localPresentCount: presentCount,
     expectedCount,
@@ -185,13 +206,43 @@ async function doImportPatientImagesFromDrive(
   })) {
     return {
       patientId: id, imported: 0, importedUris: [], skippedExpired: 0, photos,
-      sourceStamp: knownStamp, alreadyUpToDate: true,
+      sourceStamp: knownStamp, alreadyUpToDate: true, status: "up-to-date",
     };
   }
 
-  const downloaded = await downloadPatientImageArchiveForPatient({
-    id, name: String(row.name || ""), mrNo: String(row.mr_no || ""),
-  });
+  let downloaded;
+  try {
+    downloaded = await downloadPatientImageArchiveForPatient({
+      id, name: String(row.name || ""), mrNo: String(row.mr_no || ""),
+    });
+  } catch (error: any) {
+    // Manual/rebuild keep throwing (merge-before-upload must never
+    // overwrite on a failed fetch). Auto mode reports honestly instead
+    // of failing silently, and caches only a proven "no PDF" answer.
+    if (options.mode !== "auto") throw error;
+    const message = String(error?.message || error || "");
+    const kind = classifyPatientImageDownloadError(message);
+    await updatePatientImageLocalState(userKey, id, (state) => ({
+      ...state,
+      lastDriveProbeAt: new Date().toISOString(),
+      lastDriveProbeResult: kind === "no-drive-pdf" ? "none"
+        : kind === "google-not-connected" ? "not-connected" : state.lastDriveProbeResult,
+    })).catch(() => {});
+    return {
+      patientId: id, imported: 0, importedUris: [], skippedExpired: 0, photos,
+      sourceStamp: knownStamp, alreadyUpToDate: false,
+      status: kind === "no-drive-pdf" ? "no-drive-pdf"
+        : kind === "google-not-connected" ? "google-not-connected" : "drive-unavailable",
+      message,
+    };
+  }
+  if (probingUnknown) {
+    await updatePatientImageLocalState(userKey, id, (state) => ({
+      ...state,
+      lastDriveProbeAt: new Date().toISOString(),
+      lastDriveProbeResult: "found",
+    })).catch(() => {});
+  }
   if (downloaded.imageCount === 0) {
     throw new Error("This patient's Drive PDF contains no images to import.");
   }
@@ -447,22 +498,27 @@ export async function autoDownloadMissingPatientImages(limit = 5): Promise<numbe
   const user = await currentImageUser();
   if (!user) return 0;
   initializeDatabase();
+  // Recent patients are included even with NO synced image metadata/stamp:
+  // that unknown state is exactly why a fresh doctor/staff phone never
+  // auto-downloaded. Those patients are probed in Drive (bounded by the
+  // negative-result cache + the per-pass attempt limit below).
   const rows = db.getAllSync<any>(
     `SELECT id, date, created_at, custom_data_json,
        CASE WHEN json_valid(COALESCE(photos_json,'[]'))
          THEN json_array_length(photos_json) ELSE 0 END AS photo_count
      FROM patients
      WHERE custom_data_json LIKE ? OR custom_data_json LIKE ?
+        OR COALESCE(created_at, date) >= datetime('now', '-15 days')
      ORDER BY COALESCE(created_at, date) DESC`,
     ["%" + PATIENT_IMAGE_META_KEY + "%", "%drivePatientImagePdfSourceStamp%"],
   );
   let importedPatients = 0;
+  let attempts = 0;
   for (const row of rows) {
-    if (importedPatients >= limit) break;
+    if (importedPatients >= limit || attempts >= limit) break;
     const customData = parseCustomData(row.custom_data_json);
     const meta = parsePatientImageMeta(customData[PATIENT_IMAGE_META_KEY]);
     const knownStamp = String(customData.drivePatientImagePdfSourceStamp || "");
-    if (!meta.length && !knownStamp) continue;
     if (!isRecentPatientForAutoDownload({
       patientDate: row.date, createdAt: row.created_at,
       metaAddedAts: meta.map((entry) => entry.addedAt),
@@ -471,22 +527,37 @@ export async function autoDownloadMissingPatientImages(limit = 5): Promise<numbe
     if (meta.length && meta.length <= localCount && !knownStamp) continue;
     const userKey = patientImageUserKey(user);
     const local = await getPatientImageLocalState(userKey, String(row.id));
-    if (!shouldAutoDownload({
-      role: user.role,
-      localPresentCount: localCount,
-      expectedCount: meta.length,
-      localImportedStamp: local.lastImportedStamp,
-      knownStamp,
-      tombstones: local.expired,
-      metaIds: meta.map((entry) => entry.id),
-    })) continue;
+    const known = meta.length > 0 || !!knownStamp;
+    const wanted = known
+      ? shouldAutoDownload({
+          role: user.role,
+          localPresentCount: localCount,
+          expectedCount: meta.length,
+          localImportedStamp: local.lastImportedStamp,
+          knownStamp,
+          tombstones: local.expired,
+          metaIds: meta.map((entry) => entry.id),
+        })
+      : shouldProbeDriveForImages({
+          role: user.role,
+          expectedCount: 0,
+          knownStamp: "",
+          localPresentCount: localCount,
+          tombstoneCount: local.expired.length,
+          lastProbeAt: local.lastDriveProbeAt,
+          lastProbeResult: local.lastDriveProbeResult,
+        });
+    if (!wanted) continue;
+    attempts++;
     try {
       const result = await importPatientImagesFromDrive(String(row.id), { mode: "auto", user });
       if (result.imported > 0) importedPatients++;
+      // Google not connected on this phone: every further attempt fails
+      // the same way. Stop this pass; the patient file banner and
+      // Settings -> Connect Google account explain the one-time connect.
+      if (result.status === "google-not-connected") break;
     } catch {
-      // Drive not connected/shared on this phone, or PDF not uploaded yet:
-      // auto mode stays silent; opening the patient retries and the
-      // manual download button / Settings Google connect explains it.
+      // One patient's failure never stops the others.
     }
   }
   return importedPatients;

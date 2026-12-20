@@ -70,6 +70,11 @@ test("automatic updates preference: default ON, OFF skips auto check, manual byp
   const js = logic
     .replace(/export type AppUpdatePhase =[\s\S]*?;\n/, "")
     .replace(/export type UpdatePromptDecision =[^;]*;\n/, "")
+    .replace(/export type AppUpdateErrorKind =[\s\S]*?;\n/, "")
+    .replace(/export type AppUpdateErrorInput = \{[\s\S]*?\};\n/, "")
+    .replace(/export type AppUpdateErrorClassification = \{[^}]*\};\n/, "")
+    .replace(/: AppUpdateErrorInput/g, "")
+    .replace(/: AppUpdateErrorClassification/g, "")
     .replace(/: string \| null \| undefined/g, "")
     .replace(/: number \| null \| undefined/g, "")
     .replace(/: number \| null/g, "")
@@ -107,10 +112,10 @@ test("Google Drive screen has no admin gate and Connect shows for staff/doctor",
   assert.match(s, /connectGoogleAccount\(\)/);
 });
 
-test("appearance Auto never sends null, version 1.6.0/29", () => {
+test("appearance Auto never sends null, version 1.6.1/30", () => {
   const t = read("frontend/src/theme.tsx");
   assert.match(t, /scheme \?\? "unspecified"/);
   const app = JSON.parse(read("frontend/app.json")).expo;
-  assert.equal(app.version, "1.6.0");
-  assert.equal(app.android.versionCode, 29);
+  assert.equal(app.version, "1.6.1");
+  assert.equal(app.android.versionCode, 30);
 });

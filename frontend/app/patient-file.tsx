@@ -51,6 +51,7 @@ export default function PatientFileScreen() {
   const [section, setSection] = useState<Section>(params.dcId ? "DC Card" : ((SECTIONS as readonly string[]).includes(String(params.section || "")) ? params.section as Section : "Overview"));
   const [sideMenuOpen, setSideMenuOpen] = useState(false);
   const [refresh, setRefresh] = useState(0);
+  const [driveImageNotice, setDriveImageNotice] = useState("");
   const reload = useCallback(() => setRefresh((n) => n + 1), []);
   useFocusEffect(useCallback(() => { reload(); }, [reload]));
 
@@ -70,13 +71,22 @@ export default function PatientFileScreen() {
     void (async () => {
       try {
         const result = await importPatientImagesFromDrive(patientId, { mode: "auto", user: deptUser as any });
+        if (!cancelled && (result.status === "google-not-connected" || result.status === "drive-unavailable")) {
+          setDriveImageNotice(
+            "Patient images may be in Google Drive, but Google is not connected on this phone. " +
+            "Tap here to connect the clinic Google account (one-time per phone, no admin permission needed), " +
+            "then images auto-download to this file.",
+          );
+        }
         if (!cancelled && result.imported > 0) {
           toast("Downloaded " + result.imported + " image(s) from this patient's Drive PDF.", "success");
           reload();
         }
       } catch {
-        // Drive not connected on this phone: the Download button in
-        // Overview and Settings -> Connect Google account explain it.
+        if (!cancelled) setDriveImageNotice(
+          "Patient images may be in Google Drive, but Google is not connected on this phone. " +
+          "Tap here to connect the clinic Google account (one-time per phone, no admin permission needed).",
+        );
       }
     })();
     return () => { cancelled = true; };
@@ -156,7 +166,7 @@ export default function PatientFileScreen() {
         {section === "Overview" && (
           <Overview
             patient={patient} admission={admission} admissions={data.admissions}
-            discharges={data.discharges} user={deptUser} onChanged={reload}
+            discharges={data.discharges} user={deptUser} onChanged={reload} driveImageNotice={driveImageNotice}
           />
         )}
         {(section === "Pre-op" || section === "Post-op") && (
@@ -210,7 +220,7 @@ function Header({ title }: { title: string }) {
   );
 }
 
-function Overview({ patient, admission, admissions, discharges, user, onChanged }: any) {
+function Overview({ patient, admission, admissions, discharges, user, onChanged, driveImageNotice }: any) {
   const styles = useStyles();
   const toast = useToast();
   const [viewerIndex, setViewerIndex] = useState<number | null>(null);
@@ -267,6 +277,13 @@ function Overview({ patient, admission, admissions, discharges, user, onChanged 
             <DeleteRecordButton record={a} user={user} onChanged={onChanged} />
           </View>
         ))}
+      {!!driveImageNotice && (
+        <Pressable testID="file-images-connect-google-banner" accessibilityRole="button"
+          onPress={() => router.push("/google-drive" as any)}
+          style={{ borderWidth: 1, borderColor: "#F59E0B", backgroundColor: "#FEF3C7", borderRadius: 12, paddingHorizontal: 12, paddingVertical: 10 }}>
+          <Text style={{ color: "#92400E", fontSize: 13 }}>{driveImageNotice}</Text>
+        </Pressable>
+      )}
       <PrimaryButton
         title="Download patient images from Drive"
         variant="secondary"

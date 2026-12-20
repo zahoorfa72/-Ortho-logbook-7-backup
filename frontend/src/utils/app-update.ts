@@ -5,6 +5,7 @@ import { Platform } from "react-native";
 
 import {
   automaticUpdatesEnabled,
+  classifyAppUpdateError,
   decidePrompt,
   shouldRunAutomaticUpdateCheck,
   type AppUpdatePhase,
@@ -68,8 +69,18 @@ export function isAppUpdateConfigured(): boolean {
 export function currentVersionLabel(): string {
   const version = Constants.expoConfig?.version || "1.1.3";
   const updateId = Updates.updateId ? ` · update ${String(Updates.updateId).slice(0, 8)}` : "";
-  const channel = Updates.channel ? ` · ${Updates.channel}` : "";
-  return `Version ${version}${channel}${updateId}`;
+  const channel = Updates.channel ? ` · ${Updates.channel}` : " · no channel";
+  const runtime = Updates.runtimeVersion ? ` · runtime ${Updates.runtimeVersion}` : "";
+  return `Version ${version}${channel}${runtime}${updateId}`;
+}
+
+function updateErrorMessage(error: any): { kind: string; message: string } {
+  return classifyAppUpdateError({
+    code: error?.code ? String(error.code) : "",
+    message: String(error?.message || error || ""),
+    channel: Updates.channel || "production",
+    runtimeVersion: Updates.runtimeVersion || Constants.expoConfig?.version || "",
+  });
 }
 
 async function readSnooze(): Promise<{ updateId: string | null; at: number | null }> {
@@ -160,19 +171,23 @@ export async function checkForAppUpdate(manual = false): Promise<AppUpdateState>
       const next: AppUpdateState = {
         phase: "up-to-date",
         availableUpdateId: null,
-        message: "You already have the latest update.",
+        message: `You already have the latest published update (${currentVersionLabel()}).`,
       };
       setState(next);
       return next;
-    } catch {
-      // Offline or update service unreachable: automatic checks stay
-      // silent and never block the app; manual checks say so plainly.
+    } catch (error: any) {
+      // Report the REAL reason: only a genuine network failure may say
+      // "check internet". No channel / nothing published for this
+      // runtime is a configuration state, not the user's internet.
+      // Automatic checks stay silent and never block the app.
+      const classified = updateErrorMessage(error);
       const next: AppUpdateState = {
-        phase: manual ? "error" : "idle",
+        phase: manual
+          ? (classified.kind === "no-published-update" ? "up-to-date"
+            : classified.kind === "not-configured" ? "unavailable" : "error")
+          : "idle",
         availableUpdateId: null,
-        message: manual
-          ? "Could not check for updates. Check internet and try again."
-          : null,
+        message: manual ? classified.message : null,
       };
       setState(next);
       return next;
@@ -200,11 +215,14 @@ export async function downloadAppUpdate(): Promise<AppUpdateState> {
     };
     setState(next);
     return next;
-  } catch {
+  } catch (error: any) {
+    const classified = updateErrorMessage(error);
     const next: AppUpdateState = {
-      phase: "error",
+      phase: classified.kind === "no-published-update" ? "up-to-date" : "error",
       availableUpdateId: state.availableUpdateId,
-      message: "Update download failed. Check internet and try again.",
+      message: classified.kind === "network"
+        ? "Update download failed. Check internet and try again."
+        : classified.message,
     };
     setState(next);
     return next;

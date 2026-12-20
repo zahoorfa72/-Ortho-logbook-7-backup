@@ -23,6 +23,10 @@ export type PatientImageLocalState = {
   seen: Record<string, PatientImageSeen>; // local content hash -> seen info
   expired: ImageExpiryTombstone[];
   lastImportedStamp: string; // Drive PDF source stamp last imported here
+  // Bounded Drive probe cache for patients this phone knows no image
+  // metadata/stamp for (see shouldProbeDriveForImages).
+  lastDriveProbeAt: string;
+  lastDriveProbeResult: string; // "found" | "none" | "not-connected" | ""
 };
 
 type LocalStore = Record<string, Record<string, PatientImageLocalState>>;
@@ -54,7 +58,7 @@ async function writeStore(): Promise<void> {
 }
 
 function emptyState(): PatientImageLocalState {
-  return { seen: {}, expired: [], lastImportedStamp: "" };
+  return { seen: {}, expired: [], lastImportedStamp: "", lastDriveProbeAt: "", lastDriveProbeResult: "" };
 }
 
 function normalizeState(value: any): PatientImageLocalState {
@@ -81,6 +85,8 @@ function normalizeState(value: any): PatientImageLocalState {
       }));
   }
   state.lastImportedStamp = String(value.lastImportedStamp || "");
+  state.lastDriveProbeAt = String(value.lastDriveProbeAt || "");
+  state.lastDriveProbeResult = String(value.lastDriveProbeResult || "");
   return state;
 }
 
@@ -126,7 +132,7 @@ export async function updatePatientImageLocalState(
   if (!store[userKey]) store[userKey] = {};
   const next = update(normalizeState(store[userKey][patientId]));
   // Keep the store bounded: drop empty patient entries.
-  if (!Object.keys(next.seen).length && !next.expired.length && !next.lastImportedStamp) {
+  if (!Object.keys(next.seen).length && !next.expired.length && !next.lastImportedStamp && !next.lastDriveProbeAt) {
     delete store[userKey][patientId];
   } else {
     store[userKey][patientId] = next;

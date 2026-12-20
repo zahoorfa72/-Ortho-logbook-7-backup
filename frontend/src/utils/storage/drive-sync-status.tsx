@@ -161,8 +161,8 @@ export function DriveSyncIndicator() {
 
   return (
     <MovableOverlayPill
-      storageKey="ortho_drive_pill_position_v1"
-      defaultPosition={{ x: 8, y: insets.top + 4 }}
+      storageKey="ortho_drive_pill_position_v2"
+      defaultPosition={{ x: 8, y: insets.top + 54 }}
       onTap={() => refreshHandler?.()}
       style={{ maxWidth: 260, flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 7, paddingVertical: 4, borderRadius: 14, backgroundColor, opacity: 0.94 }}
     >

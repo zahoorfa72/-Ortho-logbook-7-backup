@@ -85,3 +85,64 @@ export function progressPercent(progress: number | null | undefined): number | n
   if (progress == null || !Number.isFinite(progress)) return null;
   return Math.max(0, Math.min(100, Math.round(progress * 100)));
 }
+
+export type AppUpdateErrorKind =
+  | "network"
+  | "no-published-update"
+  | "not-configured"
+  | "unknown";
+
+/**
+ * Classify a checkForUpdateAsync / fetchUpdateAsync failure honestly.
+ *
+ * Root cause of the false "Check internet" message (2026-12-21, internet
+ * available): every error was reported as a network problem, while the
+ * real causes were configuration — the Gradle-built APK embedded no
+ * expo-channel-name (eas.json channels only apply to EAS Build) and no
+ * workflow ever published an OTA update, so there was nothing on any
+ * channel/runtime to find. Each kind gets its own plain message; only a
+ * genuine network failure may mention the internet.
+ */
+export type AppUpdateErrorInput = {
+  code?: string | null;
+  message?: string | null;
+  channel?: string | null;
+  runtimeVersion?: string | null;
+};
+export type AppUpdateErrorClassification = { kind: AppUpdateErrorKind; message: string };
+
+export function classifyAppUpdateError(
+  input: AppUpdateErrorInput,
+): AppUpdateErrorClassification {
+  const code = String(input.code || "").trim();
+  const raw = String(input.message || "").trim();
+  const text = `${code} ${raw}`;
+  const where = [
+    input.channel ? `channel ${input.channel}` : "",
+    input.runtimeVersion ? `runtime ${input.runtimeVersion}` : "",
+  ].filter(Boolean).join(", ");
+  const suffix = where ? ` (${where})` : "";
+  if (/not configured|no channel|channel.*(missing|not set)|updates.*disabled|not enabled|no update url|missing.*url/i.test(text)) {
+    return {
+      kind: "not-configured",
+      message: `App updates are not set up in this build${suffix}. Install the latest APK once; after that, only-changes updates work inside the app.`,
+    };
+  }
+  if (/no compatible update|no updates? (available|published|found)|no manifest|manifest.*not found|branch.*not found|channel.*not found|404|no update.*for (this|the) (runtime|channel)/i.test(text)) {
+    return {
+      kind: "no-published-update",
+      message: `No update has been published for this app version yet${suffix}. You already have the latest published update.`,
+    };
+  }
+  if (/network|internet|offline|timed? ?out|unreachable|connection|ENOTFOUND|ECONN|socket|dns/i.test(text)) {
+    return {
+      kind: "network",
+      message: "Could not reach the update server. Check internet and try again.",
+    };
+  }
+  const detail = raw ? `: ${raw.slice(0, 160)}` : code ? `: ${code}` : "";
+  return {
+    kind: "unknown",
+    message: `Could not check for updates${suffix}${detail}`,
+  };
+}

@@ -213,6 +213,7 @@ export default function PatientForm() {
   // soonest local expiry for the non-admin note.
   const [photoMetaByUri, setPhotoMetaByUri] = useState<Record<string, PatientImageMeta>>({});
   const [photoExpiryDays, setPhotoExpiryDays] = useState<number | null>(null);
+  const [driveImageNotice, setDriveImageNotice] = useState("");
   const imageOpenRunRef = useRef("");
   const [customScreeningBoxes, setCustomScreeningBoxes] = useState<CustomScreeningBox[]>([]);
   useEffect(() => { AsyncStorage.getItem(CUSTOM_SCREENING_BOXES_KEY).then(raw => { try { const parsed = raw ? JSON.parse(raw) : []; if (Array.isArray(parsed)) setCustomScreeningBoxes(parsed.filter(item => item && typeof item.id === "string" && typeof item.label === "string")); } catch {} }).catch(() => {}); }, []);
@@ -1498,7 +1499,19 @@ export default function PatientForm() {
           );
         }
         const result = await importPatientImagesFromDrive(String(id), { mode: "auto", user: user as any });
-        if (cancelled || result.imported <= 0) return;
+        if (cancelled) return;
+        if (result.status === "google-not-connected" || result.status === "drive-unavailable") {
+          // Honest visible banner, never silent "No photos yet": images
+          // may be in Drive, this phone just cannot fetch them yet.
+          setDriveImageNotice(
+            "Patient images may be in Google Drive, but Google is not connected on this phone. " +
+            "Tap here to connect the clinic Google account (one-time per phone, no admin permission needed), " +
+            "then images auto-download to this file.",
+          );
+        } else if (result.imported > 0) {
+          setDriveImageNotice("");
+        }
+        if (result.imported <= 0) return;
         setP(previous => ({
           ...previous,
           photos: result.photos,
@@ -1514,7 +1527,7 @@ export default function PatientForm() {
         // connect the clinic Google account in Settings — no admin
         // permission is needed to download patient images.
         const metaCount = parsePatientImageMeta(p.customData?.[PATIENT_IMAGE_META_KEY]).length;
-        if (!cancelled && metaCount > p.photos.length) {
+        if (!cancelled && (metaCount > p.photos.length || p.photos.length === 0)) {
           toast(
             "Patient images are in Google Drive. Connect the clinic Google account in Settings to download them to this phone — no admin permission needed. (" +
             String(error?.message || error || "Drive unavailable") + ")",
@@ -2383,6 +2396,17 @@ export default function PatientForm() {
             ))}
           </ScrollView>
         )}
+        {isEdit && !!driveImageNotice ? (
+          <Pressable
+            style={[styles.secondary, { marginTop: spacing.sm, justifyContent: "center", borderColor: colors.warning }]}
+            onPress={() => router.push("/google-drive" as any)}
+            accessibilityRole="button"
+            testID="patient-images-connect-google-banner"
+          >
+            <Ionicons name="logo-google" size={18} color={colors.warning} />
+            <Text style={styles.secondaryText}>{driveImageNotice}</Text>
+          </Pressable>
+        ) : null}
         {isEdit ? (
           <Pressable
             style={[styles.secondary, { marginTop: spacing.sm, justifyContent: "center", borderColor: colors.brandPrimary }, photoBusy && { opacity: 0.5 }]}

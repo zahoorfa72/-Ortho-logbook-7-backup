@@ -58,7 +58,7 @@ export default function SettingsScreen() {
         setUpdateStatus(result.message || "You already have the latest update.");
       }
     } catch {
-      setUpdateStatus("Could not check for updates. Check internet and try again.");
+      setUpdateStatus("Could not check for updates on this phone. " + currentVersionLabel());
     } finally {
       setUpdateBusy(false);
     }

@@ -505,3 +505,75 @@ export function reconcilePatientImageMeta(input: {
       existing.filter((e) => preservedMetaIds.has(e.id) && removedMetaIds.has(e.id)).length);
   return { entries, deleted, legacyRemovedCount };
 }
+
+/**
+ * Drive probe for a phone that knows NOTHING about this patient's images.
+ *
+ * Root cause of "images not auto download in user app" (2026-12-21,
+ * doctor phone): shouldAutoDownload needs synced metadata count or a
+ * known Drive PDF stamp. A doctor/staff phone that never had the images
+ * may have neither (legacy patient, meta not yet synced, archive absent),
+ * so expected=0, missing=false and auto-download NEVER ran — silently.
+ * The fix probes Drive for that exact patient's PDF on open/sync, bounded
+ * by a negative-result cache so imageless patients do not hammer Drive on
+ * every open. Manual download always bypasses the probe cache.
+ */
+export const DRIVE_IMAGE_PROBE_TTL_MS = 6 * 60 * 60 * 1000;
+
+export type DriveImageProbeResult = "found" | "none" | "not-connected" | "";
+
+export function shouldProbeDriveForImages(input: {
+  role?: string | null;
+  expectedCount: number; // metadata/archive count, 0 = unknown on this phone
+  knownStamp?: string | null;
+  localPresentCount: number;
+  tombstoneCount?: number;
+  lastProbeAt?: string | number | null;
+  lastProbeResult?: string | null;
+  now?: number;
+}): boolean {
+  // Known metadata/stamp: shouldAutoDownload already decides accurately.
+  if ((Number(input.expectedCount) || 0) > 0 || clean(input.knownStamp)) return false;
+  // Images already on this phone with no metadata to map PDF pages by:
+  // probing could duplicate them. The probe is for the empty-file case
+  // ("No photos yet" while Drive holds the PDF); merge-before-upload
+  // still unions everything before any PDF write.
+  if ((Number(input.localPresentCount) || 0) > 0) return false;
+  // Non-admin images already expired on this phone with no metadata to
+  // tell new from expired: probing would re-download the expired set.
+  // Manual download still brings them back on explicit request.
+  if (!isAdminUser({ role: input.role }) && (Number(input.tombstoneCount) || 0) > 0) return false;
+  const now = typeof input.now === "number" ? input.now : Date.now();
+  const last = typeof input.lastProbeAt === "number"
+    ? input.lastProbeAt
+    : Date.parse(String(input.lastProbeAt || ""));
+  const result = clean(input.lastProbeResult).toLowerCase();
+  // Negative cache: a proven "no PDF for this patient" answer is trusted
+  // for the TTL. "not-connected" is never cached: the user may connect
+  // the clinic Google account at any moment and the next open must work.
+  if (result === "none" && Number.isFinite(last) && last > 0 && now - last < DRIVE_IMAGE_PROBE_TTL_MS) {
+    return false;
+  }
+  return true;
+}
+
+export type PatientImageDownloadErrorKind =
+  | "google-not-connected"
+  | "no-drive-pdf"
+  | "drive-folder-missing"
+  | "other";
+
+/** Classify a Drive image-download failure for an honest, plain message. */
+export function classifyPatientImageDownloadError(
+  message: string | null | undefined,
+): PatientImageDownloadErrorKind {
+  const text = clean(message);
+  if (/not connected|authorization expired|reconnect.*google|connect.*google.*account|sign.?in required/i.test(text)) {
+    return "google-not-connected";
+  }
+  if (/no verified image pdf|no .*pdf for this exact patient/i.test(text)) return "no-drive-pdf";
+  if (/patient image pdfs folder was not found|folder.*not.*shared|not shared/i.test(text)) {
+    return "drive-folder-missing";
+  }
+  return "other";
+}
