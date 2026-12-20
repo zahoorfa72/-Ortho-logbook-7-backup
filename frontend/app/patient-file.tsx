@@ -467,9 +467,11 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
   const [fullPaperH, setFullPaperH] = useState(0);
   const [insideOverlayH, setInsideOverlayH] = useState(0);
   const lineH = fullOpen ? FULL_LINE_H : NOTE_LINE_H;
+  const lineHeightRef = useRef(lineH); lineHeightRef.current = lineH;
   const fullViewportH = fullPaperH || Math.max(360, win.height - insets.top - insets.bottom - 96);
   const savedStartLine = Number(page?.payload?.startLine || 0);
   const contentLines = fullOpen ? Math.max(10, Math.ceil(fullViewportH / FULL_LINE_H)) : Math.max(10, savedStartLine + 2);
+  const contentLinesRef = useRef(contentLines); contentLinesRef.current = contentLines;
   const pageH = lineH * contentLines;
   const pageW = fullOpen ? win.width : width;
   const paperViewportH = fullOpen ? fullViewportH : NOTE_PAGE_H;
@@ -595,13 +597,13 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
       onWritingChange?.(true);
       const tp = touchPoint(event);
       const chosenLine = penRef.current.length ? penStartLineRef.current : selectedLineRef.current;
-      const line = Math.max(0, Math.min(Math.max(0, contentLines - 1), Math.round(chosenLine) || 0));
+      const line = Math.max(0, Math.min(Math.max(0, contentLinesRef.current - 1), Math.round(chosenLine) || 0));
       if (!penRef.current.length) setStartLine(line);
       const anchor = {
         x: Math.max(0.005, Math.min(0.995, tp.x / Math.max(1, dimsRef.current.width))),
         // Snap the touch origin to the selected ruled baseline; relative
         // finger movement still preserves the natural shape of each stroke.
-        y: Math.max(0.005, Math.min(0.995, ((line + 0.5) * lineH) / Math.max(1, dimsRef.current.height))),
+        y: Math.max(0.005, Math.min(0.995, ((line + 0.5) * lineHeightRef.current) / Math.max(1, dimsRef.current.height))),
       };
       gestureRef.current = { fx: tp.x, fy: tp.y, ax: anchor.x, ay: anchor.y };
       if (modeRef.current === "eraser") setPen((prev) => eraseStrokesNear(prev, anchor));
