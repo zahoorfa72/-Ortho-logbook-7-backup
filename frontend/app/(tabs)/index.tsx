@@ -1165,15 +1165,17 @@ export default function Logbook() {
 
 
   const requestExport = useCallback(async () => { if (await hasAdminPin()) setPinPromptFor("export"); else openPdfFilter(); }, [openPdfFilter]);
+  // Settings is for every logged-in user (admin, doctor, staff). The
+  // admin PIN protects only the admin opening full Settings; doctor/staff
+  // open their own Settings (appearance, updates, Google) with no PIN.
   const requestSettings = useCallback(async () => {
     try {
-      const protectedByPin = await hasAdminPin();
-      if (protectedByPin) setPinPromptFor("settings");
+      if (user?.role === "admin" && (await hasAdminPin())) setPinPromptFor("settings");
       else router.push("/settings");
     } catch (error: any) {
       toast(error?.message || "Could not open Settings. Please try again.", "error");
     }
-  }, [toast]);
+  }, [toast, user?.role]);
 
   const infectionResults = (item: Patient) => [
     ["HCV+", Boolean(item.hcvPlus) || String(item.customData?.hcvPlus || "").toLowerCase() === "true"],
@@ -1221,16 +1223,15 @@ export default function Logbook() {
                 )}
               </Pressable>
             )}
-            {user?.role === "admin" && (
-              <Pressable
-                testID="settings-button"
-                onPress={requestSettings}
-                style={styles.iconBtn}
-                hitSlop={8}
-              >
-                <Ionicons name="settings-outline" size={22} color={colors.onSurfaceSecondary} />
-              </Pressable>
-            )}
+            <Pressable
+              testID="settings-button"
+              accessibilityLabel="Settings"
+              onPress={requestSettings}
+              style={styles.iconBtn}
+              hitSlop={8}
+            >
+              <Ionicons name="settings-outline" size={22} color={colors.onSurfaceSecondary} />
+            </Pressable>
             <Pressable
               testID="report-problem-button"
               accessibilityLabel="Report a Problem"

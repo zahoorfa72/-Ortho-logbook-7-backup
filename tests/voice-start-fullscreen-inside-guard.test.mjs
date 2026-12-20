@@ -23,7 +23,7 @@ test("inside page true full screen, paper fills, options inside cream page",()=>
   // outside view unchanged: fixed 10-line preview height remains
   assert.match(file,/height: paperViewportH, backgroundColor: "#FFFDF4", borderWidth: 1/);
 });
-test("version 1.5.8/27",()=>{
+test("version 1.5.9/28",()=>{
   const app=JSON.parse(read("frontend/app.json")).expo;
-  assert.equal(app.version,"1.5.8"); assert.equal(app.android.versionCode,27);
+  assert.equal(app.version,"1.5.9"); assert.equal(app.android.versionCode,28);
 });
