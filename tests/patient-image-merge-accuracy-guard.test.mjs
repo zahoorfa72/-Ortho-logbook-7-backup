@@ -189,8 +189,8 @@ test("add to any patient; delete/edit own only, admin any; added-by kept", () =>
   assert.match(deptStore, /PATIENT_IMAGE_META_KEY/);
 });
 
-test("version 1.6.1/30", () => {
+test("version 1.6.2/31", () => {
   const app = JSON.parse(read("frontend/app.json")).expo;
-  assert.equal(app.version, "1.6.1");
-  assert.equal(app.android.versionCode, 30);
+  assert.equal(app.version, "1.6.2");
+  assert.equal(app.android.versionCode, 31);
 });

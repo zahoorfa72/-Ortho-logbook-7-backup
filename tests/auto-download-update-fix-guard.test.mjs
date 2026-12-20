@@ -97,13 +97,13 @@ test("not-connected banner is visible and tappable in both patient surfaces", ()
 });
 
 test("update errors: only genuine network failures mention internet", () => {
-  const net = classifyAppUpdateError({ message: "Network request failed", channel: "production", runtimeVersion: "1.6.1" });
+  const net = classifyAppUpdateError({ message: "Network request failed", channel: "production", runtimeVersion: "1.6.2" });
   assert.equal(net.kind, "network");
   assert.match(net.message, /Check internet/);
 
   const none = classifyAppUpdateError({
     message: "No compatible update found for channel production and runtime version 1.6.1",
-    channel: "production", runtimeVersion: "1.6.1",
+    channel: "production", runtimeVersion: "1.6.2",
   });
   assert.equal(none.kind, "no-published-update");
   assert.match(none.message, /No update has been published/);
@@ -116,16 +116,16 @@ test("update errors: only genuine network failures mention internet", () => {
   assert.equal(cfg.kind, "not-configured");
   assert.doesNotMatch(cfg.message, /Check internet/);
 
-  const unknown = classifyAppUpdateError({ code: "ERR_X", message: "server exploded", channel: "production", runtimeVersion: "1.6.1" });
+  const unknown = classifyAppUpdateError({ code: "ERR_X", message: "server exploded", channel: "production", runtimeVersion: "1.6.2" });
   assert.equal(unknown.kind, "unknown");
   assert.match(unknown.message, /server exploded/);
-  assert.match(unknown.message, /channel production, runtime 1\.6\.1/);
+  assert.match(unknown.message, /channel production, runtime 1\.6\.2/);
 });
 
 test("channel embedded for Gradle APK; publish workflow main-only with EXPO_TOKEN", () => {
   const app = JSON.parse(read("frontend/app.json"));
-  assert.equal(app.expo.version, "1.6.1");
-  assert.equal(app.expo.android.versionCode, 30);
+  assert.equal(app.expo.version, "1.6.2");
+  assert.equal(app.expo.android.versionCode, 31);
   assert.equal(app.expo.updates.checkAutomatically, "NEVER");
   assert.deepEqual(app.expo.updates.requestHeaders, { "expo-channel-name": "production" });
 

@@ -27,7 +27,7 @@ test("stable viewport, fixed header, no keyboard jump",()=>{
   assert.match(file,/scrollTo\(\{ y: offset, animated: false \}\)/);
 });
 
-test("version 1.6.1/30",()=>{
+test("version 1.6.2/31",()=>{
   const app=JSON.parse(read("frontend/app.json")).expo;
-  assert.equal(app.version,"1.6.1"); assert.equal(app.android.versionCode,30);
+  assert.equal(app.version,"1.6.2"); assert.equal(app.android.versionCode,31);
 });
