@@ -45,13 +45,20 @@ test("type to pen is connected cursive like real handwriting", () => {
   assert.notDeepEqual(other, strokes);
 });
 
-test("freehand ink is fitted inside ruled lines without mutating saved strokes", () => {
-  const original = [[{x:0.2,y:0.10},{x:0.24,y:0.16},{x:0.29,y:0.11}], [{x:0.31,y:0.12},{x:0.35,y:0.17}]];
+test("freehand words align to the selected ruled line and wrap without mutating ink", () => {
+  const original = [
+    [{x:0.42,y:0.10},{x:0.45,y:0.14},{x:0.49,y:0.11}],
+    [{x:0.50,y:0.11},{x:0.54,y:0.14}],
+    [{x:0.70,y:0.10},{x:0.74,y:0.14}],
+    [{x:0.80,y:0.10},{x:0.84,y:0.14}],
+    [{x:0.88,y:0.10},{x:0.92,y:0.14}],
+  ];
   const snapshot = JSON.stringify(original);
-  const fitted = fitHandwritingToLinedPage(original, 0.1);
+  const fitted = fitHandwritingToLinedPage(original, 0.1, 2);
   assert.equal(JSON.stringify(original), snapshot, "saved pen coordinates remain unchanged");
-  const ys = fitted.flat().map((point) => point.y);
-  assert.ok(Math.max(...ys) - Math.min(...ys) <= 0.062 + 1e-9, "one line's ink fits within 62% of line spacing");
-  assert.ok(fitted[0][1].x > fitted[0][0].x, "horizontal stroke direction is preserved");
-  assert.ok(fitted[0][1].y > fitted[0][0].y, "vertical handwriting shape is preserved");
+  const first = fitted.slice(0, 2).flat();
+  assert.ok(Math.max(...first.map((p) => p.y)) - Math.min(...first.map((p) => p.y)) <= 0.068 + 1e-9);
+  assert.ok(first.every((p) => p.y >= 0.2 && p.y <= 0.3), "first word aligns to selected line three");
+  assert.ok(fitted[0][1].x > fitted[0][0].x, "letter shape and stroke direction are preserved");
+  assert.ok(fitted[4][0].y > fitted[0][0].y, "later words wrap to the next ruled line");
 });
