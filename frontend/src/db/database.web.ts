@@ -9,7 +9,8 @@ function __rawDb(): any {
   return d;
 }
 function __persist() { try { __g.__ORTHO_WEB_DB_PERSIST__?.(); } catch {} }
-function __queryAll(sql: string, params: any[] = []): any[] {
+function __norm(params: any[] = []): any[] { return (params||[]).map((v:any)=> v===undefined?null: typeof v==='boolean'?(v?1:0): v); }
+function __queryAll(sql: string, params: any[] = []): any[] { params=__norm(params);
   const stmt = __rawDb().prepare(sql);
   try {
     if (params.length) stmt.bind(params);
@@ -23,7 +24,7 @@ export const db = {
   getAllSync(sql: string, params: any[] = []) { return __queryAll(sql, params); },
   getFirstSync(sql: string, params: any[] = []) { return __queryAll(sql, params)[0] ?? null; },
   runSync(sql: string, params: any[] = []) {
-    __rawDb().run(sql, params); __persist();
+    __rawDb().run(sql, __norm(params)); __persist();
     return { changes: __rawDb().getRowsModified?.() ?? 0, lastInsertRowId: 0 };
   },
   withTransactionSync(fn: () => any) {
