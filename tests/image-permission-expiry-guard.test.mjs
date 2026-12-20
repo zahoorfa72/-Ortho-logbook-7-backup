@@ -227,5 +227,5 @@ test("expiry is local-only and archive never shrinks Drive PDF after expiry", ()
   assert.match(download, /isTombstoned/);
   const sync = read("frontend/src/utils/sync/supabase-local-sync.ts");
   assert.match(sync, /runPatientImageExpiryCleanup/);
-  assert.match(sync, /autoDownloadMissingPatientImages\(5\)/);
+  assert.match(sync, /autoDownloadMissingPatientImages\(25\)/);
 });
