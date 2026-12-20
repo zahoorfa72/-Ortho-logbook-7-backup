@@ -47,18 +47,19 @@ test("type to pen is connected cursive like real handwriting", () => {
 
 test("freehand words align to the selected ruled line and wrap without mutating ink", () => {
   const original = [
-    [{x:0.42,y:0.10},{x:0.45,y:0.14},{x:0.49,y:0.11}],
-    [{x:0.50,y:0.11},{x:0.54,y:0.14}],
-    [{x:0.70,y:0.10},{x:0.74,y:0.14}],
-    [{x:0.80,y:0.10},{x:0.84,y:0.14}],
-    [{x:0.88,y:0.10},{x:0.92,y:0.14}],
+    [{x:0.10,y:0.10},{x:0.13,y:0.14}], [{x:0.16,y:0.11},{x:0.21,y:0.14}],
+    [{x:0.28,y:0.10},{x:0.31,y:0.14}], [{x:0.34,y:0.11},{x:0.39,y:0.14}],
+    [{x:0.46,y:0.10},{x:0.49,y:0.14}], [{x:0.52,y:0.11},{x:0.57,y:0.14}],
+    [{x:0.64,y:0.10},{x:0.67,y:0.14}], [{x:0.70,y:0.11},{x:0.75,y:0.14}],
+    [{x:0.82,y:0.10},{x:0.85,y:0.14}], [{x:0.88,y:0.11},{x:0.93,y:0.14}],
+    [{x:0.10,y:0.10},{x:0.13,y:0.14}], [{x:0.16,y:0.11},{x:0.21,y:0.14}],
   ];
   const snapshot = JSON.stringify(original);
   const fitted = fitHandwritingToLinedPage(original, 0.1, 2);
   assert.equal(JSON.stringify(original), snapshot, "saved pen coordinates remain unchanged");
-  const first = fitted.slice(0, 2).flat();
-  assert.ok(Math.max(...first.map((p) => p.y)) - Math.min(...first.map((p) => p.y)) <= 0.068 + 1e-9);
-  assert.ok(first.every((p) => p.y >= 0.2 && p.y <= 0.3), "first word aligns to selected line three");
+  const firstWord = fitted.slice(0, 2).flat();
+  assert.ok(Math.max(...firstWord.map((p) => p.y)) - Math.min(...firstWord.map((p) => p.y)) <= 0.068 + 1e-9);
+  assert.ok(firstWord.every((p) => p.y >= 0.2 && p.y <= 0.3), "first word aligns to selected line three");
   assert.ok(fitted[0][1].x > fitted[0][0].x, "letter shape and stroke direction are preserved");
-  assert.ok(fitted[4][0].y > fitted[0][0].y, "later words wrap to the next ruled line");
+  assert.ok(fitted[10][0].y > fitted[0][0].y, "later words wrap to the next ruled line");
 });
