@@ -16,6 +16,42 @@ import {
 // lazy-required only on tap, never at startup. The earlier crash on open
 // was Auto theme sending null to Appearance (fixed PR71), not voice.
 function loadSpeechModule(): any | null {
+  if (Platform.OS === "web") {
+    const Recognition = (globalThis as any).SpeechRecognition || (globalThis as any).webkitSpeechRecognition;
+    if (!Recognition) return null;
+    const listeners: Record<string, ((e: any) => void)[]> = {};
+    let recognition: any = null;
+    const emit = (name: string, event: any) => (listeners[name] || []).forEach((fn) => { try { fn(event); } catch {} });
+    return {
+      isAvailable: () => true,
+      addListener: (name: string, fn: (e: any) => void) => {
+        (listeners[name] = listeners[name] || []).push(fn);
+        return { remove: () => { listeners[name] = (listeners[name] || []).filter((f) => f !== fn); } };
+      },
+      start: (lang: string) => {
+        recognition = new Recognition();
+        recognition.lang = lang || "en-PK";
+        recognition.interimResults = true;
+        recognition.continuous = true;
+        recognition.onresult = (event: any) => {
+          let interim = "";
+          for (let i = event.resultIndex; i < event.results.length; i++) {
+            const result = event.results[i];
+            const transcript = String(result[0]?.transcript || "").trim();
+            if (!transcript) continue;
+            if (result.isFinal) emit("result", { isFinal: true, results: [{ transcript }] });
+            else interim = transcript;
+          }
+          if (interim) emit("result", { isFinal: false, results: [{ transcript: interim }] });
+        };
+        recognition.onerror = (event: any) => emit("error", { error: String(event?.error || "unknown") });
+        recognition.onend = () => emit("end", {});
+        recognition.start();
+      },
+      stop: () => { try { recognition?.stop(); } catch {} },
+      abort: () => { try { recognition?.abort(); } catch {} },
+    };
+  }
   try {
     const { requireNativeModule } = require("expo-modules-core");
     return requireNativeModule("OrthoVoice") || null;

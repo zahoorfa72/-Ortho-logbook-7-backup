@@ -8,7 +8,7 @@ import * as Sharing from "expo-sharing";
 import { Asset, requestPermissionsAsync } from "expo-media-library";
 import * as FileSystem from "expo-file-system/legacy";
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { recognizeText } from "expo-ocr-kit";
+import { recognizeText } from "@/src/utils/ocr";
 import { extractLabReportDate, hasKnownLabTestName, isLikelyLabReportText, parseLabReportRows, recognizeLabText } from "@/src/utils/lab-ocr";
 import { detectScreeningStatuses } from "@/src/utils/screening-status";
 import { scanPatientDocuments } from "@/src/utils/document-scanner";

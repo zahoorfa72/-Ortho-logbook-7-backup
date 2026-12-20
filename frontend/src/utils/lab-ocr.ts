@@ -1,4 +1,4 @@
-import { recognizeText } from "expo-ocr-kit";
+import { recognizeText } from "@/src/utils/ocr";
 import { Image } from "react-native";
 import * as ImageManipulator from "expo-image-manipulator";
 import * as FileSystem from "expo-file-system/legacy";

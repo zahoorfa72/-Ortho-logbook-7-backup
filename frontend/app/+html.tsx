@@ -7,6 +7,15 @@ export default function Root({ children }: PropsWithChildren) {
     <html lang="en" style={{ height: "100%" }}>
       <head>
         <meta charSet="utf-8" />
+        <title>Ortho Logbook</title>
+        <link rel="manifest" href="manifest.json" />
+        <meta name="theme-color" content="#0f766e" />
+        <meta name="mobile-web-app-capable" content="yes" />
+        <meta name="apple-mobile-web-app-capable" content="yes" />
+        <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+        <meta name="apple-mobile-web-app-title" content="Ortho Logbook" />
+        <link rel="apple-touch-icon" href="icon-512.png" />
+        <script dangerouslySetInnerHTML={{ __html: "if('serviceWorker' in navigator && !window.crossOriginIsolated){navigator.serviceWorker.register('coi-serviceworker.js').then(function(){if(!sessionStorage.getItem('coi-reloaded')){sessionStorage.setItem('coi-reloaded','1');location.reload();}}).catch(function(){});}" }} />
         <meta httpEquiv="X-UA-Compatible" content="IE=edge" />
         <meta
           name="viewport"

@@ -1,5 +1,5 @@
 import * as FileSystem from "expo-file-system/legacy";
-import { recognizeText } from "expo-ocr-kit";
+import { recognizeText } from "@/src/utils/ocr";
 import { smoothStroke, type Stroke } from "@/src/department/dept-logic";
 
 /** Render strokes to a BMP image in cache and run on-device OCR (expo-ocr-kit).

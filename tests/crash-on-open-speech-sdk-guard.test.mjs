@@ -4,12 +4,12 @@ import fs from "node:fs";
 const read=(p)=>fs.readFileSync(p,"utf8");
 // Crash on open 1.4.1-1.4.3 was Auto theme null -> Appearance (PR71),
 // not voice. App opens 1.4.4, so local ortho-voice returns as small mic.
-test("local ortho-voice only, no third-party speech, version 1.6.3/32",()=>{
+test("local ortho-voice only, no third-party speech, version 1.6.4/33",()=>{
   const pkg=JSON.parse(read("frontend/package.json"));
   assert.equal(pkg.dependencies["expo-speech-recognition"],undefined);
   assert.doesNotMatch(read("yarn.lock"),/expo-speech-recognition@/);
   const app=JSON.parse(read("frontend/app.json")).expo;
-  assert.equal(app.version,"1.6.3"); assert.equal(app.android.versionCode,32);
+  assert.equal(app.version,"1.6.4"); assert.equal(app.android.versionCode,33);
   assert.match(JSON.stringify(app.plugins),/with-ortho-voice/);
   assert.equal(fs.existsSync("frontend/modules/ortho-voice/android/src/main/java/expo/modules/orthovoice/OrthoVoiceModule.kt"),true);
   assert.equal(fs.existsSync("frontend/plugins/with-ortho-voice.js"),true);

@@ -33,7 +33,19 @@ function ThemedStatusBar() {
 /** Whole-screen themed shell: fills behind the translucent status bar. */
 function ThemedShell({ children }: { children: React.ReactNode }) {
   const { colors } = useTheme();
-  return <View style={{ flex: 1, backgroundColor: colors.surface }}>{children}</View>;
+  if (Platform.OS !== "web") {
+    return <View style={{ flex: 1, backgroundColor: colors.surface }}>{children}</View>;
+  }
+  // Web: full width on phone browser, centred app column (max 1100px)
+  // with side borders on desktop browser.
+  return (
+    <View style={{ flex: 1, backgroundColor: colors.surfaceSecondary || colors.surface, alignItems: "center" }}>
+      <View style={{
+        flex: 1, width: "100%", maxWidth: 1100, backgroundColor: colors.surface,
+        borderLeftWidth: 1, borderRightWidth: 1, borderColor: colors.border || "rgba(0,0,0,0.08)",
+      }}>{children}</View>
+    </View>
+  );
 }
 
 function LowStockAlertBootstrap() {
