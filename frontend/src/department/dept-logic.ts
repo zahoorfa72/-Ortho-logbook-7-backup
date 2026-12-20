@@ -146,39 +146,61 @@ export type Stroke = { x: number; y: number }[];
  * never mutated: pen shape, relative proportions and saved coordinates stay
  * intact, and only the rendered copy is adjusted.
  */
-export function fitHandwritingToLinedPage(strokes: Stroke[], lineHeight: number): Stroke[] {
-  const safeLineHeight = Math.max(0.025, Number(lineHeight) || 0.1);
-  const groups = new Map<number, { indexes: number[]; minX: number; maxX: number; minY: number; maxY: number }>();
-  (strokes || []).forEach((stroke, index) => {
-    if (!Array.isArray(stroke) || !stroke.length) return;
-    const meanY = stroke.reduce((sum, point) => sum + point.y, 0) / stroke.length;
-    const line = Math.max(0, Math.round(meanY / safeLineHeight - 0.5));
-    const current = groups.get(line) || { indexes: [], minX: 1, maxX: 0, minY: 1, maxY: 0 };
-    current.indexes.push(index);
-    for (const point of stroke) {
-      current.minX = Math.min(current.minX, point.x);
-      current.maxX = Math.max(current.maxX, point.x);
-      current.minY = Math.min(current.minY, point.y);
-      current.maxY = Math.max(current.maxY, point.y);
-    }
-    groups.set(line, current);
-  });
+/**
+ * Arrange completed freehand words on ruled baselines. Nearby strokes are
+ * clustered into words; words are uniformly scaled (never stretched), laid
+ * out from the selected line's left margin, and wrapped to following lines.
+ * Only a render copy is changed: persisted pen coordinates remain untouched.
+ */
+export function fitHandwritingToLinedPage(strokes: Stroke[], lineHeight: number, startLine = 0): Stroke[] {
+  const source = Array.isArray(strokes) ? strokes : [];
+  const safeLine = Math.max(0.025, Number(lineHeight) || 0.1);
+  const valid = source.map((stroke, index) => {
+    const points = Array.isArray(stroke) ? stroke : [];
+    if (!points.length) return null;
+    const xs = points.map((p) => p.x);
+    const ys = points.map((p) => p.y);
+    return { index, points, minX: Math.min(...xs), maxX: Math.max(...xs), minY: Math.min(...ys), maxY: Math.max(...ys) };
+  }).filter(Boolean) as { index: number; points: Stroke; minX: number; maxX: number; minY: number; maxY: number }[];
+  if (!valid.length) return source.map((stroke) => (stroke || []).map((p) => ({ x: p.x, y: p.y })));
 
-  const fitted = (strokes || []).map((stroke) => stroke.map((point) => ({ x: point.x, y: point.y })));
-  for (const [line, bounds] of groups) {
-    const height = Math.max(0.002, bounds.maxY - bounds.minY);
-    const scale = Math.min(1, (safeLineHeight * 0.62) / height);
-    const centerX = (bounds.minX + bounds.maxX) / 2;
-    const centerY = (bounds.minY + bounds.maxY) / 2;
-    const targetY = (line + 0.5) * safeLineHeight;
-    for (const index of bounds.indexes) {
-      fitted[index] = fitted[index].map((point) => ({
-        x: Math.max(0.002, Math.min(0.998, centerX + (point.x - centerX) * scale)),
-        y: Math.max(0.002, Math.min(0.998, targetY + (point.y - centerY) * scale)),
+  type Word = { items: typeof valid; minX: number; maxX: number; minY: number; maxY: number };
+  const words: Word[] = [];
+  const wordGap = Math.max(0.018, safeLine * 0.42);
+  for (const item of valid) {
+    const centerY = (item.minY + item.maxY) / 2;
+    const last = words[words.length - 1];
+    if (last) {
+      const lastCenterY = (last.minY + last.maxY) / 2;
+      if (Math.abs(centerY - lastCenterY) <= safeLine * 1.35 && item.minX - last.maxX <= wordGap) {
+        last.items.push(item);
+        last.minX = Math.min(last.minX, item.minX); last.maxX = Math.max(last.maxX, item.maxX);
+        last.minY = Math.min(last.minY, item.minY); last.maxY = Math.max(last.maxY, item.maxY);
+        continue;
+      }
+    }
+    words.push({ items: [item], minX: item.minX, maxX: item.maxX, minY: item.minY, maxY: item.maxY });
+  }
+
+  const result = source.map((stroke) => (stroke || []).map((p) => ({ x: p.x, y: p.y })));
+  const left = 0.075, right = 0.965, maxHeight = safeLine * 0.68, maxWidth = right - left;
+  let line = Math.max(0, Math.round(startLine) || 0), cursorX = left;
+  for (const word of words) {
+    const width = Math.max(0.002, word.maxX - word.minX);
+    const height = Math.max(0.002, word.maxY - word.minY);
+    const scale = Math.min(1, maxHeight / height, maxWidth / width);
+    const wordWidth = width * scale;
+    if (cursorX > left && cursorX + wordWidth > right) { line += 1; cursorX = left; }
+    const centerY = (word.minY + word.maxY) / 2, targetY = (line + 0.5) * safeLine;
+    for (const item of word.items) {
+      result[item.index] = item.points.map((point) => ({
+        x: cursorX + (point.x - word.minX) * scale,
+        y: targetY + (point.y - centerY) * scale,
       }));
     }
+    cursorX += wordWidth + Math.max(0.018, safeLine * 0.32);
   }
-  return fitted;
+  return result;
 }
 
 /** Interpolate between pen points so fast writing renders a smooth line, not dots. */
