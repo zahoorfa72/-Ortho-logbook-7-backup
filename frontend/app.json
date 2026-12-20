@@ -103,7 +103,8 @@
       "expo-background-task"
     ],
     "experiments": {
-      "typedRoutes": true
+      "typedRoutes": true,
+      "baseUrl": "/-Ortho-logbook-7-backup"
     },
     "description": "Offline-first orthopaedic patient logbook with local records, inventory, statistics and encrypted backup.",
     "runtimeVersion": {
