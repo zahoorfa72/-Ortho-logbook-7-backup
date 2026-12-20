@@ -27,6 +27,6 @@ test("startup makes no native Appearance call for Auto (1.3.1 path)",()=>{
 
 test("version bumped past crashing builds",()=>{
   const app=JSON.parse(read("frontend/app.json"));
-  assert.equal(app.expo.version,"1.5.7");
-  assert.equal(app.expo.android.versionCode,26);
+  assert.equal(app.expo.version,"1.5.8");
+  assert.equal(app.expo.android.versionCode,27);
 });

@@ -6,13 +6,17 @@ import Ionicons from "@react-native-vector-icons/ionicons";
 
 import { PrimaryButton } from "@/src/components/PrimaryButton";
 import { fontFamily, fontSize, makeStyles, radius, spacing, useTheme } from "@/src/theme";
-import { autoAdjustHandwriting, eraseStrokesNear, filterStrokePoints, handwritingCursorAfterExisting, mapFingerPoint, penRenderBox, strokeSegmentGeometry, textToHandwritingStrokes, type HandwritingCursor, type Stroke } from "@/src/department/dept-logic";
+import { autoAdjustHandwriting, DEFAULT_PEN_COLOR, eraseStrokesNear, filterStrokePoints, handwritingCursorAfterExisting, mapFingerPoint, PEN_COLORS, penInkWidthPx, penRenderBox, strokeColor, strokeSegmentGeometry, textToHandwritingStrokes, type HandwritingCursor, type Stroke } from "@/src/department/dept-logic";
 import { penStrokesToText } from "@/src/department/pen-ocr";
 import { useAuth } from "@/src/auth/AuthContext";
 
 export type { Stroke };
 
-/** Renders pen strokes as connected smooth line segments (never dots). */
+/** Renders pen strokes as connected smooth line segments (never dots).
+ * Each stroke renders in the colour it was written in (legacy strokes
+ * without a colour use the caller's default), and ink width scales
+ * with the rendered letter size: small adjusted letters get thinner
+ * ink so they stay readable, not blobby. */
 export function StrokeView({ strokes, width, height, color, yOffset = 0, fill = false }: {
   strokes: Stroke[]; width: number; height: number; color?: string; yOffset?: number;
   /** fill: strokes were captured on this exact page box, render edge to
@@ -25,33 +29,59 @@ export function StrokeView({ strokes, width, height, color, yOffset = 0, fill = 
     // Uniform scale only: preview boxes (320x200) must not squash writing
     // that was captured on the 360x380 canvas.
     const box = fill ? { width, height, offsetX: 0, offsetY: 0 } : penRenderBox(width, height);
-    const out: { key: string; left: number; top: number; length: number; angle: number }[] = [];
+    const out: { key: string; left: number; top: number; length: number; angle: number; inkWidth: number; segColor: string }[] = [];
     (strokes || []).forEach((stroke, si) => {
       const raw = (stroke || []).map((pt) => ({ x: pt.x, y: pt.y - yOffset })).filter((pt) => pt.y > -0.2 && pt.y < 1.2);
+      if (!raw.length) return;
+      const segColor = strokeColor(stroke, ink);
+      const ys = raw.map((pt) => pt.y);
+      const letterHeightPx = (Math.max(...ys) - Math.min(...ys)) * box.height;
+      const inkWidth = penInkWidthPx(letterHeightPx);
       const step = Math.max(1, Math.ceil(raw.length / 350));
       const pts = raw.filter((_, i) => i % step === 0 || i === raw.length - 1);
       for (let i = 1; i < pts.length; i += 1) {
-        const g = strokeSegmentGeometry(pts[i - 1].x, pts[i - 1].y, pts[i].x, pts[i].y, box.width, box.height);
+        const g = strokeSegmentGeometry(pts[i - 1].x, pts[i - 1].y, pts[i].x, pts[i].y, box.width, box.height, inkWidth);
         if (g.length < 0.8) continue;
-        out.push({ key: `${si}-${i}`, left: g.left + box.offsetX, top: g.top + box.offsetY, length: g.length, angle: g.angle });
+        out.push({ key: `${si}-${i}`, left: g.left + box.offsetX, top: g.top + box.offsetY, length: g.length, angle: g.angle, inkWidth, segColor });
       }
       if (pts.length === 1) {
-        out.push({ key: `${si}-dot`, left: pts[0].x * box.width + box.offsetX, top: pts[0].y * box.height + box.offsetY, length: 3, angle: 0 });
+        out.push({ key: `${si}-dot`, left: pts[0].x * box.width + box.offsetX - inkWidth / 2, top: pts[0].y * box.height + box.offsetY - inkWidth / 2, length: inkWidth, angle: 0, inkWidth, segColor });
       }
     });
     return out;
-  }, [strokes, width, height, yOffset]);
+  }, [strokes, width, height, yOffset, ink]);
   return (
     <View style={{ width, height, position: "relative", overflow: "hidden" }} pointerEvents="none">
       {segments.map((seg) => (
         <View
           key={seg.key}
           style={{
-            position: "absolute", left: seg.left - 1.1, top: seg.top,
-            width: seg.length + 2.2, height: 2.2, borderRadius: 2, backgroundColor: ink,
+            position: "absolute", left: seg.left - seg.inkWidth / 2, top: seg.top,
+            width: seg.length + seg.inkWidth, height: seg.inkWidth, borderRadius: seg.inkWidth / 2, backgroundColor: seg.segColor,
             transform: [{ rotate: `${seg.angle}rad` }],
           } as any}
         />
+      ))}
+    </View>
+  );
+}
+
+/** Compact pen colour dots: Blue (default) / Red / Black / Green.
+ * Selecting a colour applies to new strokes only; existing writing
+ * keeps its colour. Shared by the note page and every pen field. */
+export function PenColorDots({ value, onChange, testIDPrefix }: {
+  value: string; onChange: (color: string) => void; testIDPrefix: string;
+}) {
+  return (
+    <View testID={`${testIDPrefix}-pen-colors`} style={{ flexDirection: "row", gap: 6, alignItems: "center" }}>
+      {PEN_COLORS.map((c) => (
+        <Pressable key={c.id} testID={`${testIDPrefix}-pen-color-${c.id}`} accessibilityLabel={c.label}
+          onPress={() => onChange(c.value)}
+          style={{
+            width: 24, height: 24, borderRadius: 12, backgroundColor: c.value,
+            borderWidth: value === c.value ? 3 : 1,
+            borderColor: value === c.value ? "#2F5D46" : "#C9D4CC",
+          }} />
       ))}
     </View>
   );
@@ -87,6 +117,8 @@ export function PenPadModal({ visible, title, initial, onDone, onClose, onText }
   const originRef = useRef<{ x: number; y: number } | null>(null);
   const [writing, setWriting] = useState(false);
   const [tool, setTool] = useState<"pen" | "eraser">("pen");
+  const [penColor, setPenColor] = useState(DEFAULT_PEN_COLOR);
+  const penColorRef = useRef(penColor); penColorRef.current = penColor;
   const toolRef = useRef(tool); toolRef.current = tool;
   // Handwriting auto-adjust (same as note page): pending strokes stay
   // where the finger writes; on word/sentence completion (short pause
@@ -111,7 +143,7 @@ export function PenPadModal({ visible, title, initial, onDone, onClose, onText }
     const start = adjustCursorRef.current
       ?? handwritingCursorAfterExisting(existing, { ...page, line: 0 });
     const result = autoAdjustHandwriting(current.slice(-count),
-      { ...page, startLine: start.line, startXPx: start.xPx });
+      { ...page, startLine: start.line, startXPx: start.xPx, startScale: start.scale });
     const next = [...existing, ...result.strokes];
     adjustCursorRef.current = result.cursor;
     strokesRef.current = next; setStrokes(next);
@@ -133,8 +165,9 @@ export function PenPadModal({ visible, title, initial, onDone, onClose, onText }
       if (pendingPenRef.current > 0) scheduleHandwritingAdjust();
     } else if (adjustCursorRef.current) {
       const b = boxRef.current;
-      adjustCursorRef.current = handwritingCursorAfterExisting(next,
-        { pageWidthPx: b.width, pageHeightPx: b.height, lineHeightPx: b.height / 10, line: adjustCursorRef.current.line });
+      adjustCursorRef.current = { ...handwritingCursorAfterExisting(next,
+        { pageWidthPx: b.width, pageHeightPx: b.height, lineHeightPx: b.height / 10, line: adjustCursorRef.current.line }),
+        scale: adjustCursorRef.current.scale };
     }
     strokesRef.current = next; setStrokes(next);
   };
@@ -168,7 +201,7 @@ export function PenPadModal({ visible, title, initial, onDone, onClose, onText }
       setWriting(true);
       const b = boxRef.current;
       const tp = touchPoint(event);
-      const anchor = { x: Math.max(0.005, Math.min(0.995, tp.x / Math.max(1, b.width))), y: Math.max(0.005, Math.min(0.995, tp.y / Math.max(1, b.height))) };
+      const anchor = { x: Math.max(0.005, Math.min(0.995, tp.x / Math.max(1, b.width))), y: Math.max(0.005, Math.min(0.995, tp.y / Math.max(1, b.height))), c: penColorRef.current };
       gesture.current = { fx: tp.x, fy: tp.y, ax: anchor.x, ay: anchor.y };
       if (toolRef.current === "eraser") { resetHandwritingAdjust(); setStrokes((prev) => eraseStrokesNear(prev, anchor)); }
       else { pendingPenRef.current += 1; setStrokes((prev) => [...prev, [anchor]]); }
@@ -176,7 +209,7 @@ export function PenPadModal({ visible, title, initial, onDone, onClose, onText }
     onPanResponderMove: (event) => {
       if (toolRef.current === "eraser") { const tp2 = touchPoint(event); setStrokes((prev) => eraseStrokesNear(prev, { x: tp2.x / Math.max(1, boxRef.current.width), y: tp2.y / Math.max(1, boxRef.current.height) })); return; }
       const g = gesture.current; if (!g) return;
-      const point = mapFingerPoint({ x: g.ax, y: g.ay }, { x: g.fx, y: g.fy }, touchPoint(event), boxRef.current, WRITE_SCALE);
+      const point = { ...mapFingerPoint({ x: g.ax, y: g.ay }, { x: g.fx, y: g.fy }, touchPoint(event), boxRef.current, WRITE_SCALE), c: penColorRef.current };
       setStrokes((prev) => {
         if (!prev.length) return [[point]];
         const last = prev[prev.length - 1];
@@ -235,6 +268,7 @@ export function PenPadModal({ visible, title, initial, onDone, onClose, onText }
             finally { setConverting(false); }
           }}>
             <Ionicons name="text-outline" size={20} color="#2F5D46" /></Pressable>
+          <PenColorDots testIDPrefix="penpad" value={penColor} onChange={(c) => { setPenColor(c); setTool("pen"); }} />
           <View style={{ flex: 1 }} />
           {converting && <Text style={styles.help}>Converting…</Text>}
         </View>
@@ -243,7 +277,7 @@ export function PenPadModal({ visible, title, initial, onDone, onClose, onText }
           <Pressable testID="penpad-type-to-hand" accessibilityLabel="Convert type to my handwriting" style={iconBtn(false)} onPress={() => {
             if (!typed.trim()) { setConvertError("Type text first, then convert to handwriting."); return; }
             resetHandwritingAdjust();
-            const convertedStrokes = textToHandwritingStrokes(typed, user?.email || user?.id || user?.name || "user");
+            const convertedStrokes = textToHandwritingStrokes(typed, user?.email || user?.id || user?.name || "user", { color: penColorRef.current });
             strokesRef.current = convertedStrokes; setStrokes(convertedStrokes);
             setConverted(""); setConvertError("");
           }}>
