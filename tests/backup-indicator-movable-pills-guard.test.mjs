@@ -43,7 +43,7 @@ test("unconfirmed and empty-refresh never claim success",()=>{
   assert.match(auto,/verifyRequested = true;\s*\n\s*scheduleBackup\("branding"\)/);
   assert.doesNotMatch(auto,/if \(!pendingTables\.size\) \{\s*\n\s*setDriveSyncState\(\{ phase: "success"/);
 });
-test("version 1.6.1/30",()=>{
+test("version 1.6.2/31",()=>{
   const app=JSON.parse(read("frontend/app.json")).expo;
-  assert.equal(app.version,"1.6.1"); assert.equal(app.android.versionCode,30);
+  assert.equal(app.version,"1.6.2"); assert.equal(app.android.versionCode,31);
 });

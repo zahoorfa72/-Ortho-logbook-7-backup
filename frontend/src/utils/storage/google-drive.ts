@@ -82,7 +82,10 @@ function queueDriveOperation<T>(operation: () => Promise<T>, onProgress?: (stage
 
 function configure() {
   if (configured) return;
-  GoogleSignin.configure({ scopes: [GOOGLE_DRIVE_SCOPE, "https://www.googleapis.com/auth/gmail.send"] });
+  // iOS needs its own OAuth client id (EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID,
+  // see docs/ios-install.md); Android uses the package/SHA-1 client.
+  const iosClientId = process.env.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID || undefined;
+  GoogleSignin.configure({ scopes: [GOOGLE_DRIVE_SCOPE, "https://www.googleapis.com/auth/gmail.send"], iosClientId });
   configured = true;
 }
 

@@ -3,7 +3,7 @@
     "name": "Ortho Logbook",
     "slug": "ortho",
     "owner": "department-of-orthopaedic-1",
-    "version": "1.6.1",
+    "version": "1.6.2",
     "orientation": "portrait",
     "icon": "./assets/images/ortho-logo-app-padded.png",
     "scheme": "frontend",
@@ -18,8 +18,15 @@
         ],
         "BGTaskSchedulerPermittedIdentifiers": [
           "com.expo.modules.backgroundtask.processing"
-        ]
-      }
+        ],
+        "NSCameraUsageDescription": "Take patient photos and scan documents.",
+        "NSPhotoLibraryUsageDescription": "Attach patient photos from your gallery.",
+        "NSPhotoLibraryAddUsageDescription": "Save patient photos to this device.",
+        "NSMicrophoneUsageDescription": "Allow Ortho Logbook to use the microphone for voice notes.",
+        "NSSpeechRecognitionUsageDescription": "Allow Ortho Logbook to use speech recognition for voice notes.",
+        "ITSAppUsesNonExemptEncryption": false
+      },
+      "buildNumber": "31"
     },
     "android": {
       "adaptiveIcon": {
@@ -28,7 +35,7 @@
       },
       "package": "com.orthologbook.com",
       "softwareKeyboardLayoutMode": "resize",
-      "versionCode": 30,
+      "versionCode": 31,
       "edgeToEdgeEnabled": true
     },
     "web": {

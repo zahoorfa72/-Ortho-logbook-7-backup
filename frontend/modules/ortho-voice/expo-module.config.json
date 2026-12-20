@@ -1,1 +1,16 @@
-{"android":{"modules":["expo.modules.orthovoice.OrthoVoiceModule"]},"platforms":["android"]}
+{
+  "platforms": [
+    "android",
+    "apple"
+  ],
+  "android": {
+    "modules": [
+      "expo.modules.orthovoice.OrthoVoiceModule"
+    ]
+  },
+  "apple": {
+    "modules": [
+      "OrthoVoiceModule"
+    ]
+  }
+}
