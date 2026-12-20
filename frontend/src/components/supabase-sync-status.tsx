@@ -66,7 +66,7 @@ export function SupabaseSyncStatus() {
     // only learns about approvals on the 30 s poll — worth showing, since
     // "approved but not appearing" is exactly what that looks like.
     setRealtimeDead(isOrthoRealtimeDead());
-  }, [user?.id]);
+  }, [user?.id, user?.role, user?.canEditPatients, user?.fullAppAccess]);
 
   const checkConnection = useCallback(async () => {
     if (!user || connectionCheckInFlight.current) return;
