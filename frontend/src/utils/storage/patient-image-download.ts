@@ -494,7 +494,7 @@ export async function removeTemporaryMergedImages(
  * patient regardless of age. Expired images are tombstone-filtered by
  * shouldAutoDownload; genuinely new images still arrive.
  */
-export async function autoDownloadMissingPatientImages(limit = 5): Promise<number> {
+export async function autoDownloadMissingPatientImages(limit = 25): Promise<number> {
   const user = await currentImageUser();
   if (!user) return 0;
   initializeDatabase();

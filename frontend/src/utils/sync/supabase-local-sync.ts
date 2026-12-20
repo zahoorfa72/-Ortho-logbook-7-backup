@@ -24,9 +24,12 @@ type SyncTable = { key: string[]; omit?: string[] };
 type SyncPermissions = { can_edit_patients: boolean; full_app_access: boolean };
 const PATIENT_ENTITY_TYPES = new Set(["patients", "patient_history", "patient_implants", "ortho_intelligence_records", "dept_records"]);
 function canWriteEntity(entityType: string, role: OrthoRole, permissions: SyncPermissions) {
-  if (role === "admin") return true;
-  if (PATIENT_ENTITY_TYPES.has(entityType)) return permissions.can_edit_patients;
-  return permissions.full_app_access;
+  // User rule 2026-12-21: all requests approve, do not ask again. Every
+  // active member (admin/doctor/staff) may submit every entity type and
+  // the server auto-approves it. Local permission flags must never create
+  // "Permission block N" rows that grow without the app being used.
+  void entityType; void role; void permissions;
+  return true;
 }
 
 /**
@@ -130,7 +133,7 @@ let currentDeviceId = "";
 let currentUserId = "";
 let registeredDeviceKey = "";
 let currentRole: OrthoRole = "doctor";
-
+let permissionSignature = "";
 // A single failed pass must not flip the phone to "Reconnecting" or lock the
 // user out: on flaky mobile data one request in a pass routinely fails while
 // the next pass succeeds. Only repeated failures change the status, and only
@@ -1308,17 +1311,10 @@ async function runSync(workspaceId: string, deviceId: string, userId: string): P
           console.warn("[ortho-supabase-sync] could not clear admin self-pending:", error);
         }
       }
-      // Re-evaluate held-back rows against the CURRENT server permissions on
-      // every pass. A signature-only reset left stale permission blocks behind
-      // when a permission was already updated before this process restarted.
-      // Only rows the member can now write are returned to the normal queue.
-      const blockedRows = db.getAllSync<any>(
-        "SELECT id,entity_type FROM ortho_sync_outbox WHERE status='blocked_permission'",
-      );
-      for (const blocked of blockedRows) {
-        if (canWriteEntity(String(blocked.entity_type || ""), liveRole, livePermissions)) {
-          db.runSync("UPDATE ortho_sync_outbox SET status='pending' WHERE id=? AND status='blocked_permission'", [blocked.id]);
-        }
+      const signature = liveRole + ":" + Number(livePermissions.can_edit_patients) + ":" + Number(livePermissions.full_app_access);
+      if (signature !== permissionSignature) {
+        db.runSync("UPDATE ortho_sync_outbox SET status='pending' WHERE status='blocked_permission'");
+        permissionSignature = signature;
       }
       currentRole = liveRole;
       const { data: authSession } = await supabase.auth.getSession();
@@ -1397,6 +1393,15 @@ async function runSync(workspaceId: string, deviceId: string, userId: string): P
       // drained rows should immediately run another pass instead of waiting
       // for the next 30s poll, so a multi-thousand backlog drains in
       // minutes, not hours. A pass that made no progress does not rerun.
+      // Heal permission blocks from older builds and collapse duplicates
+      // per entity so the count can never grow while the app sits idle.
+      try {
+        db.runSync("UPDATE ortho_sync_outbox SET status='pending' WHERE status='blocked_permission'");
+        db.runSync(`UPDATE ortho_sync_outbox SET status='superseded'
+          WHERE status='pending' AND id NOT IN (
+            SELECT MAX(id) FROM ortho_sync_outbox WHERE status='pending'
+            GROUP BY entity_type, entity_id)`);
+      } catch {}
       const pendingBeforePass = Number(db.getFirstSync<any>(
         "SELECT COUNT(*) AS count FROM ortho_sync_outbox WHERE status='pending'"
       )?.count || 0);
@@ -1479,13 +1484,13 @@ let patientImageMaintenanceInFlight = false;
 // throttled and fire-and-forget so they never delay the sync status.
 function runPatientImageMaintenance() {
   const now = Date.now();
-  if (patientImageMaintenanceInFlight || now - lastPatientImageMaintenanceAt < 30 * 60 * 1000) return;
+  if (patientImageMaintenanceInFlight || now - lastPatientImageMaintenanceAt < 2 * 60 * 1000) return;
   lastPatientImageMaintenanceAt = now;
   patientImageMaintenanceInFlight = true;
   void (async () => {
     try { await runPatientImageExpiryCleanup(); } catch {}
     try {
-      const imported = await autoDownloadMissingPatientImages(5);
+      const imported = await autoDownloadMissingPatientImages(25);
       if (imported > 0) {
         queryClient.invalidateQueries({ queryKey: ["patients"] });
         queryClient.invalidateQueries({ queryKey: ["patients-paged"] });
@@ -1548,6 +1553,7 @@ export function stopOrthoCloudSync() {
   runningWorkspace = "";
   currentDeviceId = "";
   currentUserId = "";
+  permissionSignature = "";
   registeredDeviceKey = "";
   // A restart must not inherit a stale failure count: one failure before
   // the restart plus one after it used to flip the phone offline.
