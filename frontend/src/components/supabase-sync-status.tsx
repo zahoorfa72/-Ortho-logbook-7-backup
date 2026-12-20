@@ -43,7 +43,13 @@ export function SupabaseSyncStatus() {
     setStatus(String(savedStatus || "") as CloudStatus);
     setHasWorkspace(Boolean(workspaceId));
     const conflictRow = db.getFirstSync<any>("SELECT COUNT(*) AS count FROM ortho_sync_conflicts WHERE resolved_at IS NULL");
-    const blockedRow = db.getFirstSync<any>("SELECT COUNT(*) AS count FROM ortho_sync_outbox WHERE status='blocked_permission'");
+    const blockedPermissionRows = db.getAllSync<any>("SELECT entity_type FROM ortho_sync_outbox WHERE status='blocked_permission'");
+    const patientTypes = new Set(["patients", "patient_history", "patient_implants", "ortho_intelligence_records", "dept_records"]);
+    const stillBlocked = blockedPermissionRows.filter((row: any) => {
+      if (user.role === "admin") return false;
+      const entityType = String(row.entity_type || "");
+      return patientTypes.has(entityType) ? !user.canEditPatients : !user.fullAppAccess;
+    }).length;
     const blockedPayloadRow = db.getFirstSync<any>("SELECT COUNT(*) AS count FROM ortho_sync_outbox WHERE status='blocked_payload'");
     const blockedServerRow = db.getFirstSync<any>("SELECT COUNT(*) AS count FROM ortho_sync_outbox WHERE status='blocked_server'");
     const queuedRow = db.getFirstSync<any>("SELECT COUNT(*) AS count FROM ortho_sync_outbox WHERE status IN ('pending','submitted')");
@@ -51,7 +57,7 @@ export function SupabaseSyncStatus() {
     const submittedRow = db.getFirstSync<any>("SELECT COUNT(*) AS count FROM ortho_sync_outbox WHERE status='submitted'");
     setSubmittedCount(Number(submittedRow?.count || 0));
     setLocalConflictCount(Number(conflictRow?.count || 0));
-    setBlockedCount(Number(blockedRow?.count || 0));
+    setBlockedCount(stillBlocked);
     setBlockedPayloadCount(Number(blockedPayloadRow?.count || 0));
     setBlockedServerCount(Number(blockedServerRow?.count || 0));
     setQueuedCount(Number(queuedRow?.count || 0));
