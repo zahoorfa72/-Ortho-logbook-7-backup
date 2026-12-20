@@ -63,3 +63,13 @@ voice, scanner, or full offline database.
 - `ios-simulator`: simulator build for testing (no signing).
 - `preview`: internal distribution (ad-hoc/TestFlight internal).
 - `production`: App Store Connect / TestFlight external.
+
+## Android → iPhone feature checklist (audit 2026-12-21)
+Patients, inventory/receive stock, department/QR admit/DC, notes +
+handwriting + colours, voice mic (iOS speech), scanner, camera/gallery,
+patient image PDF auto-download/merge/15-day expiry, Drive backup/restore
+(in-app + iOS background task), Supabase sync, reviews/notifications
+(in-app), search, templates, shortcuts (long-press icon), appearance
+Auto/Light/Dark, movable sync pills, OTA updates, printing/sharing,
+problem report. Android-only by OS design: foreground-service upload
+notification and hardware back button (iPhone uses swipe-back).

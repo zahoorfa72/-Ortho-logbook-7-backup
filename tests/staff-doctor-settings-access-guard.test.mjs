@@ -112,10 +112,10 @@ test("Google Drive screen has no admin gate and Connect shows for staff/doctor",
   assert.match(s, /connectGoogleAccount\(\)/);
 });
 
-test("appearance Auto never sends null, version 1.6.2/31", () => {
+test("appearance Auto never sends null, version 1.6.3/32", () => {
   const t = read("frontend/src/theme.tsx");
   assert.match(t, /scheme \?\? "unspecified"/);
   const app = JSON.parse(read("frontend/app.json")).expo;
-  assert.equal(app.version, "1.6.2");
-  assert.equal(app.android.versionCode, 31);
+  assert.equal(app.version, "1.6.3");
+  assert.equal(app.android.versionCode, 32);
 });
