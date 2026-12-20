@@ -27,11 +27,11 @@ test("editor name reserved above paper, writing never behind it",()=>{
   const pen=read("frontend/src/components/PenPad.tsx");
   assert.doesNotMatch(pen,/testID="penpad-author-corner"\n\s+style=\{\{ position: "absolute"/);
 });
-test("compact professional options, version 1.5.9/28",()=>{
+test("compact professional options, version 1.6.0/29",()=>{
   const file=read("frontend/app/patient-file.tsx");
   assert.match(file,/paddingHorizontal: 8, paddingVertical: 4, borderRadius: 12, backgroundColor: selectedCategory/);
   assert.match(file,/chipText: \{[^}]*fontSize: 13/);
   assert.doesNotMatch(file,/minHeight: 38, borderRadius: 999, justifyContent: "center", borderWidth: 1, borderColor: template/);
   const app=JSON.parse(read("frontend/app.json")).expo;
-  assert.equal(app.version,"1.5.9"); assert.equal(app.android.versionCode,28);
+  assert.equal(app.version,"1.6.0"); assert.equal(app.android.versionCode,29);
 });

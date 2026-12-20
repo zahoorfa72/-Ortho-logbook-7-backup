@@ -210,7 +210,7 @@ test("form: added-by label, delete hidden for others, expiry note, auto-download
   assert.match(form, /importPatientImagesFromDrive\(String\(id\), \{ mode: "auto", user: user as any \}\)/);
   assert.match(form, /Save images/);
   assert.match(form, /Any user can add images to any patient/);
-  assert.match(form, /mergeExpiredImagesForPdfRebuild/);
+  assert.match(form, /uploadMergedPatientImagePdf/);
 });
 
 test("expiry is local-only and archive never shrinks Drive PDF after expiry", () => {
@@ -220,12 +220,12 @@ test("expiry is local-only and archive never shrinks Drive PDF after expiry", ()
   assert.doesNotMatch(expiry, /deletePatientImagePdfFromDrive|ensurePatientImagePdfOnDrive/);
   const archive = read("frontend/src/utils/storage/patient-image-archive.ts");
   assert.match(archive, /expiry shrink guard/);
-  assert.match(archive, /getAllPatientImageLocalStates/);
+  assert.match(archive, /intentionalDeleteCount/);
   const download = read("frontend/src/utils/storage/patient-image-download.ts");
   assert.match(download, /shouldAutoDownload/);
   assert.match(download, /lastImportedStamp/);
   assert.match(download, /isTombstoned/);
   const sync = read("frontend/src/utils/sync/supabase-local-sync.ts");
   assert.match(sync, /runPatientImageExpiryCleanup/);
-  assert.match(sync, /autoDownloadMissingPatientImages\(2\)/);
+  assert.match(sync, /autoDownloadMissingPatientImages\(5\)/);
 });

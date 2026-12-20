@@ -9,7 +9,6 @@ import { File as ExpoFile } from "expo-file-system";
 import { Image } from "react-native";
 import { decodeBaselineJpeg } from "@/src/utils/jpeg-decode";
 import { detectStampedPage } from "./stamped-page-detect";
-import { getAllPatientImageLocalStates } from "./patient-image-local";
 
 const ARCHIVE_KEY = "ortho_patient_image_archives_v1";
 const ARCHIVE_DIR = (FileSystem.documentDirectory || "") + "patient-image-archives/";
@@ -25,6 +24,10 @@ export type PatientImageArchive = {
   imageCount: number;
   driveFileId?: string;
   driveSourceStamp?: string;
+  // Drive stamp/token this local PDF was built from (merge lineage). An
+  // upload may overwrite Drive only when this still matches Drive, proving
+  // no other phone's images would be lost. See decidePatientPdfUpload.
+  baseDriveSourceStamp?: string;
   patientUpdatedAt?: string;
   // Round 32: archive passes before the content-detection heal have no
   // layoutVersion (or < 6). archiveEligiblePatientImages must not skip
@@ -485,7 +488,7 @@ export async function setPatientImageArchiveDriveState(fileName: string, sourceS
   const all = await readArchives();
   for (const [id, item] of Object.entries(all)) {
     if (item.fileName === fileName && item.sourceStamp === sourceStamp) {
-      all[id] = { ...item, driveFileId, driveSourceStamp: sourceStamp };
+      all[id] = { ...item, driveFileId, driveSourceStamp: sourceStamp, baseDriveSourceStamp: sourceStamp };
     }
   }
   await writeArchives(all);
@@ -562,7 +565,7 @@ export async function installPatientImageArchivePdf(
     throw error;
   }
 }
-export async function archivePatientImagesForPatient(patientId: string, onProgress?: (stage: string) => void, allowEmptyReplacement = false): Promise<PatientImageArchive> {
+export async function archivePatientImagesForPatient(patientId: string, onProgress?: (stage: string) => void, allowEmptyReplacement = false, options?: { intentionalDeleteCount?: number }): Promise<PatientImageArchive> {
   initializeDatabase();
   const id = String(patientId || "").trim();
   if (!id) throw new Error("Save this patient before creating an image PDF.");
@@ -584,15 +587,17 @@ export async function archivePatientImagesForPatient(patientId: string, onProgre
   // before an intentional rebuild (mergeExpiredImagesForPdfRebuild), and
   // admin/manual download clears the tombstones.
   if (!allowEmptyReplacement && existing && sources.length > 0 &&
-      Number(existing.imageCount || 0) > sources.length &&
+      Number(existing.imageCount || 0) > sources.length + Math.max(0, Number(options?.intentionalDeleteCount) || 0) &&
       (existing.driveFileId || existing.driveSourceStamp)) {
-    const localStates = await getAllPatientImageLocalStates(id).catch(() => []);
-    if (localStates.some((state) => state.expired.length > 0)) {
-      const info = await FileSystem.getInfoAsync(existing.localUri).catch(() => null);
-      if (info?.exists && Number(info.size || 0) > 8) {
-        onProgress?.("Some images expired on this phone; the full Google Drive PDF for " + name + " was preserved unchanged.");
-        return existing;
-      }
+    // Any missing local images (expired, never downloaded, another phone's)
+    // mean a rebuild from this phone alone would shrink the Drive PDF.
+    // Preserve the full archive; merge-before-upload brings the full set
+    // back first. Only an intentional owner/admin delete may shrink it,
+    // and only by the exact number deleted.
+    const info = await FileSystem.getInfoAsync(existing.localUri).catch(() => null);
+    if (info?.exists && Number(info.size || 0) > 8) {
+      onProgress?.("Some images are not on this phone; the full Google Drive PDF for " + name + " was preserved unchanged until they are merged back.");
+      return existing;
     }
   }
 
@@ -617,6 +622,7 @@ export async function archivePatientImagesForPatient(patientId: string, onProgre
         sourceStamp: stamp, archivedAt: new Date().toISOString(), imageCount: 0,
         patientUpdatedAt: String(patient.updated_at || ""), layoutVersion: 6,
         driveFileId: existing?.driveFileId, driveSourceStamp: existing?.driveSourceStamp,
+        baseDriveSourceStamp: existing?.driveSourceStamp || existing?.baseDriveSourceStamp,
       }, generated.uri);
     } finally {
       try { await FileSystem.deleteAsync(generated.uri, { idempotent: true }); } catch {}
@@ -715,6 +721,7 @@ export async function archivePatientImagesForPatient(patientId: string, onProgre
       // Preserve this patient's remote file ID so the uploader updates the same Drive file.
       driveFileId: existing?.driveFileId,
       driveSourceStamp: existing?.driveSourceStamp,
+      baseDriveSourceStamp: existing?.driveSourceStamp || existing?.baseDriveSourceStamp,
     }, generated.uri);
   } finally {
     try { await FileSystem.deleteAsync(generated.uri, { idempotent: true }); } catch {}

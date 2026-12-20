@@ -31,6 +31,10 @@ import {
 } from "@/src/department/dept-store";
 import { QrView, qrHtmlTable, escapeHtmlText } from "@/src/department/qr-view";
 import { processEmailQueue } from "@/src/department/dept-email";
+import {
+  importPatientImagesFromDrive,
+  uploadMergedPatientImagePdf,
+} from "@/src/utils/storage/patient-image-download";
 
 const SECTIONS = ["Overview", "Timeline", "Vitals", "Pre-op", "Post-op", "Follow-up", "Labs", "Notes", "Reviews", "Dosage", "Orders", "Operations", "DC Card"] as const;
 type Section = (typeof SECTIONS)[number];
@@ -53,6 +57,30 @@ export default function PatientFileScreen() {
   const deptUser: DeptUser = useMemo(() => ({
     id: user?.id || "", email: user?.email || "", name: user?.name || "User", role: user?.role || "staff",
   }), [user]);
+  // Patient pictures auto-download from the Drive PDF for EVERY user
+  // (admin/doctor/staff, no admin permission) when the file opens.
+  // Expired non-admin images stay expired; new images still arrive.
+  const imageAutoRunRef = useRef("");
+  useEffect(() => {
+    if (!patientId || !user?.id) return;
+    const key = patientId + ":" + user.id;
+    if (imageAutoRunRef.current === key) return;
+    imageAutoRunRef.current = key;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const result = await importPatientImagesFromDrive(patientId, { mode: "auto", user: deptUser as any });
+        if (!cancelled && result.imported > 0) {
+          toast("Downloaded " + result.imported + " image(s) from this patient's Drive PDF.", "success");
+          reload();
+        }
+      } catch {
+        // Drive not connected on this phone: the Download button in
+        // Overview and Settings -> Connect Google account explain it.
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [patientId, user?.id]);
 
   const data = useMemo(() => {
     void refresh;
@@ -239,6 +267,25 @@ function Overview({ patient, admission, admissions, discharges, user, onChanged 
             <DeleteRecordButton record={a} user={user} onChanged={onChanged} />
           </View>
         ))}
+      <PrimaryButton
+        title="Download patient images from Drive"
+        variant="secondary"
+        testID="file-download-drive-images"
+        onPress={() => {
+          void (async () => {
+            try {
+              const result = await importPatientImagesFromDrive(patient.id, { mode: "manual", user });
+              toast(result.imported > 0
+                ? "Downloaded " + result.imported + " image(s) from this patient's Drive PDF."
+                : "These exact Drive images are already saved in this patient's file.",
+                result.imported > 0 ? "success" : "info");
+              onChanged();
+            } catch (e: any) {
+              toast(String(e?.message || "Could not download images. Connect the clinic Google account in Settings — no admin permission needed."), "error");
+            }
+          })();
+        }}
+      />
       {patient.photos.length > 0 && (
         <>
           <Text style={styles.sectionTitle}>Patient pictures / reports ({patient.photos.length})</Text>
@@ -290,7 +337,13 @@ function Labs({ patient, labs, user, onChanged }: any) {
     if (!testName.trim() || !result.trim()) { toast("Enter lab test name and result.", "error"); return; }
     const labDateError = validateFormDate(date, { required: true, label: "Lab date", notAfter: todayIso() });
     if (labDateError) { toast(labDateError, "error"); return; }
-    if (photoUri) attachPhotoToPatient(patient.id, photoUri);
+    if (photoUri) {
+      attachPhotoToPatient(patient.id, photoUri, user);
+      // Merge existing Drive images + this one; never overwrite Drive
+      // with a local-only PDF. Failure queues with a plain message.
+      void uploadMergedPatientImagePdf(patient.id).catch((e: any) =>
+        toast("Lab image saved on this phone. Drive PDF upload is waiting: " + String(e?.message || e), "info"));
+    }
     addLabReport({ patient, testName, result, unit, referenceRange: range, labDate: date, photoAdded: !!photoUri, penStrokes: pen, user } as any); setPen([]);
     setTestName(""); setResult(""); setUnit(""); setRange(""); setPhotoUri("");
     toast("Lab report saved in patient file.", "success");
@@ -696,13 +749,17 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
       const allUris = [...(isNew ? [] : (Array.isArray(page.payload.imageUris) ? page.payload.imageUris : [])), ...extraImages].filter((u: string) => !deletedImages.includes(u));
       const indexes: number[] = [];
       for (const uri of allUris) {
-        attachPhotoToPatient(patient.id, uri);
+        attachPhotoToPatient(patient.id, uri, user);
         const idx = (patient.photos || []).indexOf(uri);
         indexes.push(idx >= 0 ? idx : (patient.photos || []).length + indexes.length);
       }
       // Handwriting only is saved/shown: typed draft already became strokes.
       if (isNew) addNotePage({ patient, title: noteCategoryLabel(noteCategory), text: typeStyle === "letters" ? draft.trim() : "", penStrokes: flushedPen, imageUris: allUris, imageIndexes: indexes, typeStyle, startLine, noteCategory, operationNoteDone: markOperationDone, nextFollowUpDate: noteCategory === "followup" ? nextFollowUpDate.trim() : "", user });
       else updateNotePage({ id: page.id, title: noteCategoryLabel(noteCategory), text: typeStyle === "letters" ? draft.trim() : "", penStrokes: flushedPen, imageUris: allUris, imageIndexes: indexes, typeStyle, startLine, noteCategory, operationNoteDone: markOperationDone, nextFollowUpDate: noteCategory === "followup" ? nextFollowUpDate.trim() : "", user });
+      if (extraImages.length) {
+        void uploadMergedPatientImagePdf(patient.id).catch((e: any) =>
+          toast("Note image saved on this phone. Drive PDF upload is waiting: " + String(e?.message || e), "info"));
+      }
       toast("Note page saved.", "success"); setFullOpen(false);
       setExtraImages([]); setDeletedImages([]); setMode("read");
       if (isNew) { setPen([]); penRef.current = []; resetHandwritingAdjust(); setDraft(""); setStartLine(0); setSelectedLine(0); setTypeStyle("letters"); setNextFollowUpDate(""); basePenRef.current = []; }
