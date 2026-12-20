@@ -3,6 +3,8 @@ name: Build iOS Simulator App
 on:
   workflow_dispatch:
   push:
+    branches: [main, "feat/ios-parity-supabase-20261221"]
+  pull_request:
     branches: [main]
 
 permissions:
