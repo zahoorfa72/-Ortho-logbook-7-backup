@@ -1548,7 +1548,6 @@ export function stopOrthoCloudSync() {
   runningWorkspace = "";
   currentDeviceId = "";
   currentUserId = "";
-  permissionSignature = "";
   registeredDeviceKey = "";
   // A restart must not inherit a stale failure count: one failure before
   // the restart plus one after it used to flip the phone offline.
