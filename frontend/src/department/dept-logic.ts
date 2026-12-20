@@ -172,7 +172,8 @@ export function fitHandwritingToLinedPage(strokes: Stroke[], lineHeight: number,
     const last = words[words.length - 1];
     if (last) {
       const lastCenterY = (last.minY + last.maxY) / 2;
-      if (Math.abs(centerY - lastCenterY) <= safeLine * 1.35 && item.minX - last.maxX <= wordGap) {
+      if (Math.abs(centerY - lastCenterY) <= safeLine * 1.35
+        && item.minX >= last.minX - wordGap && item.minX - last.maxX <= wordGap) {
         last.items.push(item);
         last.minX = Math.min(last.minX, item.minX); last.maxX = Math.max(last.maxX, item.maxX);
         last.minY = Math.min(last.minY, item.minY); last.maxY = Math.max(last.maxY, item.maxY);
