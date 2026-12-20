@@ -17,7 +17,7 @@ import { SideMenu, SideMenuButton } from "@/src/components/SideMenu";
 import { EmptyState } from "@/src/components/EmptyState";
 import { useToast } from "@/src/components/toast";
 import { fontFamily, fontSize, makeStyles, radius, spacing, useTheme } from "@/src/theme";
-import { canAddNotePage, canDeleteHistoryRecord, canEditNotePage, clampPageIndex, mapFingerPoint, notePageIndexAfterSave, pageIndexFromSwipe, textToHandwritingStrokes, fitHandwritingToLinedPage, eraseStrokesNear, noteStartLineY, followUpHasContent, qrPayload, REVIEW_TYPES, dosageIsActive, validateFormDate, todayIso, DC_CARD_SIZES, emailStatusLabel, NOTE_CATEGORIES, noteCategoryForRecord, noteCategoryForSection, noteCategoryLabel, filterNotePagesByCategory, operationNoteUndone, noteTypingLineIndex, notePaperScrollOffset, type NoteCategory, type DcCardSize, type Stroke } from "@/src/department/dept-logic";
+import { canAddNotePage, canDeleteHistoryRecord, canEditNotePage, clampPageIndex, mapFingerPoint, notePageIndexAfterSave, pageIndexFromSwipe, textToHandwritingStrokes, eraseStrokesNear, noteStartLineY, followUpHasContent, qrPayload, REVIEW_TYPES, dosageIsActive, validateFormDate, todayIso, DC_CARD_SIZES, emailStatusLabel, NOTE_CATEGORIES, noteCategoryForRecord, noteCategoryForSection, noteCategoryLabel, filterNotePagesByCategory, operationNoteUndone, noteTypingLineIndex, notePaperScrollOffset, autoAdjustHandwriting, handwritingCursorAfterExisting, type HandwritingCursor, type NoteCategory, type DcCardSize, type Stroke } from "@/src/department/dept-logic";
 import { PenField, StrokeView } from "@/src/components/PenPad";
 import { VoiceNoteButton } from "@/src/components/VoiceNoteButton";
 import { REVIEW_QUICK_REPLIES, reviewQuickReplyText, templatesForCategory, templateText, VOICE_LANGUAGES, type NoteTemplate, type VoiceLanguageId } from "@/src/department/doctor-tools";
@@ -475,7 +475,61 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
   const paperViewportH = fullOpen ? fullViewportH : NOTE_PAGE_H;
   const paperViewportHRef = useRef(pageH);
   const dimsRef = useRef({ width: pageW, height: pageH }); dimsRef.current = { width: pageW, height: pageH };
-  const openFull = (m: "read" | "pen" | "type" | "eraser") => { if (m === "type") basePenRef.current = pen; setMode(m); setFullOpen(true); };
+  // Handwriting auto-adjust: pending strokes (written since the last
+  // adjust) stay exactly where the finger writes; when the word/sentence
+  // is complete (short pause after pen lift, Save, mode switch or close)
+  // they are set same-size on the selected/upper ruled line, word-by-word
+  // and line-by-line. Adjusted/pre-existing strokes never move again.
+  const penRef = useRef<Stroke[]>(initialPen); penRef.current = pen;
+  const lineHRef = useRef(lineH); lineHRef.current = lineH;
+  const selectedLineRef = useRef(0);
+  const pendingPenRef = useRef(0);
+  const adjustCursorRef = useRef<HandwritingCursor | null>(null);
+  const adjustTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cancelAdjustTimer = () => { if (adjustTimerRef.current) { clearTimeout(adjustTimerRef.current); adjustTimerRef.current = null; } };
+  useEffect(() => cancelAdjustTimer, []);
+  const flushHandwritingAdjust = (): Stroke[] => {
+    cancelAdjustTimer();
+    const current = penRef.current;
+    const count = Math.min(pendingPenRef.current, current.length);
+    pendingPenRef.current = 0;
+    if (!count) return current;
+    const existing = current.slice(0, -count);
+    const { width, height } = dimsRef.current;
+    const page = { pageWidthPx: width, pageHeightPx: height, lineHeightPx: lineHRef.current };
+    const start = adjustCursorRef.current
+      ?? handwritingCursorAfterExisting(existing, { ...page, line: selectedLineRef.current });
+    const result = autoAdjustHandwriting(current.slice(-count),
+      { ...page, startLine: start.line, startXPx: start.xPx });
+    const next = [...existing, ...result.strokes];
+    adjustCursorRef.current = result.cursor;
+    penRef.current = next; setPen(next);
+    return next;
+  };
+  const scheduleHandwritingAdjust = () => {
+    cancelAdjustTimer();
+    if (!pendingPenRef.current) return;
+    adjustTimerRef.current = setTimeout(() => { adjustTimerRef.current = null; flushHandwritingAdjust(); }, 1100);
+  };
+  const resetHandwritingAdjust = () => { cancelAdjustTimer(); pendingPenRef.current = 0; adjustCursorRef.current = null; };
+  const undoStroke = () => {
+    cancelAdjustTimer();
+    const current = penRef.current;
+    if (!current.length) return;
+    const next = current.slice(0, -1);
+    if (pendingPenRef.current > 0) {
+      pendingPenRef.current -= 1;
+      if (pendingPenRef.current > 0) scheduleHandwritingAdjust();
+    } else if (adjustCursorRef.current) {
+      // Step the cursor back to after the remaining ink on that line, so
+      // the next word does not leave a huge gap.
+      const { width, height } = dimsRef.current;
+      adjustCursorRef.current = handwritingCursorAfterExisting(next,
+        { pageWidthPx: width, pageHeightPx: height, lineHeightPx: lineHRef.current, line: adjustCursorRef.current.line });
+    }
+    penRef.current = next; setPen(next);
+  };
+  const openFull = (m: "read" | "pen" | "type" | "eraser") => { const flushed = flushHandwritingAdjust(); if (m === "type") basePenRef.current = flushed; setMode(m); setFullOpen(true); };
   // Default is Only type letters: opening a new/blank page needs no
   // selection, tap a line and type there. A saved handwriting page keeps
   // its saved style so its strokes/text are not duplicated or lost.
@@ -487,8 +541,12 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
   const [startLine, setStartLine] = useState<number>(Number(page?.payload?.startLine || 0));
   const [draft, setDraft] = useState(page?.payload?.typeStyle === "letters" ? String(page.payload.text || "") : "");
   const [selectedLine, setSelectedLine] = useState<number>(Number(page?.payload?.startLine || 0));
+  selectedLineRef.current = selectedLine;
   const selectLine = (line: number) => {
     const next = Math.max(0, Math.min(Math.max(9, contentLines - 1), line));
+    // Selecting a line only chooses where NEW handwriting adjusts to;
+    // written text/strokes never move (standing rule).
+    if (next !== selectedLineRef.current) { flushHandwritingAdjust(); adjustCursorRef.current = null; }
     setSelectedLine(next);
     if (!draft.trim() && !pen.length) setStartLine(next);
   };
@@ -533,6 +591,9 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
 
   // Keyboard typing converts LIVE to cursive handwriting on the same page.
   const onDraftChange = (value: string, forceStyle?: "hand" | "letters") => {
+    // Type-to-handwriting strokes are already set on the lines: they are
+    // never pending and never re-adjusted/moved.
+    resetHandwritingAdjust();
     setDraft(value);
     const base = basePenRef.current;
     // Forced letters (voice/template insert): never also convert to
@@ -543,7 +604,7 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
       : [];
     setPen([...base, ...converted]);
   };
-  const finishTyping = () => { basePenRef.current = pen; if (typeStyle === "hand") setDraft(""); setMode("read"); };
+  const finishTyping = () => { basePenRef.current = penRef.current; if (typeStyle === "hand") setDraft(""); setMode("read"); };
   // Templates + voice feed the same draft, so type-to-handwriting and
   // Only-type-letters both work with dictated / templated text.
   const insertTextIntoNote = (text: string) => {
@@ -551,7 +612,7 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
     // Voice record -> typed letters on the note line (Only type letters),
     // never handwriting strokes, even on a page saved as handwriting.
     setTypeStyle("letters");
-    if (mode !== "type") { basePenRef.current = pen; setMode("type"); }
+    if (mode !== "type") { basePenRef.current = flushHandwritingAdjust(); setMode("type"); }
     onDraftChange(draft.trim() ? `${draft.trim()}\n${text.trim()}` : text.trim(), "letters");
   };
   // Live voice: words type directly on the selected page line, once.
@@ -559,7 +620,7 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
   const voiceStart = () => {
     voiceBaseRef.current = draft.trim();
     setTypeStyle("letters");
-    if (mode !== "type") { basePenRef.current = pen; setMode("type"); }
+    if (mode !== "type") { basePenRef.current = flushHandwritingAdjust(); setMode("type"); }
   };
   const voiceLive = (text: string) => {
     const base = voiceBaseRef.current;
@@ -589,6 +650,7 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
     onMoveShouldSetPanResponder: () => modeRef.current === "pen" || modeRef.current === "eraser",
     onPanResponderGrant: (event) => {
       measurePaper();
+      cancelAdjustTimer();
       onWritingChange?.(true);
       const tp = touchPoint(event);
       const anchor = {
@@ -596,8 +658,8 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
         y: Math.max(0.005, Math.min(0.995, tp.y / dimsRef.current.height)),
       };
       gestureRef.current = { fx: tp.x, fy: tp.y, ax: anchor.x, ay: anchor.y };
-      if (modeRef.current === "eraser") setPen((prev) => eraseStrokesNear(prev, anchor));
-      else setPen((prev) => [...prev, [anchor]]);
+      if (modeRef.current === "eraser") { resetHandwritingAdjust(); setPen((prev) => eraseStrokesNear(prev, anchor)); }
+      else { pendingPenRef.current += 1; setPen((prev) => [...prev, [anchor]]); }
     },
     onPanResponderMove: (event) => {
       if (modeRef.current === "eraser") { const tp2 = touchPoint(event); setPen((prev) => eraseStrokesNear(prev, { x: tp2.x / Math.max(1, dimsRef.current.width), y: tp2.y / dimsRef.current.height })); return; }
@@ -612,13 +674,16 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
         return [...prev.slice(0, -1), [...last, point]];
       });
     },
-    onPanResponderRelease: () => { gestureRef.current = null; onWritingChange?.(false); },
-    onPanResponderTerminate: () => { gestureRef.current = null; onWritingChange?.(false); },
+    // Word/sentence complete = pen lifted + short pause (writing again
+    // cancels it): pending handwriting auto-adjusts onto the lines.
+    onPanResponderRelease: () => { gestureRef.current = null; onWritingChange?.(false); if (modeRef.current === "pen") scheduleHandwritingAdjust(); },
+    onPanResponderTerminate: () => { gestureRef.current = null; onWritingChange?.(false); if (modeRef.current === "pen") scheduleHandwritingAdjust(); },
     onPanResponderTerminationRequest: () => false,
   }), [onWritingChange]);
 
   const save = () => {
     if (!editable || !dirty) return;
+    const flushedPen = flushHandwritingAdjust();
     if (noteCategory === "followup" && nextFollowUpDate.trim()) {
       const dateError = validateFormDate(nextFollowUpDate, { label: "Next follow-up date", notBefore: todayIso() });
       if (dateError) { toast(dateError, "error"); return; }
@@ -632,12 +697,12 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
         indexes.push(idx >= 0 ? idx : (patient.photos || []).length + indexes.length);
       }
       // Handwriting only is saved/shown: typed draft already became strokes.
-      if (isNew) addNotePage({ patient, title: noteCategoryLabel(noteCategory), text: typeStyle === "letters" ? draft.trim() : "", penStrokes: pen, imageUris: allUris, imageIndexes: indexes, typeStyle, startLine, noteCategory, operationNoteDone: markOperationDone, nextFollowUpDate: noteCategory === "followup" ? nextFollowUpDate.trim() : "", user });
-      else updateNotePage({ id: page.id, title: noteCategoryLabel(noteCategory), text: typeStyle === "letters" ? draft.trim() : "", penStrokes: pen, imageUris: allUris, imageIndexes: indexes, typeStyle, startLine, noteCategory, operationNoteDone: markOperationDone, nextFollowUpDate: noteCategory === "followup" ? nextFollowUpDate.trim() : "", user });
+      if (isNew) addNotePage({ patient, title: noteCategoryLabel(noteCategory), text: typeStyle === "letters" ? draft.trim() : "", penStrokes: flushedPen, imageUris: allUris, imageIndexes: indexes, typeStyle, startLine, noteCategory, operationNoteDone: markOperationDone, nextFollowUpDate: noteCategory === "followup" ? nextFollowUpDate.trim() : "", user });
+      else updateNotePage({ id: page.id, title: noteCategoryLabel(noteCategory), text: typeStyle === "letters" ? draft.trim() : "", penStrokes: flushedPen, imageUris: allUris, imageIndexes: indexes, typeStyle, startLine, noteCategory, operationNoteDone: markOperationDone, nextFollowUpDate: noteCategory === "followup" ? nextFollowUpDate.trim() : "", user });
       toast("Note page saved.", "success"); setFullOpen(false);
       setExtraImages([]); setDeletedImages([]); setMode("read");
-      if (isNew) { setPen([]); setDraft(""); setStartLine(0); setSelectedLine(0); setTypeStyle("letters"); setNextFollowUpDate(""); basePenRef.current = []; }
-      else { if (typeStyle === "hand") setDraft(""); basePenRef.current = pen; }
+      if (isNew) { setPen([]); penRef.current = []; resetHandwritingAdjust(); setDraft(""); setStartLine(0); setSelectedLine(0); setTypeStyle("letters"); setNextFollowUpDate(""); basePenRef.current = []; }
+      else { if (typeStyle === "hand") setDraft(""); basePenRef.current = flushedPen; }
       onChanged();
     } catch (e: any) { toast(String(e?.message || "Note page could not be saved."), "error"); }
   };
@@ -664,7 +729,7 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
       : { gap: spacing.sm }} testID={isNew ? "note-page-new" : "note-page-lined"}>
       {fullOpen && (
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 10, paddingTop: 6 }} testID="note-fullscreen-header">
-          <Pressable testID="note-fullscreen-close" accessibilityLabel="Close full screen writing" onPress={() => { setFullOpen(false); setMode("read"); }}
+          <Pressable testID="note-fullscreen-close" accessibilityLabel="Close full screen writing" onPress={() => { flushHandwritingAdjust(); setFullOpen(false); setMode("read"); }}
             style={{ padding: 7, borderRadius: 18, backgroundColor: "transparent" }}>
             <Ionicons name="close" size={26} color="#1E2A22" />
           </Pressable>
@@ -729,7 +794,7 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
               // Direct letter typing: tap a line, page opens with Only
               // type letters already selected, no selection needed.
               if (!fullOpen) openFull(editable ? "type" : "read");
-              else if (editable && mode === "read") { basePenRef.current = pen; setMode("type"); }
+              else if (editable && mode === "read") { basePenRef.current = flushHandwritingAdjust(); setMode("type"); }
             }}
             {...pan.panHandlers}>
             {Array.from({ length: contentLines }).map((_, i) => (
@@ -737,7 +802,7 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
             ))}
             <View pointerEvents="none" style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: 0 }}>
               <View pointerEvents="none" style={{ position: "absolute", left: 34, top: 0, bottom: 0, width: 1, backgroundColor: "#F0C4C4" }} />
-              <StrokeView strokes={fitHandwritingToLinedPage(pen, lineH / Math.max(1, pageH))} width={pageW} height={pageH} fill color="#1D4ED8" />
+              <StrokeView strokes={pen} width={pageW} height={pageH} fill color="#1D4ED8" />
             </View>
             {/* Typed text shows ONCE: while typing, the on-paper input
                 below is the only copy (no duplicate box under the page);
@@ -836,11 +901,11 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
           )}
           {/* Mockup row 1: type mode + Template + mic, inside the page */}
           <View testID="note-inside-options" style={{ flexDirection: "row", gap: 6, alignItems: "center" }}>
-            <Pressable testID="note-type-hand" onPress={() => { setTypeStyle("hand"); if (mode !== "type") { basePenRef.current = pen; setMode("type"); } const base = basePenRef.current; setPen(draft.trim() ? [...base, ...textToHandwritingStrokes(draft, userKey, { startY: noteStartLineY(startLine) })] : base); }}
+            <Pressable testID="note-type-hand" onPress={() => { setTypeStyle("hand"); if (mode !== "type") { basePenRef.current = flushHandwritingAdjust(); setMode("type"); } const base = basePenRef.current; setPen(draft.trim() ? [...base, ...textToHandwritingStrokes(draft, userKey, { startY: noteStartLineY(startLine) })] : base); }}
               style={{ flex: 1.25, minHeight: 42, borderRadius: 10, borderWidth: 1, borderColor: "#C9D4CC", justifyContent: "center", paddingHorizontal: 8, backgroundColor: typeStyle === "hand" ? "#2F5D46" : "#FFFDF4" }}>
               <Text numberOfLines={1} style={{ color: typeStyle === "hand" ? "#fff" : "#2F5D46", fontSize: 12, fontWeight: "600" }}>✎ Type to handwriting</Text>
             </Pressable>
-            <Pressable testID="note-type-letters" onPress={() => { setTypeStyle("letters"); setPen(basePenRef.current); if (mode !== "type") { basePenRef.current = pen; setMode("type"); } }}
+            <Pressable testID="note-type-letters" onPress={() => { setTypeStyle("letters"); if (mode !== "type") { basePenRef.current = flushHandwritingAdjust(); setMode("type"); } setPen(basePenRef.current); }}
               style={{ flex: 1.1, minHeight: 42, borderRadius: 10, justifyContent: "center", paddingHorizontal: 8, backgroundColor: typeStyle === "letters" ? "#2F5D46" : "#E7EFE8" }}>
               <Text numberOfLines={1} style={{ color: typeStyle === "letters" ? "#fff" : "#2F5D46", fontSize: 12, fontWeight: "700" }}>{typeStyle === "letters" ? "✓ " : ""}Only type letters</Text>
             </Pressable>
@@ -871,9 +936,9 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
             </View>
             <View style={{ flex: 1 }} />
             {([
-              { id: "note-page-pen-mode", label: "Pen", icon: "pencil-outline", active: mode === "pen", onPress: () => setMode(mode === "pen" ? "read" : "pen") },
-              { id: "note-page-type-mode", label: "Grid", icon: "grid-outline", active: mode === "type", onPress: () => { if (mode === "type") finishTyping(); else { basePenRef.current = pen; setMode("type"); } } },
-              { id: "note-page-eraser", label: "Eraser", icon: "bandage-outline", active: mode === "eraser", onPress: () => setMode(mode === "eraser" ? "read" : "eraser") },
+              { id: "note-page-pen-mode", label: "Pen", icon: "pencil-outline", active: mode === "pen", onPress: () => { if (mode === "pen") flushHandwritingAdjust(); setMode(mode === "pen" ? "read" : "pen"); } },
+              { id: "note-page-type-mode", label: "Grid", icon: "grid-outline", active: mode === "type", onPress: () => { if (mode === "type") finishTyping(); else { basePenRef.current = flushHandwritingAdjust(); setMode("type"); } } },
+              { id: "note-page-eraser", label: "Eraser", icon: "bandage-outline", active: mode === "eraser", onPress: () => { if (mode !== "eraser") flushHandwritingAdjust(); setMode(mode === "eraser" ? "read" : "eraser"); } },
               { id: "note-page-add-image", label: "Image", icon: "image-outline", active: false, onPress: pickImage },
             ] as const).map((b) => (
               <Pressable key={b.id} testID={b.id} accessibilityLabel={b.label} onPress={b.onPress} style={{ alignItems: "center", gap: 1 }}>
@@ -884,7 +949,7 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
               </Pressable>
             ))}
             {mode === "pen" && pen.length > 0 && (
-              <Pressable testID="note-page-undo" accessibilityLabel="Undo last stroke" onPress={() => setPen((prev) => prev.slice(0, -1))} style={{ alignItems: "center", gap: 1 }}>
+              <Pressable testID="note-page-undo" accessibilityLabel="Undo last stroke" onPress={undoStroke} style={{ alignItems: "center", gap: 1 }}>
                 <View style={{ width: 40, height: 40, borderRadius: 20, borderWidth: 1, borderColor: "#C9D4CC", alignItems: "center", justifyContent: "center", backgroundColor: "#FFFDF4" }}>
                   <Ionicons name="arrow-undo-outline" size={19} color="#2F5D46" />
                 </View>
@@ -984,7 +1049,7 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
           </Pressable>
           {mode === "pen" && pen.length > 0 && (
             <Pressable testID="note-page-undo" accessibilityLabel="Undo last stroke" style={iconBtn(false)}
-              onPress={() => setPen((prev) => prev.slice(0, -1))}>
+              onPress={undoStroke}>
               <Ionicons name="arrow-undo-outline" size={24} color="#2F5D46" />
             </Pressable>
           )}

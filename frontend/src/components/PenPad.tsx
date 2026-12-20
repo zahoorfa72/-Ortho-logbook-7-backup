@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Modal, PanResponder, Pressable, Text, TextInput, View, useWindowDimensions } from "react-native";
 import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -6,7 +6,7 @@ import Ionicons from "@react-native-vector-icons/ionicons";
 
 import { PrimaryButton } from "@/src/components/PrimaryButton";
 import { fontFamily, fontSize, makeStyles, radius, spacing, useTheme } from "@/src/theme";
-import { eraseStrokesNear, filterStrokePoints, mapFingerPoint, penRenderBox, strokeSegmentGeometry, textToHandwritingStrokes, type Stroke } from "@/src/department/dept-logic";
+import { autoAdjustHandwriting, eraseStrokesNear, filterStrokePoints, handwritingCursorAfterExisting, mapFingerPoint, penRenderBox, strokeSegmentGeometry, textToHandwritingStrokes, type HandwritingCursor, type Stroke } from "@/src/department/dept-logic";
 import { penStrokesToText } from "@/src/department/pen-ocr";
 import { useAuth } from "@/src/auth/AuthContext";
 
@@ -88,6 +88,56 @@ export function PenPadModal({ visible, title, initial, onDone, onClose, onText }
   const [writing, setWriting] = useState(false);
   const [tool, setTool] = useState<"pen" | "eraser">("pen");
   const toolRef = useRef(tool); toolRef.current = tool;
+  // Handwriting auto-adjust (same as note page): pending strokes stay
+  // where the finger writes; on word/sentence completion (short pause
+  // after pen lift, Done, tool switch or close) they set same-size on
+  // the upper ruled line, word-by-word and line-by-line. Adjusted and
+  // type-to-handwriting strokes never move again.
+  const strokesRef = useRef<Stroke[]>(initial || []); strokesRef.current = strokes;
+  const pendingPenRef = useRef(0);
+  const adjustCursorRef = useRef<HandwritingCursor | null>(null);
+  const adjustTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cancelAdjustTimer = () => { if (adjustTimerRef.current) { clearTimeout(adjustTimerRef.current); adjustTimerRef.current = null; } };
+  useEffect(() => cancelAdjustTimer, []);
+  const flushHandwritingAdjust = (): Stroke[] => {
+    cancelAdjustTimer();
+    const current = strokesRef.current;
+    const count = Math.min(pendingPenRef.current, current.length);
+    pendingPenRef.current = 0;
+    if (!count) return current;
+    const existing = current.slice(0, -count);
+    const b = boxRef.current;
+    const page = { pageWidthPx: b.width, pageHeightPx: b.height, lineHeightPx: b.height / 10 };
+    const start = adjustCursorRef.current
+      ?? handwritingCursorAfterExisting(existing, { ...page, line: 0 });
+    const result = autoAdjustHandwriting(current.slice(-count),
+      { ...page, startLine: start.line, startXPx: start.xPx });
+    const next = [...existing, ...result.strokes];
+    adjustCursorRef.current = result.cursor;
+    strokesRef.current = next; setStrokes(next);
+    return next;
+  };
+  const scheduleHandwritingAdjust = () => {
+    cancelAdjustTimer();
+    if (!pendingPenRef.current) return;
+    adjustTimerRef.current = setTimeout(() => { adjustTimerRef.current = null; flushHandwritingAdjust(); }, 1100);
+  };
+  const resetHandwritingAdjust = () => { cancelAdjustTimer(); pendingPenRef.current = 0; adjustCursorRef.current = null; };
+  const undoStroke = () => {
+    cancelAdjustTimer();
+    const current = strokesRef.current;
+    if (!current.length) return;
+    const next = current.slice(0, -1);
+    if (pendingPenRef.current > 0) {
+      pendingPenRef.current -= 1;
+      if (pendingPenRef.current > 0) scheduleHandwritingAdjust();
+    } else if (adjustCursorRef.current) {
+      const b = boxRef.current;
+      adjustCursorRef.current = handwritingCursorAfterExisting(next,
+        { pageWidthPx: b.width, pageHeightPx: b.height, lineHeightPx: b.height / 10, line: adjustCursorRef.current.line });
+    }
+    strokesRef.current = next; setStrokes(next);
+  };
   // Same lined paper as note pages, full mobile screen height.
   const canvasH = Math.max(420, height - insets.top - insets.bottom - 300);
   const measureCanvas = () => {
@@ -114,13 +164,14 @@ export function PenPadModal({ visible, title, initial, onDone, onClose, onText }
     onMoveShouldSetPanResponder: () => true,
     onPanResponderGrant: (event) => {
       measureCanvas();
+      cancelAdjustTimer();
       setWriting(true);
       const b = boxRef.current;
       const tp = touchPoint(event);
       const anchor = { x: Math.max(0.005, Math.min(0.995, tp.x / Math.max(1, b.width))), y: Math.max(0.005, Math.min(0.995, tp.y / Math.max(1, b.height))) };
       gesture.current = { fx: tp.x, fy: tp.y, ax: anchor.x, ay: anchor.y };
-      if (toolRef.current === "eraser") setStrokes((prev) => eraseStrokesNear(prev, anchor));
-      else setStrokes((prev) => [...prev, [anchor]]);
+      if (toolRef.current === "eraser") { resetHandwritingAdjust(); setStrokes((prev) => eraseStrokesNear(prev, anchor)); }
+      else { pendingPenRef.current += 1; setStrokes((prev) => [...prev, [anchor]]); }
     },
     onPanResponderMove: (event) => {
       if (toolRef.current === "eraser") { const tp2 = touchPoint(event); setStrokes((prev) => eraseStrokesNear(prev, { x: tp2.x / Math.max(1, boxRef.current.width), y: tp2.y / Math.max(1, boxRef.current.height) })); return; }
@@ -134,23 +185,23 @@ export function PenPadModal({ visible, title, initial, onDone, onClose, onText }
         return [...prev.slice(0, -1), [...last, point]];
       });
     },
-    onPanResponderRelease: () => { gesture.current = null; setWriting(false); },
-    onPanResponderTerminate: () => { gesture.current = null; setWriting(false); },
+    onPanResponderRelease: () => { gesture.current = null; setWriting(false); if (toolRef.current === "pen") scheduleHandwritingAdjust(); },
+    onPanResponderTerminate: () => { gesture.current = null; setWriting(false); if (toolRef.current === "pen") scheduleHandwritingAdjust(); },
     onPanResponderTerminationRequest: () => false,
   }), []);
 
   const iconBtn = (active: boolean) => ({ padding: 6, borderRadius: 15, backgroundColor: active ? "#DCE9DE" : "#E7EFE8" });
   const today = new Date().toISOString().slice(0, 10);
   return (
-    <Modal visible={visible} animationType="slide" onRequestClose={onClose} statusBarTranslucent>
+    <Modal visible={visible} animationType="slide" onRequestClose={() => { flushHandwritingAdjust(); onClose(); }} statusBarTranslucent>
       <KeyboardAwareScrollView bottomOffset={90} extraKeyboardSpace={16} scrollEnabled={!writing} keyboardShouldPersistTaps="handled" contentContainerStyle={[styles.page, { paddingTop: insets.top + spacing.md, paddingBottom: insets.bottom + spacing.lg }]}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }} testID="penpad-fullscreen-header">
-          <Pressable testID="penpad-close" accessibilityLabel="Close full screen writing" onPress={onClose} style={iconBtn(false)}>
+          <Pressable testID="penpad-close" accessibilityLabel="Close full screen writing" onPress={() => { flushHandwritingAdjust(); onClose(); }} style={iconBtn(false)}>
             <Ionicons name="close" size={20} color="#2F5D46" />
           </Pressable>
           <Text style={[styles.title, { flex: 1 }]}>{title}</Text>
           <Text testID="penpad-author-corner" style={{ fontSize: 11, color: "#2F5D46", fontWeight: "600" }}>{user?.name || "Doctor"} · {today}</Text>
-          <Pressable testID="penpad-done" accessibilityLabel="Save pen writing" onPress={() => onDone(strokes)}
+          <Pressable testID="penpad-done" accessibilityLabel="Save pen writing" onPress={() => onDone(flushHandwritingAdjust())}
             style={{ padding: 8, borderRadius: 18, backgroundColor: "#2F5D46" }}>
             <Ionicons name="checkmark" size={22} color="#fff" />
           </Pressable>
@@ -169,17 +220,17 @@ export function PenPadModal({ visible, title, initial, onDone, onClose, onText }
           <StrokeView strokes={strokes} width={box.width} height={box.height} fill color="#1D4ED8" />
         </View>
         <View style={{ flexDirection: "row", gap: 4, alignItems: "center" }} testID="penpad-toolbar">
-          <Pressable testID="penpad-pen" accessibilityLabel="Pen" style={iconBtn(tool === "pen")} onPress={() => setTool("pen")}>
+          <Pressable testID="penpad-pen" accessibilityLabel="Pen" style={iconBtn(tool === "pen")} onPress={() => { flushHandwritingAdjust(); setTool("pen"); }}>
             <Ionicons name="create-outline" size={20} color="#2F5D46" /></Pressable>
-          <Pressable testID="penpad-eraser" accessibilityLabel="Eraser" style={iconBtn(tool === "eraser")} onPress={() => setTool("eraser")}>
+          <Pressable testID="penpad-eraser" accessibilityLabel="Eraser" style={iconBtn(tool === "eraser")} onPress={() => { flushHandwritingAdjust(); setTool("eraser"); }}>
             <Ionicons name="bandage-outline" size={20} color="#2F5D46" /></Pressable>
-          <Pressable testID="penpad-undo" accessibilityLabel="Undo last stroke" style={iconBtn(false)} onPress={() => setStrokes((p) => p.slice(0, -1))}>
+          <Pressable testID="penpad-undo" accessibilityLabel="Undo last stroke" style={iconBtn(false)} onPress={undoStroke}>
             <Ionicons name="arrow-undo-outline" size={20} color="#2F5D46" /></Pressable>
-          <Pressable testID="penpad-clear" accessibilityLabel="Clear page" style={iconBtn(false)} onPress={() => setStrokes([])}>
+          <Pressable testID="penpad-clear" accessibilityLabel="Clear page" style={iconBtn(false)} onPress={() => { resetHandwritingAdjust(); strokesRef.current = []; setStrokes([]); }}>
             <Ionicons name="trash-outline" size={20} color="#2F5D46" /></Pressable>
           <Pressable testID="penpad-pen-to-type" accessibilityLabel="Convert pen to type" style={iconBtn(false)} onPress={async () => {
             setConverting(true); setConvertError("");
-            try { const text = await penStrokesToText(strokes.map((st) => filterStrokePoints(st))); setConverted(text); onText?.(text); }
+            try { const text = await penStrokesToText(flushHandwritingAdjust().map((st) => filterStrokePoints(st))); setConverted(text); onText?.(text); }
             catch (e: any) { setConvertError(String(e?.message || "Could not read handwriting.")); }
             finally { setConverting(false); }
           }}>
@@ -191,7 +242,9 @@ export function PenPadModal({ visible, title, initial, onDone, onClose, onText }
           <TextInput value={typed} onChangeText={setTyped} placeholder="Type here — becomes handwriting…" placeholderTextColor="#6B7A6E" style={[styles.typeBox, { flex: 1 }]} />
           <Pressable testID="penpad-type-to-hand" accessibilityLabel="Convert type to my handwriting" style={iconBtn(false)} onPress={() => {
             if (!typed.trim()) { setConvertError("Type text first, then convert to handwriting."); return; }
-            setStrokes(textToHandwritingStrokes(typed, user?.email || user?.id || user?.name || "user"));
+            resetHandwritingAdjust();
+            const convertedStrokes = textToHandwritingStrokes(typed, user?.email || user?.id || user?.name || "user");
+            strokesRef.current = convertedStrokes; setStrokes(convertedStrokes);
             setConverted(""); setConvertError("");
           }}>
             <Ionicons name="checkmark-done-outline" size={20} color="#2F5D46" /></Pressable>

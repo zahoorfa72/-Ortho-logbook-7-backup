@@ -139,48 +139,6 @@ export function isToday(dateIso: string | null | undefined, now: Date = new Date
 // ---------------------------------------------------------- professional upgrade
 export type Stroke = { x: number; y: number }[];
 
-/**
- * Display-only line fitting for freehand note ink. Strokes are grouped by
- * their original ruled line, then uniformly scaled around their own centre
- * so tall handwriting fits within that line. The original stroke data is
- * never mutated: pen shape, relative proportions and saved coordinates stay
- * intact, and only the rendered copy is adjusted.
- */
-export function fitHandwritingToLinedPage(strokes: Stroke[], lineHeight: number): Stroke[] {
-  const safeLineHeight = Math.max(0.025, Number(lineHeight) || 0.1);
-  const groups = new Map<number, { indexes: number[]; minX: number; maxX: number; minY: number; maxY: number }>();
-  (strokes || []).forEach((stroke, index) => {
-    if (!Array.isArray(stroke) || !stroke.length) return;
-    const meanY = stroke.reduce((sum, point) => sum + point.y, 0) / stroke.length;
-    const line = Math.max(0, Math.round(meanY / safeLineHeight - 0.5));
-    const current = groups.get(line) || { indexes: [], minX: 1, maxX: 0, minY: 1, maxY: 0 };
-    current.indexes.push(index);
-    for (const point of stroke) {
-      current.minX = Math.min(current.minX, point.x);
-      current.maxX = Math.max(current.maxX, point.x);
-      current.minY = Math.min(current.minY, point.y);
-      current.maxY = Math.max(current.maxY, point.y);
-    }
-    groups.set(line, current);
-  });
-
-  const fitted = (strokes || []).map((stroke) => stroke.map((point) => ({ x: point.x, y: point.y })));
-  for (const [line, bounds] of groups) {
-    const height = Math.max(0.002, bounds.maxY - bounds.minY);
-    const scale = Math.min(1, (safeLineHeight * 0.62) / height);
-    const centerX = (bounds.minX + bounds.maxX) / 2;
-    const centerY = (bounds.minY + bounds.maxY) / 2;
-    const targetY = (line + 0.5) * safeLineHeight;
-    for (const index of bounds.indexes) {
-      fitted[index] = fitted[index].map((point) => ({
-        x: Math.max(0.002, Math.min(0.998, centerX + (point.x - centerX) * scale)),
-        y: Math.max(0.002, Math.min(0.998, targetY + (point.y - centerY) * scale)),
-      }));
-    }
-  }
-  return fitted;
-}
-
 /** Interpolate between pen points so fast writing renders a smooth line, not dots. */
 export function smoothStroke(points: Stroke, maxGap = 0.012): Stroke {
   if (points.length < 2) return points;
@@ -450,6 +408,135 @@ export function mapFingerPoint(
     x: Math.max(0.005, Math.min(0.995, anchor.x + ((touch.x - startTouch.x) / Math.max(1, box.width)) * scale)),
     y: Math.max(0.005, Math.min(0.995, anchor.y + ((touch.y - startTouch.y) / Math.max(1, box.height)) * scale)),
   };
+}
+
+// ------------------------------------------------ handwriting auto-adjust
+// Doctor/admin writes big/small/scattered with the finger; once the word
+// or sentence is complete the pending strokes are set smartly on the
+// ruled lines: every word the SAME small size fitting one line, baseline
+// on the line, word-by-word left to right, wrapping line-by-line from
+// the selected (or upper) line. Only a uniform scale + move is applied,
+// so the writing itself is never changed, squashed or stretched, and
+// already-adjusted / pre-existing strokes are never touched.
+export type HandwritingCursor = { line: number; xPx: number };
+export type HandwritingPage = {
+  pageWidthPx: number; pageHeightPx: number; lineHeightPx: number;
+  leftMarginPx?: number; rightMarginPx?: number;
+};
+
+function strokeBoxPx(stroke: Stroke, pageW: number, pageH: number) {
+  let minX = Infinity; let maxX = -Infinity; let minY = Infinity; let maxY = -Infinity;
+  for (const pt of stroke || []) {
+    const x = pt.x * pageW; const y = pt.y * pageH;
+    if (x < minX) minX = x; if (x > maxX) maxX = x;
+    if (y < minY) minY = y; if (y > maxY) maxY = y;
+  }
+  return { minX, maxX, minY, maxY };
+}
+
+/** Where new adjusted writing starts on a line that may already hold ink:
+ * after the existing ink on that line (never over it), else at the left
+ * (red) margin. Other lines' ink is ignored and never moved. */
+export function handwritingCursorAfterExisting(
+  existing: Stroke[], page: HandwritingPage & { line: number },
+): HandwritingCursor {
+  const pageW = Math.max(1, page.pageWidthPx); const pageH = Math.max(1, page.pageHeightPx);
+  const lineH = Math.max(1, page.lineHeightPx);
+  const left = page.leftMarginPx ?? 42; const right = page.rightMarginPx ?? 12;
+  const maxLine = Math.max(0, Math.floor(pageH / lineH) - 1);
+  const line = Math.max(0, Math.min(maxLine, Math.round(page.line) || 0));
+  const space = Math.max(10, lineH * 0.38);
+  let maxRight = 0;
+  for (const stroke of existing || []) {
+    if (!stroke?.length) continue;
+    const b = strokeBoxPx(stroke, pageW, pageH);
+    // Ink belonging to this ruled line: its bottom sits in (or just
+    // below, descenders) this line's band and it starts above the line.
+    if (b.maxY > line * lineH + 2 && b.maxY <= (line + 1) * lineH + lineH * 0.85
+      && b.minY < (line + 1) * lineH && b.maxX > left) {
+      maxRight = Math.max(maxRight, b.maxX);
+    }
+  }
+  if (!maxRight) return { line, xPx: left };
+  const xPx = maxRight + space;
+  if (xPx > pageW - right - 40 && line < maxLine) return { line: line + 1, xPx: left };
+  return { line, xPx: Math.min(xPx, pageW - right - 8) };
+}
+
+/** Auto-adjust pending (just-written) strokes onto the ruled lines.
+ * Strokes are split into words in writing order: overlapping / small-gap
+ * strokes stay one word (i-dots, t-crosses, joined letters), a clearly
+ * larger horizontal gap starts the next word, and a stroke starting far
+ * left on a lower raw line forces a line break. Each word is uniformly
+ * scaled to the same small height fitting one line (a lone dot/mark is
+ * not blown up, a very wide word shrinks to fit the line width),
+ * baseline-aligned just above its ruled line, placed left-to-right with
+ * consistent word spacing and wrapped to the next line when needed.
+ * Returns the adjusted strokes (same count/order) and the cursor where
+ * the next word continues. */
+export function autoAdjustHandwriting(
+  pending: Stroke[],
+  page: HandwritingPage & { startLine?: number; startXPx?: number },
+): { strokes: Stroke[]; cursor: HandwritingCursor; words: number } {
+  const pageW = Math.max(1, page.pageWidthPx); const pageH = Math.max(1, page.pageHeightPx);
+  const lineH = Math.max(1, page.lineHeightPx);
+  const left = page.leftMarginPx ?? 42; const right = page.rightMarginPx ?? 12;
+  const maxLine = Math.max(0, Math.floor(pageH / lineH) - 1);
+  let line = Math.max(0, Math.min(maxLine, Math.round(page.startLine || 0) || 0));
+  let cursorX = Math.max(left, Math.min(pageW - right - 8, page.startXPx ?? left));
+  const usableW = Math.max(24, pageW - left - right);
+  const wordSpace = Math.max(10, lineH * 0.38);
+  const targetH = lineH * 0.72;
+
+  type Word = { strokes: Stroke[]; minX: number; maxX: number; minY: number; maxY: number; lineBreak: boolean };
+  const words: Word[] = [];
+  for (const stroke of pending || []) {
+    if (!stroke?.length) continue;
+    const b = strokeBoxPx(stroke, pageW, pageH);
+    const cur = words[words.length - 1];
+    if (!cur) { words.push({ strokes: [stroke], ...b, lineBreak: false }); continue; }
+    const curH = Math.max(1, cur.maxY - cur.minY);
+    const bH = Math.max(1, b.maxY - b.minY);
+    const gap = b.minX - cur.maxX;
+    const centerDy = (b.minY + b.maxY) / 2 - (cur.minY + cur.maxY) / 2;
+    const lineBreak = centerDy > Math.max(lineH * 0.9, curH * 0.75)
+      && b.minX < cur.maxX - Math.max(12, curH * 0.4);
+    const wordGap = Math.max(15, Math.min(42, 0.55 * Math.max(curH, bH, lineH)));
+    const farVertical = Math.abs(centerDy) > Math.max(lineH * 1.6, curH * 1.4) && gap > 4;
+    if (lineBreak || gap > wordGap || farVertical) {
+      words.push({ strokes: [stroke], ...b, lineBreak });
+    } else {
+      cur.strokes.push(stroke);
+      cur.minX = Math.min(cur.minX, b.minX); cur.maxX = Math.max(cur.maxX, b.maxX);
+      cur.minY = Math.min(cur.minY, b.minY); cur.maxY = Math.max(cur.maxY, b.maxY);
+    }
+  }
+
+  const out: Stroke[] = [];
+  for (const word of words) {
+    const wPx = Math.max(1, word.maxX - word.minX);
+    const hPx = Math.max(1, word.maxY - word.minY);
+    // Uniform scale only (shape preserved exactly): same small height
+    // for every word, clamped so a dot is not blown up huge.
+    let scale = Math.min(targetH / hPx, 2.2);
+    if (wPx * scale > usableW) scale = usableW / wPx;
+    scale = Math.max(0.05, scale);
+    const scaledW = wPx * scale;
+    if (word.lineBreak && cursorX > left + 1 && line < maxLine) { line += 1; cursorX = left; }
+    if (cursorX + scaledW > pageW - right && cursorX > left + 1 && line < maxLine) {
+      line += 1; cursorX = left;
+    }
+    const bottom = (line + 1) * lineH - Math.max(2, lineH * 0.06);
+    for (const stroke of word.strokes) {
+      out.push(stroke.map((pt) => ({
+        x: Math.max(0.002, Math.min(0.998, (cursorX + (pt.x * pageW - word.minX) * scale) / pageW)),
+        y: Math.max(0.002, Math.min(0.998, (bottom - (word.maxY - pt.y * pageH) * scale) / pageH)),
+      })));
+    }
+    cursorX += scaledW + wordSpace;
+    if (cursorX > pageW - right && line < maxLine) { line += 1; cursorX = left; }
+  }
+  return { strokes: out, cursor: { line, xPx: cursorX }, words: words.length };
 }
 
 /** Reference pen canvas size strokes are normalized against. Rendering at
