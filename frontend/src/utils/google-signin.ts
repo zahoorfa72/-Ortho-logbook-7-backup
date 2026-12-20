@@ -47,7 +47,7 @@ async function webRequestToken(prompt: string): Promise<void> {
         reject(Object.assign(new Error(String(error?.message || "Google sign-in failed.")), { code: "SIGN_IN_CANCELLED" }));
       },
     });
-    client.requestAccessToken();
+    client.requestAccessToken({ prompt: prompt || "select_account" });
   });
   try {
     const res = await fetch("https://www.googleapis.com/oauth2/v3/userinfo", {
