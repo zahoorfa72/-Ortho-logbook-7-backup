@@ -524,6 +524,9 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
   const paperRef = useRef<View>(null);
   const originRef = useRef<{ x: number; y: number } | null>(null);
   const gestureRef = useRef<{ fx: number; fy: number; ax: number; ay: number } | null>(null);
+  const selectedLineRef = useRef(selectedLine); selectedLineRef.current = selectedLine;
+  const penRef = useRef(pen); penRef.current = pen;
+  const penStartLineRef = useRef(startLine); penStartLineRef.current = startLine;
   const modeRef = useRef(mode); modeRef.current = mode;
   const dirty = JSON.stringify(pen) !== JSON.stringify(initialPen) || extraImages.length > 0 || deletedImages.length > 0
     || markOperationDone !== (page?.payload?.operationNoteDone === true)
@@ -591,9 +594,14 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
       measurePaper();
       onWritingChange?.(true);
       const tp = touchPoint(event);
+      const chosenLine = penRef.current.length ? penStartLineRef.current : selectedLineRef.current;
+      const line = Math.max(0, Math.min(Math.max(0, contentLines - 1), Math.round(chosenLine) || 0));
+      if (!penRef.current.length) setStartLine(line);
       const anchor = {
         x: Math.max(0.005, Math.min(0.995, tp.x / Math.max(1, dimsRef.current.width))),
-        y: Math.max(0.005, Math.min(0.995, tp.y / dimsRef.current.height)),
+        // Snap the touch origin to the selected ruled baseline; relative
+        // finger movement still preserves the natural shape of each stroke.
+        y: Math.max(0.005, Math.min(0.995, ((line + 0.5) * lineH) / Math.max(1, dimsRef.current.height))),
       };
       gestureRef.current = { fx: tp.x, fy: tp.y, ax: anchor.x, ay: anchor.y };
       if (modeRef.current === "eraser") setPen((prev) => eraseStrokesNear(prev, anchor));
@@ -737,7 +745,7 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
             ))}
             <View pointerEvents="none" style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: 0 }}>
               <View pointerEvents="none" style={{ position: "absolute", left: 34, top: 0, bottom: 0, width: 1, backgroundColor: "#F0C4C4" }} />
-              <StrokeView strokes={fitHandwritingToLinedPage(pen, lineH / Math.max(1, pageH))} width={pageW} height={pageH} fill color="#1D4ED8" />
+              <StrokeView strokes={fitHandwritingToLinedPage(pen, lineH / Math.max(1, pageH), startLine)} width={pageW} height={pageH} fill color="#1D4ED8" />
             </View>
             {/* Typed text shows ONCE: while typing, the on-paper input
                 below is the only copy (no duplicate box under the page);
@@ -971,7 +979,7 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
       {editable && !fullOpen && (
         <View testID="note-inside-toolbar" style={{ flexDirection: "row", gap: 4, alignItems: "center" }}>
           <Pressable testID="note-page-pen-mode" accessibilityLabel="Write with pen on note page"
-            style={iconBtn(mode === "pen")} onPress={() => { if (!fullOpen) openFull("pen"); else setMode(mode === "pen" ? "read" : "pen"); }}>
+            style={iconBtn(mode === "pen")} onPress={() => { if (!fullOpen) openFull("pen"); else { if (mode !== "pen" && !pen.length) { penStartLineRef.current = selectedLine; setStartLine(selectedLine); } setMode(mode === "pen" ? "read" : "pen"); } }}>
             <Ionicons name="create-outline" size={20} color="#2F5D46" />
           </Pressable>
           <Pressable testID="note-page-type-mode" accessibilityLabel="Type to convert to handwriting"
