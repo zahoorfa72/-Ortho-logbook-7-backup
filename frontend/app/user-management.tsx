@@ -333,7 +333,7 @@ export default function UserManagement() {
         {cloudMembersQuery.isLoading ? <Text style={styles.meta}>Loading cloud members…</Text> : null}
         {(cloudMembersQuery.data || []).map((member) => (
           <View key={member.user_id} style={styles.card}>
-            <Text style={styles.name} numberOfLines={1}>{member.display_name || member.email}</Text>
+            <Text style={styles.name} numberOfLines={1}>{member.display_name && member.display_name.toLowerCase() !== member.email.toLowerCase() ? member.display_name : (data.find((local) => local.email.toLowerCase() === member.email.toLowerCase())?.name || member.email)}</Text>
             <Text style={styles.meta} numberOfLines={1}>{member.email}</Text>
             <View style={styles.badges}>
               <View style={[styles.badge, { backgroundColor: colors.brandTertiary }]}>
@@ -358,7 +358,7 @@ export default function UserManagement() {
                 <>
                   <Pressable
                     onPress={() => setResetTarget({
-                      id: member.user_id, email: member.email, name: member.display_name || member.email,
+                      id: member.user_id, email: member.email, name: member.display_name && member.display_name.toLowerCase() !== member.email.toLowerCase() ? member.display_name : (data.find((local) => local.email.toLowerCase() === member.email.toLowerCase())?.name || member.email),
                       role: member.role, canEditPatients: member.can_edit_patients,
                       fullAppAccess: member.full_app_access, disabled: member.active ? 0 : 1,
                     })}
@@ -450,7 +450,7 @@ export default function UserManagement() {
         {cloudInvitationsQuery.isLoading ? <Text style={styles.meta}>Loading invitations…</Text> : null}
         {(cloudInvitationsQuery.data || []).map((invitation) => (
           <View key={invitation.id} style={styles.card}>
-            <Text style={styles.name}>{invitation.email}</Text>
+            <Text style={styles.name}>{data.find((local) => local.email.toLowerCase() === invitation.email.toLowerCase())?.name || invitation.email}</Text>
             <Text style={styles.meta}>{invitation.role} · {invitation.active ? "Awaiting administrator approval" : "Invitation paused"}</Text>
             <View style={styles.actions}>
               {invitation.active ? (
@@ -536,7 +536,7 @@ export default function UserManagement() {
           <View key={u.id} style={styles.card} testID={`user-card-${u.id}`}>
             <View style={styles.cardTop}>
               <View style={{ flex: 1 }}>
-                <Text style={styles.name} numberOfLines={1}>{u.name}</Text>
+                <Text style={styles.name} numberOfLines={1}>{(() => { const cloudName = cloudMembersQuery.data?.find((member) => member.email.toLowerCase() === u.email.toLowerCase())?.display_name; return cloudName && cloudName.toLowerCase() !== u.email.toLowerCase() ? cloudName : (u.name && u.name.toLowerCase() !== u.email.toLowerCase() ? u.name : u.email); })()}</Text>
                 <Text style={styles.meta} numberOfLines={1}>{u.email}</Text>
                 <View style={styles.badges}>
                   <View style={[styles.badge, { backgroundColor: colors.brandTertiary }]}>

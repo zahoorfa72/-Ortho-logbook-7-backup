@@ -139,6 +139,48 @@ export function isToday(dateIso: string | null | undefined, now: Date = new Date
 // ---------------------------------------------------------- professional upgrade
 export type Stroke = { x: number; y: number }[];
 
+/**
+ * Display-only line fitting for freehand note ink. Strokes are grouped by
+ * their original ruled line, then uniformly scaled around their own centre
+ * so tall handwriting fits within that line. The original stroke data is
+ * never mutated: pen shape, relative proportions and saved coordinates stay
+ * intact, and only the rendered copy is adjusted.
+ */
+export function fitHandwritingToLinedPage(strokes: Stroke[], lineHeight: number): Stroke[] {
+  const safeLineHeight = Math.max(0.025, Number(lineHeight) || 0.1);
+  const groups = new Map<number, { indexes: number[]; minX: number; maxX: number; minY: number; maxY: number }>();
+  (strokes || []).forEach((stroke, index) => {
+    if (!Array.isArray(stroke) || !stroke.length) return;
+    const meanY = stroke.reduce((sum, point) => sum + point.y, 0) / stroke.length;
+    const line = Math.max(0, Math.round(meanY / safeLineHeight - 0.5));
+    const current = groups.get(line) || { indexes: [], minX: 1, maxX: 0, minY: 1, maxY: 0 };
+    current.indexes.push(index);
+    for (const point of stroke) {
+      current.minX = Math.min(current.minX, point.x);
+      current.maxX = Math.max(current.maxX, point.x);
+      current.minY = Math.min(current.minY, point.y);
+      current.maxY = Math.max(current.maxY, point.y);
+    }
+    groups.set(line, current);
+  });
+
+  const fitted = (strokes || []).map((stroke) => stroke.map((point) => ({ x: point.x, y: point.y })));
+  for (const [line, bounds] of groups) {
+    const height = Math.max(0.002, bounds.maxY - bounds.minY);
+    const scale = Math.min(1, (safeLineHeight * 0.62) / height);
+    const centerX = (bounds.minX + bounds.maxX) / 2;
+    const centerY = (bounds.minY + bounds.maxY) / 2;
+    const targetY = (line + 0.5) * safeLineHeight;
+    for (const index of bounds.indexes) {
+      fitted[index] = fitted[index].map((point) => ({
+        x: Math.max(0.002, Math.min(0.998, centerX + (point.x - centerX) * scale)),
+        y: Math.max(0.002, Math.min(0.998, targetY + (point.y - centerY) * scale)),
+      }));
+    }
+  }
+  return fitted;
+}
+
 /** Interpolate between pen points so fast writing renders a smooth line, not dots. */
 export function smoothStroke(points: Stroke, maxGap = 0.012): Stroke {
   if (points.length < 2) return points;

@@ -17,7 +17,7 @@ import { SideMenu, SideMenuButton } from "@/src/components/SideMenu";
 import { EmptyState } from "@/src/components/EmptyState";
 import { useToast } from "@/src/components/toast";
 import { fontFamily, fontSize, makeStyles, radius, spacing, useTheme } from "@/src/theme";
-import { canAddNotePage, canDeleteHistoryRecord, canEditNotePage, clampPageIndex, mapFingerPoint, notePageIndexAfterSave, pageIndexFromSwipe, textToHandwritingStrokes, eraseStrokesNear, noteStartLineY, followUpHasContent, qrPayload, REVIEW_TYPES, dosageIsActive, validateFormDate, todayIso, DC_CARD_SIZES, emailStatusLabel, NOTE_CATEGORIES, noteCategoryForRecord, noteCategoryForSection, noteCategoryLabel, filterNotePagesByCategory, operationNoteUndone, noteTypingLineIndex, notePaperScrollOffset, type NoteCategory, type DcCardSize, type Stroke } from "@/src/department/dept-logic";
+import { canAddNotePage, canDeleteHistoryRecord, canEditNotePage, clampPageIndex, mapFingerPoint, notePageIndexAfterSave, pageIndexFromSwipe, textToHandwritingStrokes, fitHandwritingToLinedPage, eraseStrokesNear, noteStartLineY, followUpHasContent, qrPayload, REVIEW_TYPES, dosageIsActive, validateFormDate, todayIso, DC_CARD_SIZES, emailStatusLabel, NOTE_CATEGORIES, noteCategoryForRecord, noteCategoryForSection, noteCategoryLabel, filterNotePagesByCategory, operationNoteUndone, noteTypingLineIndex, notePaperScrollOffset, type NoteCategory, type DcCardSize, type Stroke } from "@/src/department/dept-logic";
 import { PenField, StrokeView } from "@/src/components/PenPad";
 import { VoiceNoteButton } from "@/src/components/VoiceNoteButton";
 import { REVIEW_QUICK_REPLIES, reviewQuickReplyText, templatesForCategory, templateText, VOICE_LANGUAGES, type NoteTemplate, type VoiceLanguageId } from "@/src/department/doctor-tools";
@@ -737,7 +737,7 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
             ))}
             <View pointerEvents="none" style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: 0 }}>
               <View pointerEvents="none" style={{ position: "absolute", left: 34, top: 0, bottom: 0, width: 1, backgroundColor: "#F0C4C4" }} />
-              <StrokeView strokes={pen} width={pageW} height={pageH} fill color="#1D4ED8" />
+              <StrokeView strokes={fitHandwritingToLinedPage(pen, lineH / Math.max(1, pageH))} width={pageW} height={pageH} fill color="#1D4ED8" />
             </View>
             {/* Typed text shows ONCE: while typing, the on-paper input
                 below is the only copy (no duplicate box under the page);
