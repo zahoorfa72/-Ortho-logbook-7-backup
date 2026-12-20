@@ -1,18 +1,29 @@
 // Single fetch handler: COOP/COEP headers for expo-sqlite web
 // (cross-origin isolation) plus decoded binary assets stored as base64
 // text parts because the deploy route is text-only.
-self.addEventListener("install", () => self.skipWaiting());
+self.addEventListener("install", (event) => {
+  event.waitUntil((async () => {
+    await loadAssets();
+    await self.skipWaiting();
+  })());
+});
 self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim()));
-try {
-  let data = "";
-  for (let i = 0; i < 5; i++) {
-    const xhr = new XMLHttpRequest();
-    xhr.open("GET", "assets-part-" + i + ".txt", false);
-    xhr.send();
-    data += xhr.responseText;
+let assetsPromise = null;
+function loadAssets() {
+  if (!assetsPromise) {
+    assetsPromise = (async () => {
+      if (self.__ORTHO_ASSETS__) return self.__ORTHO_ASSETS__;
+      let data = "";
+      for (let i = 0; i < 5; i++) {
+        const response = await fetch("assets-part-" + i + ".txt");
+        data += await response.text();
+      }
+      eval(data);
+      return self.__ORTHO_ASSETS__ || {};
+    })().catch(() => ({}));
   }
-  eval(data);
-} catch (e) {}
+  return assetsPromise;
+}
 function withIsolationHeaders(response) {
   if (!response || response.status === 0) return response;
   const headers = new Headers(response.headers);
@@ -28,12 +39,12 @@ function withIsolationHeaders(response) {
 self.addEventListener("fetch", (event) => {
   if (event.request.cache === "only-if-cached" && event.request.mode !== "same-origin") return;
   const url = new URL(event.request.url);
-  const assets = self.__ORTHO_ASSETS__ || {};
-  const key = Object.keys(assets).find(
-    (k) => url.pathname.endsWith("/" + k) || url.pathname.endsWith(k),
-  );
-  if (key) {
-    event.respondWith((async () => {
+  event.respondWith((async () => {
+    const assets = await loadAssets();
+    const key = Object.keys(assets).find(
+      (k) => url.pathname.endsWith("/" + k) || url.pathname.endsWith(k),
+    );
+    if (key) {
       const bin = atob(assets[key]);
       const bytes = new Uint8Array(bin.length);
       for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
@@ -43,10 +54,11 @@ self.addEventListener("fetch", (event) => {
         : key.endsWith(".ico") ? "image/x-icon"
         : "application/octet-stream";
       return withIsolationHeaders(new Response(bytes, { headers: { "Content-Type": type } }));
-    })());
-    return;
-  }
-  event.respondWith(
-    fetch(event.request).then(withIsolationHeaders).catch(() => fetch(event.request)),
-  );
+    }
+    try {
+      return withIsolationHeaders(await fetch(event.request));
+    } catch (e) {
+      return fetch(event.request);
+    }
+  })());
 });
