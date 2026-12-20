@@ -24,6 +24,11 @@ function loadLogic() {
   const js = LOGIC
     .replace(/export type AppUpdatePhase =[\s\S]*?;\n/, "")
     .replace(/export type UpdatePromptDecision =[^;]*;\n/, "")
+    .replace(/export type AppUpdateErrorKind =[\s\S]*?;\n/, "")
+    .replace(/export type AppUpdateErrorInput = \{[\s\S]*?\};\n/, "")
+    .replace(/export type AppUpdateErrorClassification = \{[^}]*\};\n/, "")
+    .replace(/: AppUpdateErrorInput/g, "")
+    .replace(/: AppUpdateErrorClassification/g, "")
     .replace(/: string \| null \| undefined/g, "")
     .replace(/: number \| null \| undefined/g, "")
     .replace(/: number \| null/g, "")

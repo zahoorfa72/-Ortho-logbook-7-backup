@@ -45,7 +45,7 @@ test("finger ink anchors at touch point, scaled, never teleports", () => {
 test("status banner below safe area, compact, trivial progress hidden", () => {
   const layout = read("frontend/app/_layout.tsx");
   assert.match(layout, /StatusOverlay/);
-  assert.match(read("frontend/src/utils/storage/drive-sync-status.tsx"), /defaultPosition=\{\{ x: 8, y: insets\.top \+ 4 \}\}/);
+  assert.match(read("frontend/src/utils/storage/drive-sync-status.tsx"), /defaultPosition=\{\{ x: 8, y: insets\.top \+ 54 \}\}/);
   const drive = read("frontend/src/utils/storage/drive-sync-status.tsx");
   assert.match(drive, /0\\\.0% \\\(0 KB/);
   assert.match(drive, /Uploading backup/);
