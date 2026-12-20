@@ -1,5 +1,5 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import * as SecureStore from "expo-secure-store";
+import * as SecureStore from "@/src/utils/secure-store";
 
 export type LabVisionTemplate = { id: string; name: string; markers: string[]; columnHints?: string[] };
 export type LabVisionCandidate = { test: string; result: string; unit: string; confidence: number; reason?: string; source?: string; photoUri?: string };

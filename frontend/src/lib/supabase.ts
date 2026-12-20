@@ -1,6 +1,6 @@
 import { createClient } from "@supabase/supabase-js";
 import { AppState } from "react-native";
-import * as SecureStore from "expo-secure-store";
+import * as SecureStore from "@/src/utils/secure-store";
 
 // This repository is connected to the Ortho Logbook Supabase project.
 // Environment values can override the public URL/key for separate deployments.

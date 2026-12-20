@@ -7,7 +7,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { decryptBackup, getBackupInfo, mergeBackup, restoreBackup, type BackupFilter } from "../src/utils/storage/backup";
 import { pickBackupFile, saveBackupToPhone } from "../src/utils/storage/backup-file";
 import { storage } from "@/src/utils/storage";
-import * as SecureStore from "expo-secure-store";
+import * as SecureStore from "@/src/utils/secure-store";
 import { queryClient } from "@/src/query-client";
 import { useAuth } from "@/src/auth/AuthContext";
 import { fontFamily, fontSize, makeStyles, radius, spacing, useTheme } from "@/src/theme";

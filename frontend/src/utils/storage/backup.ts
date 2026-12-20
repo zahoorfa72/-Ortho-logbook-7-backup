@@ -1,7 +1,7 @@
 import * as Crypto from "expo-crypto";
 import * as LegacyFileSystem from "expo-file-system/legacy";
 import * as ImageManipulator from "expo-image-manipulator";
-import * as SecureStore from "expo-secure-store";
+import * as SecureStore from "@/src/utils/secure-store";
 import nacl from "tweetnacl";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { db, initializeDatabase, markInventoryResetDone } from "@/src/db/database";
