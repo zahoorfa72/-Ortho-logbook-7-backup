@@ -52,3 +52,10 @@ test("iOS install doc is honest about limits", () => {
     "iosUrlScheme", "com.orthologbook.com"])
     assert.ok(doc.includes(token), token);
 });
+
+test("free SideStore sideload doc + unsigned IPA workflow", () => {
+  const doc = read("docs/ios-free-sideload.md");
+  for (const token of ["SideStore", "7 days", "CODE_SIGNING_ALLOWED=NO",
+    "OrthoLogbook-unsigned.ipa", "workflow_dispatch", "Developer Mode"])
+    assert.ok(doc.includes(token), token);
+});
