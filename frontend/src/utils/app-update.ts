@@ -4,13 +4,32 @@ import * as Updates from "expo-updates";
 import { Platform } from "react-native";
 
 import {
+  automaticUpdatesEnabled,
   decidePrompt,
-  shouldAutoCheck,
+  shouldRunAutomaticUpdateCheck,
   type AppUpdatePhase,
 } from "@/src/utils/app-update-logic";
 
 const SNOOZE_KEY = "ortho_app_update_snooze_v1";
 const LAST_CHECK_KEY = "ortho_app_update_last_check_v1";
+const AUTOMATIC_UPDATES_KEY = "ortho_automatic_updates_enabled_v1";
+
+/** Automatic updates switch (Settings, all roles): default ON, per phone. */
+export async function getAutomaticUpdatesEnabled(): Promise<boolean> {
+  try {
+    return automaticUpdatesEnabled(await AsyncStorage.getItem(AUTOMATIC_UPDATES_KEY));
+  } catch {
+    return true;
+  }
+}
+
+export async function setAutomaticUpdatesEnabled(enabled: boolean): Promise<void> {
+  try {
+    await AsyncStorage.setItem(AUTOMATIC_UPDATES_KEY, enabled ? "true" : "false");
+  } catch {
+    // Preference is a convenience; never block the app on it.
+  }
+}
 
 export type AppUpdateState = {
   phase: AppUpdatePhase;
@@ -97,6 +116,9 @@ export async function promptDecisionNow(): Promise<"show" | "hide" | "restart"> 
 export async function checkForAppUpdate(manual = false): Promise<AppUpdateState> {
   if (checkInFlight) return checkInFlight;
   checkInFlight = (async () => {
+    // Automatic updates OFF: skip automatic checks silently. Manual
+    // "Check for updates" (manual=true) always runs.
+    if (!manual && !(await getAutomaticUpdatesEnabled())) return state;
     if (!isAppUpdateConfigured()) {
       const next: AppUpdateState = {
         phase: "unavailable",
@@ -110,7 +132,11 @@ export async function checkForAppUpdate(manual = false): Promise<AppUpdateState>
     if (!manual) {
       try {
         const last = Number(await AsyncStorage.getItem(LAST_CHECK_KEY));
-        if (!shouldAutoCheck(Number.isFinite(last) && last > 0 ? last : null, Date.now())) {
+        if (!shouldRunAutomaticUpdateCheck(
+          true,
+          Number.isFinite(last) && last > 0 ? last : null,
+          Date.now(),
+        )) {
           return state;
         }
       } catch {

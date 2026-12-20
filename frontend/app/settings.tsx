@@ -13,8 +13,14 @@ import {
   checkForAppUpdate,
   currentVersionLabel,
   downloadAppUpdate,
+  getAutomaticUpdatesEnabled,
   restartForAppUpdate,
+  setAutomaticUpdatesEnabled,
 } from "@/src/utils/app-update";
+import {
+  getConnectedGoogleAccount,
+  restoreGoogleAccountSilently,
+} from "@/src/utils/storage/google-drive";
 import { fontFamily, fontSize, makeStyles, radius, spacing, THEME_PREFERENCES, useTheme } from "@/src/theme";
 
 type Row = { icon: string; label: string; sub: string; to: string; testID: string };
@@ -30,6 +36,8 @@ export default function SettingsScreen() {
   const [labWarningsEnabled, setLabWarningsEnabled] = useState(true);
   const [updateStatus, setUpdateStatus] = useState("");
   const [updateBusy, setUpdateBusy] = useState(false);
+  const [automaticUpdates, setAutomaticUpdates] = useState(true);
+  const [googleEmail, setGoogleEmail] = useState<string | null>(null);
 
   const onCheckForUpdates = async () => {
     if (updateBusy) return;
@@ -102,46 +110,105 @@ export default function SettingsScreen() {
     </Pressable>
   );
 
+  const automaticUpdatesRow = (
+    <View style={styles.row} testID="settings-automatic-updates-row">
+      <View style={styles.rowIcon}>
+        <Ionicons name="refresh-outline" size={20} color={colors.brandPrimary} />
+      </View>
+      <View style={{ flex: 1 }}>
+        <Text style={styles.rowLabel}>Automatic updates</Text>
+        <Text style={styles.rowSub}>
+          Check for updates automatically when the app opens. Only the changes
+          download; native changes still need a new APK.
+        </Text>
+      </View>
+      <Switch
+        testID="settings-automatic-updates"
+        accessibilityLabel="Automatic updates"
+        value={automaticUpdates}
+        onValueChange={(value) => {
+          setAutomaticUpdates(value);
+          void setAutomaticUpdatesEnabled(value);
+        }}
+        trackColor={{ false: colors.border, true: colors.brandPrimary }}
+        thumbColor={colors.surface}
+      />
+    </View>
+  );
+
+  const googleRow = (
+    <Pressable
+      onPress={() => router.push("/google-drive" as any)}
+      style={styles.row}
+      testID="settings-connect-google-drive"
+    >
+      <View style={styles.rowIcon}>
+        <Ionicons name="logo-google" size={20} color={colors.brandPrimary} />
+      </View>
+      <View style={{ flex: 1 }}>
+        <Text style={styles.rowLabel}>Connect Google account</Text>
+        <Text style={styles.rowSub}>
+          {googleEmail
+            ? `Connected: ${googleEmail} · tap to reconnect or change account`
+            : "Select the same clinic Google account the administrator uses · one-time per phone"}
+        </Text>
+      </View>
+      <Ionicons name="chevron-forward" size={20} color={colors.muted} />
+    </Pressable>
+  );
+
+  const reportRow = (
+    <Pressable
+      onPress={() => router.push("/report-problem" as any)}
+      style={styles.row}
+      testID="settings-report-problem"
+    >
+      <View style={styles.rowIcon}>
+        <Ionicons name="bug-outline" size={20} color={colors.brandPrimary} />
+      </View>
+      <View style={{ flex: 1 }}>
+        <Text style={styles.rowLabel}>Report a Problem</Text>
+        <Text style={styles.rowSub}>Copy or share app errors and technical diagnostics</Text>
+      </View>
+      <Ionicons name="chevron-forward" size={20} color={colors.muted} />
+    </Pressable>
+  );
+
   useEffect(() => {
     hasAdminPin().then(setPinSet);
+    getAutomaticUpdatesEnabled().then(setAutomaticUpdates).catch(() => setAutomaticUpdates(true));
+    setGoogleEmail(getConnectedGoogleAccount());
+    restoreGoogleAccountSilently()
+      .then((email) => setGoogleEmail(email || getConnectedGoogleAccount()))
+      .catch(() => undefined);
     AsyncStorage.getItem("ortho_lab_ocr_enabled").then(value => setLabOcrEnabled(value === "true")).catch(() => setLabOcrEnabled(false));
     AsyncStorage.getItem("ortho_lab_warnings_enabled").then(value => setLabWarningsEnabled(value !== "false")).catch(() => setLabWarningsEnabled(true));
   }, []);
 
   if (user?.role !== "admin") {
     return (
-      <View style={[styles.container, { paddingTop: insets.top }]}>
-        <View style={styles.header}>
+      <View style={styles.container}>
+        <View style={[styles.header, { paddingTop: insets.top + spacing.sm }]}>
           <Pressable onPress={() => router.canGoBack() ? router.back() : router.replace("/(tabs)/index" as any)} style={styles.headerBtn} testID="settings-back">
             <Ionicons name="arrow-back" size={24} color={colors.onSurface} />
           </Pressable>
           <Text style={styles.headerTitle}>Settings</Text>
           <View style={styles.headerBtn} />
         </View>
-        <View style={{ padding: spacing.lg }}>
-          <View style={styles.center}>
-            <Ionicons name="cloud-outline" size={44} color={colors.brandPrimary} />
-            <Text style={styles.blockedTitle}>Clinic Google Drive</Text>
-            <Text style={styles.blockedSub}>Each phone must be authorized once with the same clinic Google account used by the administrator. The administrator's Google sign-in is not automatically transferred to staff phones.</Text>
-          </View>
-          <Pressable
-            onPress={() => router.push("/google-drive" as any)}
-            style={styles.row}
-            testID="settings-connect-google-drive"
-          >
-            <View style={styles.rowIcon}>
-              <Ionicons name="logo-google" size={20} color={colors.brandPrimary} />
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.rowLabel}>Connect clinic Google Drive</Text>
-              <Text style={styles.rowSub}>Select the same clinic Google account on this phone, or reconnect it</Text>
-            </View>
-            <Ionicons name="chevron-forward" size={20} color={colors.muted} />
-          </Pressable>
+        <ScrollView contentContainerStyle={{ padding: spacing.lg, paddingBottom: insets.bottom + spacing.xxl }}>
+          <Text style={[styles.rowSub, { marginBottom: spacing.md }]}>
+            {user?.name || "User"} · {user?.role === "doctor" ? "Doctor" : "Staff"} settings for this phone
+          </Text>
           {appearanceCard}
+          {automaticUpdatesRow}
           {updateRow}
-          <Text style={styles.blockedSub}>Other Settings remain restricted to administrators.</Text>
-        </View>
+          {googleRow}
+          {reportRow}
+          <Text style={[styles.rowSub, { marginTop: spacing.md, textAlign: "center" }]}>
+            Clinic options — Branding, User Management, Trash, Sync & Backup
+            restore and Admin PIN — are administrator-only.
+          </Text>
+        </ScrollView>
       </View>
     );
   }
@@ -222,7 +289,9 @@ export default function SettingsScreen() {
           </View>
         </View>
 
+        {automaticUpdatesRow}
         {updateRow}
+        {googleRow}
 
         {rows.map((r) => (
           <Pressable

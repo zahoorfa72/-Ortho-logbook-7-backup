@@ -31,6 +31,8 @@ import {
 import { QrView, qrHtmlTable, escapeHtmlText } from "@/src/department/qr-view";
 import { PenField, type Stroke } from "@/src/components/PenPad";
 import { processEmailQueue, sendTestDoctorEmail } from "@/src/department/dept-email";
+import { PinPromptModal } from "@/src/components/PinPromptModal";
+import { hasAdminPin } from "@/src/utils/admin-pin";
 
 const SECTIONS = ["Dashboard", "Admitted", "DC Patients", "Ward Board", "QR Codes", "Alerts", "Reviews", "Operations", "Tasks"] as const;
 type Section = (typeof SECTIONS)[number];
@@ -67,6 +69,7 @@ export default function DepartmentScreen() {
   const [admitOpen, setAdmitOpen] = useState(false);
   const [admitQrRecordId, setAdmitQrRecordId] = useState("");
   const [scanOpen, setScanOpen] = useState(false);
+  const [settingsPinOpen, setSettingsPinOpen] = useState(false);
   const [qrDetail, setQrDetail] = useState<QrPoolItem | null>(null);
   const [cameraPermission, requestCameraPermission] = useCameraPermissions();
   const scanLock = useRef(false);
@@ -132,6 +135,14 @@ export default function DepartmentScreen() {
   }, [globalSearch, data.admitted]);
 
   const unread = data.notifications.filter((n) => !n.read).length;
+
+  // Settings for every role from Dept too; admin PIN only for admin.
+  const requestSettings = async () => {
+    try {
+      if (user?.role === "admin" && (await hasAdminPin())) setSettingsPinOpen(true);
+      else router.push("/settings" as any);
+    } catch { router.push("/settings" as any); }
+  };
 
   const openPatientFile = (patientId: string, dcId?: string) => {
     router.push({ pathname: "/patient-file", params: dcId ? { id: patientId, dcId } : { id: patientId } } as any);
@@ -413,6 +424,15 @@ export default function DepartmentScreen() {
                   })}
                 </View>
               </View>
+              <Pressable testID="dept-settings-button" accessibilityLabel="Settings"
+                onPress={() => void requestSettings()} style={styles.toggleRowCompact}>
+                <Ionicons name="settings-outline" size={19} color={colors.brandPrimary} />
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.todayTitle}>Settings</Text>
+                  <Text style={styles.cardMeta}>Appearance, app updates, connect Google account</Text>
+                </View>
+                <Ionicons name="chevron-forward" size={16} color={colors.muted} />
+              </Pressable>
             </View>
             <View style={styles.grid}>
               <StatCard label="Admitted now" value={data.admitted.length} icon="bed-outline" onPress={() => setSection("Admitted")} />
@@ -704,6 +724,14 @@ export default function DepartmentScreen() {
           </View>
         </View>
       </Modal>
+
+      <PinPromptModal
+        visible={settingsPinOpen}
+        title="Admin PIN required"
+        description="Enter admin PIN to open settings."
+        onSuccess={() => { setSettingsPinOpen(false); router.push("/settings" as any); }}
+        onCancel={() => setSettingsPinOpen(false)}
+      />
     </View>
   );
 }

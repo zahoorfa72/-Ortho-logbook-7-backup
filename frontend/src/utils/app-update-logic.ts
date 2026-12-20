@@ -31,6 +31,20 @@ export function isSnoozed(
   return now - snoozedAt < UPDATE_SNOOZE_MS;
 }
 
+/** Automatic updates preference: ON unless the user switched it off. */
+export function automaticUpdatesEnabled(stored: string | null | undefined): boolean {
+  return stored !== "false";
+}
+
+/** Automatic checks run only when enabled and not throttled; manual always runs. */
+export function shouldRunAutomaticUpdateCheck(
+  enabled: boolean,
+  lastCheckedAt: number | null | undefined,
+  now: number,
+): boolean {
+  return enabled && shouldAutoCheck(lastCheckedAt, now);
+}
+
 /** Automatic checks are throttled; manual checks always run. */
 export function shouldAutoCheck(
   lastCheckedAt: number | null | undefined,

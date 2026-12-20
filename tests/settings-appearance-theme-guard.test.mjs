@@ -19,10 +19,10 @@ test("status bar strip follows theme, no fixed white root",()=>{
  assert.doesNotMatch(l,/GestureHandlerRootView style=\{\{ flex: 1, backgroundColor: "#F9F8F6" \}\}/);
  assert.doesNotMatch(l,/backgroundColor: "#FFFFFF"/);
 });
-test("Auto startup unspecified guard kept, version 1.5.8/27",()=>{
+test("Auto startup unspecified guard kept, version 1.5.9/28",()=>{
  const t=read("frontend/src/theme.tsx");
  assert.match(t,/scheme \?\? "unspecified"/);
  assert.match(t,/if \(preference !== "auto"\) setColorScheme\(preference\)/);
  const app=JSON.parse(read("frontend/app.json")).expo;
- assert.equal(app.version,"1.5.8"); assert.equal(app.android.versionCode,27);
+ assert.equal(app.version,"1.5.9"); assert.equal(app.android.versionCode,28);
 });
