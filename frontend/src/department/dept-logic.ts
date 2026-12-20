@@ -137,7 +137,36 @@ export function isToday(dateIso: string | null | undefined, now: Date = new Date
 }
 
 // ---------------------------------------------------------- professional upgrade
-export type Stroke = { x: number; y: number }[];
+/** Pen stroke points, normalized 0..1. `c` is the optional pen colour
+ * chosen when the stroke was written; old strokes without it render in
+ * the default blue. It saves/backups as plain JSON with the points. */
+export type Stroke = { x: number; y: number; c?: string }[];
+
+/** Pen colours offered in the note page and every pen field. Blue is
+ * the long-standing default; red/black/green added 2026-12-20. */
+export const PEN_COLORS = [
+  { id: "blue", label: "Blue pen", value: "#1D4ED8" },
+  { id: "red", label: "Red pen", value: "#DC2626" },
+  { id: "black", label: "Black pen", value: "#111827" },
+  { id: "green", label: "Green pen", value: "#15803D" },
+] as const;
+export const DEFAULT_PEN_COLOR: string = PEN_COLORS[0].value;
+
+/** Colour a stroke was written in, else the caller's default (legacy
+ * strokes with no colour keep rendering blue on the note paper). */
+export function strokeColor(stroke: Stroke, fallback = DEFAULT_PEN_COLOR): string {
+  for (const pt of stroke || []) if (pt?.c) return pt.c;
+  return fallback;
+}
+
+/** Ink width for a letter of this rendered height: small adjusted
+ * letters get thinner ink so they stay readable, not blobby; big
+ * letters slightly thicker. Adjusted note letters (~24px tall on a
+ * 34px line) render ~1.6px instead of the old fixed 2.2px. */
+export function penInkWidthPx(letterHeightPx: number): number {
+  const h = Math.max(0, Number(letterHeightPx) || 0);
+  return Math.max(1.1, Math.min(2.4, 1.05 + h * 0.022));
+}
 
 /** Interpolate between pen points so fast writing renders a smooth line, not dots. */
 export function smoothStroke(points: Stroke, maxGap = 0.012): Stroke {
@@ -148,7 +177,7 @@ export function smoothStroke(points: Stroke, maxGap = 0.012): Stroke {
     const dist = Math.hypot(b.x - a.x, b.y - a.y);
     const steps = Math.max(1, Math.ceil(dist / maxGap));
     for (let s = 1; s <= steps; s += 1) {
-      out.push({ x: a.x + ((b.x - a.x) * s) / steps, y: a.y + ((b.y - a.y) * s) / steps });
+      out.push({ x: a.x + ((b.x - a.x) * s) / steps, y: a.y + ((b.y - a.y) * s) / steps, ...(a.c ? { c: a.c } : {}) });
     }
   }
   return out;
@@ -418,7 +447,7 @@ export function mapFingerPoint(
 // the selected (or upper) line. Only a uniform scale + move is applied,
 // so the writing itself is never changed, squashed or stretched, and
 // already-adjusted / pre-existing strokes are never touched.
-export type HandwritingCursor = { line: number; xPx: number };
+export type HandwritingCursor = { line: number; xPx: number; scale?: number };
 export type HandwritingPage = {
   pageWidthPx: number; pageHeightPx: number; lineHeightPx: number;
   leftMarginPx?: number; rightMarginPx?: number;
@@ -466,17 +495,31 @@ export function handwritingCursorAfterExisting(
 /** Auto-adjust pending (just-written) strokes onto the ruled lines.
  * Strokes are split into words in writing order: overlapping / small-gap
  * strokes stay one word (i-dots, t-crosses, joined letters), a clearly
- * larger horizontal gap starts the next word, and a stroke starting far
- * left on a lower raw line forces a line break. Each word is uniformly
- * scaled to the same small height fitting one line (a lone dot/mark is
- * not blown up, a very wide word shrinks to fit the line width),
- * baseline-aligned just above its ruled line, placed left-to-right with
- * consistent word spacing and wrapped to the next line when needed.
- * Returns the adjusted strokes (same count/order) and the cursor where
- * the next word continues. */
+ * larger horizontal gap starts the next word. Words FILL the current
+ * (selected/upper) line first: raw writing drifting lower, or a second
+ * raw row because big raw words filled the screen, never forces a new
+ * adjusted line while this line still has space (phone screenshot
+ * 2026-12-20: line 1 left mostly empty, line 2 started early). A new
+ * adjusted line starts only when the line is actually complete (wrap),
+ * the user selects another line, or the doctor deliberately writes far
+ * below at the left margin. ONE common scale for the whole pending
+ * word/sentence (robust median word height, dots ignored) so every
+ * letter adjusts to the same size — a single capital no longer jumps
+ * bigger than the words around it; an individual word shrinks further
+ * only if it would exceed the line height/width. Uniform scale only
+ * (shape preserved), baseline-aligned just above its ruled line,
+ * word-by-word left-to-right, keeping the writer's own spacing: a
+ * clear gap between words/sentences stays a visible space after
+ * adjust (proportional to the writer's gap, with a sensible minimum
+ * and maximum; a bigger sentence gap stays bigger) — separate words
+ * are never combined into one. The cursor
+ * carries the chosen scale so a following short word/sentence in the
+ * same session keeps the same letter size. Returns the adjusted
+ * strokes (same count/order, pen colours preserved) and the cursor
+ * where the next word continues. */
 export function autoAdjustHandwriting(
   pending: Stroke[],
-  page: HandwritingPage & { startLine?: number; startXPx?: number },
+  page: HandwritingPage & { startLine?: number; startXPx?: number; startScale?: number },
 ): { strokes: Stroke[]; cursor: HandwritingCursor; words: number } {
   const pageW = Math.max(1, page.pageWidthPx); const pageH = Math.max(1, page.pageHeightPx);
   const lineH = Math.max(1, page.lineHeightPx);
@@ -488,23 +531,32 @@ export function autoAdjustHandwriting(
   const wordSpace = Math.max(10, lineH * 0.38);
   const targetH = lineH * 0.72;
 
-  type Word = { strokes: Stroke[]; minX: number; maxX: number; minY: number; maxY: number; lineBreak: boolean };
+  type Word = { strokes: Stroke[]; minX: number; maxX: number; minY: number; maxY: number; lineBreak: boolean; gapBeforePx: number };
   const words: Word[] = [];
   for (const stroke of pending || []) {
     if (!stroke?.length) continue;
     const b = strokeBoxPx(stroke, pageW, pageH);
     const cur = words[words.length - 1];
-    if (!cur) { words.push({ strokes: [stroke], ...b, lineBreak: false }); continue; }
+    if (!cur) { words.push({ strokes: [stroke], ...b, lineBreak: false, gapBeforePx: 0 }); continue; }
     const curH = Math.max(1, cur.maxY - cur.minY);
     const bH = Math.max(1, b.maxY - b.minY);
     const gap = b.minX - cur.maxX;
     const centerDy = (b.minY + b.maxY) / 2 - (cur.minY + cur.maxY) / 2;
-    const lineBreak = centerDy > Math.max(lineH * 0.9, curH * 0.75)
-      && b.minX < cur.maxX - Math.max(12, curH * 0.4);
-    const wordGap = Math.max(15, Math.min(42, 0.55 * Math.max(curH, bH, lineH)));
-    const farVertical = Math.abs(centerDy) > Math.max(lineH * 1.6, curH * 1.4) && gap > 4;
-    if (lineBreak || gap > wordGap || farVertical) {
-      words.push({ strokes: [stroke], ...b, lineBreak });
+    // Deliberate new line only: far below the previous word AND back
+    // near the left margin. An ordinary second raw row (big raw words
+    // filling the screen, then continuing underneath) is just the next
+    // word — it keeps filling the current adjusted line first.
+    const lineBreak = centerDy > Math.max(lineH * 3.2, curH * 2.2)
+      && b.minX <= left + lineH;
+    // A clear writer gap = separate word, never combined. Threshold
+    // stays low enough that spaced words are not merged into one blob,
+    // while joined/overlapping letters (gap <= 0) stay one word.
+    const wordGap = Math.max(14, Math.min(28, 0.38 * Math.max(curH, bH)));
+    // A stroke on a clearly different raw row is a new word (never a
+    // forced new adjusted line by itself).
+    const otherRow = Math.abs(centerDy) > Math.max(lineH * 1.1, curH * 0.9);
+    if (lineBreak || gap > wordGap || otherRow) {
+      words.push({ strokes: [stroke], ...b, lineBreak, gapBeforePx: Math.max(0, gap) });
     } else {
       cur.strokes.push(stroke);
       cur.minX = Math.min(cur.minX, b.minX); cur.maxX = Math.max(cur.maxX, b.maxX);
@@ -512,31 +564,63 @@ export function autoAdjustHandwriting(
     }
   }
 
+  // ONE common scale for the whole pending group, from the median word
+  // height (tiny marks/dots ignored as reference), so all letters in
+  // the sentence adjust to the same size. A short follow-up group
+  // (1-2 words) reuses the session scale from the cursor instead of
+  // re-deriving it from one unrepresentative word; selecting a new
+  // line/page resets the cursor and with it the scale.
+  const heights = words.map((w) => Math.max(1, w.maxY - w.minY)).sort((a, b) => a - b);
+  const refHeights = heights.filter((h) => h >= Math.max(8, lineH * 0.35));
+  const refPool = refHeights.length ? refHeights : heights;
+  const medianH = refPool.length ? refPool[Math.floor(refPool.length / 2)] : targetH;
+  const carried = Number(page.startScale) > 0 ? Number(page.startScale) : 0;
+  const commonScale = Math.max(0.05, Math.min(2.2,
+    carried && words.length <= 2 ? carried : targetH / Math.max(1, medianH)));
+
   const out: Stroke[] = [];
+  let firstWord = true;
   for (const word of words) {
     const wPx = Math.max(1, word.maxX - word.minX);
     const hPx = Math.max(1, word.maxY - word.minY);
-    // Uniform scale only (shape preserved exactly): same small height
-    // for every word, clamped so a dot is not blown up huge.
-    let scale = Math.min(targetH / hPx, 2.2);
+    // Uniform scale only (shape preserved exactly). Common scale for
+    // every word; shrink this word further only if it would exceed
+    // the ruled line height or the line width.
+    let scale = commonScale;
+    if (hPx * scale > lineH * 0.92) scale = (lineH * 0.92) / hPx;
     if (wPx * scale > usableW) scale = usableW / wPx;
     scale = Math.max(0.05, scale);
     const scaledW = wPx * scale;
-    if (word.lineBreak && cursorX > left + 1 && line < maxLine) { line += 1; cursorX = left; }
-    if (cursorX + scaledW > pageW - right && cursorX > left + 1 && line < maxLine) {
-      line += 1; cursorX = left;
+    // Writer's spacing preserved: proportional to the raw gap at the
+    // common scale, at least one word space, at most ~1.1 line heights
+    // (a bigger sentence gap stays visibly bigger than a word gap).
+    // First word on a line gets no leading space.
+    let spaceBefore = firstWord || cursorX <= left + 1 ? 0
+      : Math.max(wordSpace, Math.min(lineH * 1.1, word.gapBeforePx * commonScale));
+    if (word.lineBreak && cursorX > left + 1 && line < maxLine) { line += 1; cursorX = left; spaceBefore = 0; }
+    if (cursorX + spaceBefore + scaledW > pageW - right && cursorX > left + 1 && line < maxLine) {
+      line += 1; cursorX = left; spaceBefore = 0;
     }
+    const placeX = cursorX + spaceBefore;
     const bottom = (line + 1) * lineH - Math.max(2, lineH * 0.06);
     for (const stroke of word.strokes) {
       out.push(stroke.map((pt) => ({
-        x: Math.max(0.002, Math.min(0.998, (cursorX + (pt.x * pageW - word.minX) * scale) / pageW)),
+        x: Math.max(0.002, Math.min(0.998, (placeX + (pt.x * pageW - word.minX) * scale) / pageW)),
         y: Math.max(0.002, Math.min(0.998, (bottom - (word.maxY - pt.y * pageH) * scale) / pageH)),
+        ...(pt.c ? { c: pt.c } : {}),
       })));
     }
-    cursorX += scaledW + wordSpace;
-    if (cursorX > pageW - right && line < maxLine) { line += 1; cursorX = left; }
+    cursorX = placeX + scaledW;
+    firstWord = false;
   }
-  return { strokes: out, cursor: { line, xPx: cursorX }, words: words.length };
+  // Cursor for the next word/sentence: one word space after the last
+  // word, or the next line's margin if this line is complete.
+  if (words.length && cursorX + wordSpace > pageW - right && line < maxLine) {
+    line += 1; cursorX = left;
+  } else if (words.length) {
+    cursorX += wordSpace;
+  }
+  return { strokes: out, cursor: { line, xPx: cursorX, scale: commonScale }, words: words.length };
 }
 
 /** Reference pen canvas size strokes are normalized against. Rendering at
@@ -552,13 +636,16 @@ export const PEN_REFERENCE = { width: 360, height: 380 };
  * displaced vertical spikes (screenshot 2026-12-18). */
 export function strokeSegmentGeometry(
   x1: number, y1: number, x2: number, y2: number, width: number, height: number,
+  inkWidthPx = 2.2,
 ) {
   const px1 = x1 * width; const py1 = y1 * height;
   const px2 = x2 * width; const py2 = y2 * height;
   const length = Math.hypot(px2 - px1, py2 - py1);
   return {
     left: (px1 + px2) / 2 - length / 2,
-    top: (py1 + py2) / 2 - 1.1,
+    // Centred on the segment for whatever ink width is drawn, so thin
+    // ink on small letters does not sit offset from the stroke path.
+    top: (py1 + py2) / 2 - inkWidthPx / 2,
     length,
     angle: Math.atan2(py2 - py1, px2 - px1),
   };
@@ -670,7 +757,7 @@ const LETTER_WIDTH: Record<string, number> = { i: 0.55, j: 0.6, l: 0.65, m: 1.4,
  * strokes, per-letter size and baseline variation, per-user slant/spacing.
  * Only these strokes are shown on a note page — never the typed text. */
 export function textToHandwritingStrokes(
-  text: string, userKey: string, options?: { startY?: number },
+  text: string, userKey: string, options?: { startY?: number; color?: string },
 ): Stroke[] {
   const style = handwritingStyleForUser(userKey);
   const words = String(text || "").replace(/\s+/g, " ").trim().split(" ").filter(Boolean);
@@ -697,11 +784,12 @@ export function textToHandwritingStrokes(
         const mapPt = ([x, y]: number[]) => ({
           x: Math.max(0, Math.min(1, cx + x * charW * sizeX + (1 - y) * style.slant * charW + jitter() * 0.0006)),
           y: Math.max(0, Math.min(1, cy + baseWobble + y * charH * sizeY + jitter() * 0.0005)),
+          ...(options?.color ? { c: options.color } : {}),
         });
         // Cursive connector from previous letter exit to this entry.
         const entry = mapPt(templates[0][0]);
         if (prevExit) {
-          const mid = { x: (prevExit.x + entry.x) / 2, y: Math.max(prevExit.y, entry.y) + charH * 0.12 };
+          const mid = { x: (prevExit.x + entry.x) / 2, y: Math.max(prevExit.y, entry.y) + charH * 0.12, ...(options?.color ? { c: options.color } : {}) };
           strokes.push([prevExit, mid, entry]);
         }
         let exit: { x: number; y: number } | null = null;

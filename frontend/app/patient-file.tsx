@@ -17,8 +17,8 @@ import { SideMenu, SideMenuButton } from "@/src/components/SideMenu";
 import { EmptyState } from "@/src/components/EmptyState";
 import { useToast } from "@/src/components/toast";
 import { fontFamily, fontSize, makeStyles, radius, spacing, useTheme } from "@/src/theme";
-import { canAddNotePage, canDeleteHistoryRecord, canEditNotePage, clampPageIndex, mapFingerPoint, notePageIndexAfterSave, pageIndexFromSwipe, textToHandwritingStrokes, eraseStrokesNear, noteStartLineY, followUpHasContent, qrPayload, REVIEW_TYPES, dosageIsActive, validateFormDate, todayIso, DC_CARD_SIZES, emailStatusLabel, NOTE_CATEGORIES, noteCategoryForRecord, noteCategoryForSection, noteCategoryLabel, filterNotePagesByCategory, operationNoteUndone, noteTypingLineIndex, notePaperScrollOffset, autoAdjustHandwriting, handwritingCursorAfterExisting, type HandwritingCursor, type NoteCategory, type DcCardSize, type Stroke } from "@/src/department/dept-logic";
-import { PenField, StrokeView } from "@/src/components/PenPad";
+import { canAddNotePage, canDeleteHistoryRecord, canEditNotePage, clampPageIndex, mapFingerPoint, notePageIndexAfterSave, pageIndexFromSwipe, textToHandwritingStrokes, eraseStrokesNear, noteStartLineY, followUpHasContent, qrPayload, REVIEW_TYPES, dosageIsActive, validateFormDate, todayIso, DC_CARD_SIZES, emailStatusLabel, NOTE_CATEGORIES, noteCategoryForRecord, noteCategoryForSection, noteCategoryLabel, filterNotePagesByCategory, operationNoteUndone, noteTypingLineIndex, notePaperScrollOffset, autoAdjustHandwriting, DEFAULT_PEN_COLOR, handwritingCursorAfterExisting, type HandwritingCursor, type NoteCategory, type DcCardSize, type Stroke } from "@/src/department/dept-logic";
+import { PenColorDots, PenField, StrokeView } from "@/src/components/PenPad";
 import { VoiceNoteButton } from "@/src/components/VoiceNoteButton";
 import { REVIEW_QUICK_REPLIES, reviewQuickReplyText, templatesForCategory, templateText, VOICE_LANGUAGES, type NoteTemplate, type VoiceLanguageId } from "@/src/department/doctor-tools";
 import { ZoomableImageViewer } from "@/src/components/ZoomableImageViewer";
@@ -451,6 +451,8 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
   }, [isNew, page, userKey]);
   const [pen, setPen] = useState<Stroke[]>(initialPen);
   const [mode, setMode] = useState<"read" | "pen" | "type" | "eraser">("read");
+  const [penColor, setPenColor] = useState(DEFAULT_PEN_COLOR);
+  const penColorRef = useRef(penColor); penColorRef.current = penColor;
   // Writing opens FULL SCREEN (same lined paper everywhere); the patient
   // file keeps only the small readable preview. Tap paper/pen/type.
   const [fullOpen, setFullOpen] = useState(false);
@@ -500,7 +502,7 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
     const start = adjustCursorRef.current
       ?? handwritingCursorAfterExisting(existing, { ...page, line: selectedLineRef.current });
     const result = autoAdjustHandwriting(current.slice(-count),
-      { ...page, startLine: start.line, startXPx: start.xPx });
+      { ...page, startLine: start.line, startXPx: start.xPx, startScale: start.scale });
     const next = [...existing, ...result.strokes];
     adjustCursorRef.current = result.cursor;
     penRef.current = next; setPen(next);
@@ -524,8 +526,9 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
       // Step the cursor back to after the remaining ink on that line, so
       // the next word does not leave a huge gap.
       const { width, height } = dimsRef.current;
-      adjustCursorRef.current = handwritingCursorAfterExisting(next,
-        { pageWidthPx: width, pageHeightPx: height, lineHeightPx: lineHRef.current, line: adjustCursorRef.current.line });
+      adjustCursorRef.current = { ...handwritingCursorAfterExisting(next,
+        { pageWidthPx: width, pageHeightPx: height, lineHeightPx: lineHRef.current, line: adjustCursorRef.current.line }),
+        scale: adjustCursorRef.current.scale };
     }
     penRef.current = next; setPen(next);
   };
@@ -600,7 +603,7 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
     // handwriting strokes — that showed the same line twice on the page.
     if ((forceStyle || typeStyle) === "letters") { setPen(base); return; }
     const converted = value.trim()
-      ? textToHandwritingStrokes(value, userKey, { startY: noteStartLineY(startLine) })
+      ? textToHandwritingStrokes(value, userKey, { startY: noteStartLineY(startLine), color: penColorRef.current })
       : [];
     setPen([...base, ...converted]);
   };
@@ -656,6 +659,7 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
       const anchor = {
         x: Math.max(0.005, Math.min(0.995, tp.x / Math.max(1, dimsRef.current.width))),
         y: Math.max(0.005, Math.min(0.995, tp.y / dimsRef.current.height)),
+        c: penColorRef.current,
       };
       gestureRef.current = { fx: tp.x, fy: tp.y, ax: anchor.x, ay: anchor.y };
       if (modeRef.current === "eraser") { resetHandwritingAdjust(); setPen((prev) => eraseStrokesNear(prev, anchor)); }
@@ -664,8 +668,8 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
     onPanResponderMove: (event) => {
       if (modeRef.current === "eraser") { const tp2 = touchPoint(event); setPen((prev) => eraseStrokesNear(prev, { x: tp2.x / Math.max(1, dimsRef.current.width), y: tp2.y / dimsRef.current.height })); return; }
       const g = gestureRef.current; if (!g) return;
-      const point = mapFingerPoint({ x: g.ax, y: g.ay }, { x: g.fx, y: g.fy },
-        touchPoint(event), dimsRef.current, 0.8);
+      const point = { ...mapFingerPoint({ x: g.ax, y: g.ay }, { x: g.fx, y: g.fy },
+        touchPoint(event), dimsRef.current, 0.8), c: penColorRef.current };
       setPen((prev) => {
         if (!prev.length) return [[point]];
         const last = prev[prev.length - 1];
@@ -860,7 +864,7 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
       )}
       {editable && !fullOpen && mode === "type" && (
         <View testID="note-inside-options" style={{ flexDirection: "row", gap: 6, ...(fullOpen ? { backgroundColor: "#FFFDF4", borderTopWidth: 1, borderTopColor: "#E3E7D2", paddingTop: 8 } : {}) }}>
-          <Pressable testID="note-type-hand" onPress={() => { setTypeStyle("hand"); const base = basePenRef.current; setPen(draft.trim() ? [...base, ...textToHandwritingStrokes(draft, userKey, { startY: noteStartLineY(startLine) })] : base); }} style={{ paddingHorizontal: 8, paddingVertical: 4, borderRadius: 12, backgroundColor: typeStyle === "hand" ? "#2F5D46" : "#E7EFE8" }}>
+          <Pressable testID="note-type-hand" onPress={() => { setTypeStyle("hand"); const base = basePenRef.current; setPen(draft.trim() ? [...base, ...textToHandwritingStrokes(draft, userKey, { startY: noteStartLineY(startLine), color: penColorRef.current })] : base); }} style={{ paddingHorizontal: 8, paddingVertical: 4, borderRadius: 12, backgroundColor: typeStyle === "hand" ? "#2F5D46" : "#E7EFE8" }}>
             <Text style={{ color: typeStyle === "hand" ? "#fff" : "#2F5D46", fontSize: 12 }}>Type to handwriting</Text></Pressable>
           <Pressable testID="note-type-letters" onPress={() => { setTypeStyle("letters"); setPen(basePenRef.current); }} style={{ paddingHorizontal: 8, paddingVertical: 4, borderRadius: 12, backgroundColor: typeStyle === "letters" ? "#2F5D46" : "#E7EFE8" }}>
             <Text style={{ color: typeStyle === "letters" ? "#fff" : "#2F5D46", fontSize: 12 }}>Only type letters</Text></Pressable>
@@ -901,7 +905,7 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
           )}
           {/* Mockup row 1: type mode + Template + mic, inside the page */}
           <View testID="note-inside-options" style={{ flexDirection: "row", gap: 6, alignItems: "center" }}>
-            <Pressable testID="note-type-hand" onPress={() => { setTypeStyle("hand"); if (mode !== "type") { basePenRef.current = flushHandwritingAdjust(); setMode("type"); } const base = basePenRef.current; setPen(draft.trim() ? [...base, ...textToHandwritingStrokes(draft, userKey, { startY: noteStartLineY(startLine) })] : base); }}
+            <Pressable testID="note-type-hand" onPress={() => { setTypeStyle("hand"); if (mode !== "type") { basePenRef.current = flushHandwritingAdjust(); setMode("type"); } const base = basePenRef.current; setPen(draft.trim() ? [...base, ...textToHandwritingStrokes(draft, userKey, { startY: noteStartLineY(startLine), color: penColorRef.current })] : base); }}
               style={{ flex: 1.25, minHeight: 42, borderRadius: 10, borderWidth: 1, borderColor: "#C9D4CC", justifyContent: "center", paddingHorizontal: 8, backgroundColor: typeStyle === "hand" ? "#2F5D46" : "#FFFDF4" }}>
               <Text numberOfLines={1} style={{ color: typeStyle === "hand" ? "#fff" : "#2F5D46", fontSize: 12, fontWeight: "600" }}>✎ Type to handwriting</Text>
             </Pressable>
@@ -957,6 +961,12 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
               </Pressable>
             )}
           </View>
+          {(mode === "pen" || mode === "type") && (
+            <View testID="note-pen-color-row" style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+              <Text style={{ fontSize: 11, color: "#2F5D46", fontWeight: "600" }}>Pen colour</Text>
+              <PenColorDots testIDPrefix="note" value={penColor} onChange={(c) => { setPenColor(c); if (mode !== "type") setMode("pen"); }} />
+            </View>
+          )}
           {/* Mockup row 3: words / saved state + Save Note */}
           <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
             <Text testID="note-current-line" style={{ fontSize: 12, color: "#5B6B5E", flex: 1 }}>
@@ -1056,6 +1066,7 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
           <Pressable testID="note-page-add-image" onPress={pickImage} accessibilityLabel="Add image in note page" style={iconBtn(false)}>
             <Ionicons name="image-outline" size={20} color="#2F5D46" />
           </Pressable>
+          <PenColorDots testIDPrefix="note-outside" value={penColor} onChange={setPenColor} />
           <View style={{ flex: 1 }} />
           {dirty && (
             <Pressable testID="note-page-save" onPress={save} accessibilityLabel="Save note page" style={iconBtn(false)}>
