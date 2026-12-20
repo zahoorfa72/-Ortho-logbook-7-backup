@@ -22,9 +22,23 @@ export default ({ config }: ConfigContext): ExpoConfig => {
     throw new Error("APP_PACKAGE_ID must be a valid reverse-domain application ID.");
   }
 
+  const googleIosClientId = String(process.env.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID || "").trim();
+  const googleIosUrlScheme = googleIosClientId
+    ? `com.googleusercontent.apps.${googleIosClientId
+        .replace(/\\.apps\\.googleusercontent\\.com$/i, "")
+        .split(".")
+        .pop()}`
+    : "";
+
+  // Google Sign-In on iOS requires the reversed iOS OAuth client ID URL
+  // scheme. Keep Android builds unchanged and allow the iOS client ID to be
+  // supplied as a GitHub/EAS secret instead of committing OAuth credentials.
   const plugins = (base.plugins || []).map((entry: any) => {
     if (Array.isArray(entry) && entry[0] === "expo-splash-screen") {
       return [entry[0], { ...entry[1], image: splashImagePath }];
+    }
+    if (entry === "@react-native-google-signin/google-signin" && googleIosUrlScheme) {
+      return [entry, { iosUrlScheme: googleIosUrlScheme }];
     }
     return entry;
   }) as ExpoConfig["plugins"];

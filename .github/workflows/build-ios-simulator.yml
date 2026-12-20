@@ -3,6 +3,8 @@ name: Build iOS Simulator App
 on:
   workflow_dispatch:
   push:
+    branches: [main, "feat/ios-parity-supabase-20261221"]
+  pull_request:
     branches: [main]
 
 permissions:
@@ -50,6 +52,47 @@ jobs:
       - name: TypeScript validation
         working-directory: frontend
         run: yarn run tsc --noEmit
+
+      - name: Validate iOS configuration and shared Supabase project
+        working-directory: frontend
+        run: |
+          set -euo pipefail
+          npx expo config --json > "$RUNNER_TEMP/ortho-expo-config.json"
+          node - "$RUNNER_TEMP/ortho-expo-config.json" <<'NODE'
+          const fs = require("node:fs");
+          const config = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+          const source = fs.readFileSync("src/lib/supabase.ts", "utf8");
+          const requiredPlugins = [
+            "expo-sqlite",
+            "expo-secure-store",
+            "@react-native-google-signin/google-signin",
+            "react-native-document-scanner-plugin",
+            "expo-background-task"
+          ];
+          const plugins = (config.plugins || []).map((entry) =>
+            Array.isArray(entry) ? entry[0] : entry
+          );
+          const missing = requiredPlugins.filter((name) => !plugins.includes(name));
+          if (config.ios?.bundleIdentifier !== "com.orthologbook.com") {
+            throw new Error("Unexpected iOS bundle identifier: " + config.ios?.bundleIdentifier);
+          }
+          if (config.ios?.supportsTablet !== true) {
+            throw new Error("iPad support must remain enabled.");
+          }
+          for (const key of [
+            "NSCameraUsageDescription",
+            "NSPhotoLibraryUsageDescription",
+            "NSMicrophoneUsageDescription",
+            "NSSpeechRecognitionUsageDescription"
+          ]) {
+            if (!config.ios?.infoPlist?.[key]) missing.push("iOS permission " + key);
+          }
+          if (!source.includes('schema: "ortho_logbook"')) {
+            throw new Error("iOS must use the existing ortho_logbook Supabase schema.");
+          }
+          if (missing.length) throw new Error("Missing iOS configuration: " + missing.join(", "));
+          console.log("iOS bundle, permissions, native plugins and shared Supabase schema validated.");
+          NODE
 
       - name: Generate iOS native project
         working-directory: frontend
