@@ -8,6 +8,7 @@ import { storage } from "@/src/utils/storage";
 import { db, initializeDatabase } from "@/src/db/database";
 import { archiveEligiblePatientImages, archivePatientImagesForPatient, getLocalPatientImageArchives, getPatientImageArchive, installPatientImageArchivePdf, removePatientImageArchive, setPatientImageArchiveDriveState, type PatientImageArchive } from "@/src/utils/storage/patient-image-archive";
 import { setDriveSyncState } from "@/src/utils/storage/drive-sync-status";
+import { decidePatientPdfUpload } from "@/src/utils/patient-image-policy";
 
 const LAST_DRIVE_BACKUP_KEY = "ortho_drive_last_successful_backup";
 const LAST_DRIVE_CONTENT_HASH_KEY = "ortho_drive_last_uploaded_content_hash";
@@ -1433,6 +1434,57 @@ async function findPatientPdfByPatientId(patientId: string): Promise<any | null>
         String(item.appProperties?.orthoPatientId || "") === id) || null
     : null;
 }
+async function findPatientPdfsByPatientId(patientId: string): Promise<any[]> {
+  const id = String(patientId || "").trim().slice(0, 100);
+  if (!id) return [];
+  const q = encodeURIComponent("appProperties has { key='orthoPatientId' and value='" +
+    escapeDriveQuery(id) + "' } and mimeType = 'application/pdf' and trashed = false");
+  const response = await driveRequest(DRIVE_API + "?q=" + q +
+    "&spaces=drive&pageSize=100&orderBy=modifiedTime%20desc&includeItemsFromAllDrives=true&supportsAllDrives=true&fields=files(id,name,mimeType,size,modifiedTime,parents,appProperties)");
+  const data = await response.json();
+  return Array.isArray(data.files)
+    ? data.files.filter((item: any) => item?.id && item.mimeType === "application/pdf" &&
+        String(item.appProperties?.orthoPatientId || "") === id)
+    : [];
+}
+// Legacy PDFs may have no appProperties and sit in the root folder under a
+// previous patient name. The file name always ends with the patient id
+// suffix, so search by that before ever creating a second PDF.
+async function findPatientPdfByIdSuffix(patientId: string, rootFolderId: string): Promise<any | null> {
+  const suffix = String(patientId || "").replace(/[^a-zA-Z0-9 -]/g, "").trim().slice(-10);
+  if (suffix.length < 6) return null;
+  const q = encodeURIComponent("name contains '" + escapeDriveQuery(suffix) +
+    "' and mimeType = 'application/pdf' and trashed = false");
+  const response = await driveRequest(DRIVE_API + "?q=" + q +
+    "&spaces=drive&pageSize=50&orderBy=modifiedTime%20desc&includeItemsFromAllDrives=true&supportsAllDrives=true&fields=files(id,name,mimeType,size,modifiedTime,parents,appProperties)");
+  const data = await response.json();
+  const files = Array.isArray(data.files) ? data.files : [];
+  for (const file of files) {
+    if (!file?.id || file.mimeType !== "application/pdf") continue;
+    const owner = String(file.appProperties?.orthoPatientId || "");
+    if (owner && owner !== String(patientId).slice(0, 100)) continue;
+    if (!String(file.name || "").includes(suffix)) continue;
+    if (await isPatientPdfInsideRootFolder(file, rootFolderId)) return file;
+  }
+  return null;
+}
+function patientPdfUploadDecision(archive: PatientImageArchive, remote: any, intentionalDeleteCount = 0) {
+  const remoteCountRaw = remote?.appProperties?.orthoImageCount;
+  return decidePatientPdfUpload({
+    remoteExists: !!remote?.id,
+    remoteStamp: String(remote?.appProperties?.orthoSourceStamp || ""),
+    remoteImageCount: remoteCountRaw === undefined || remoteCountRaw === null || remoteCountRaw === ""
+      ? null : Number(remoteCountRaw),
+    archiveStamp: archive.sourceStamp,
+    archiveImageCount: Number(archive.imageCount || 0),
+    baseRemoteStamp: archive.baseDriveSourceStamp || archive.driveSourceStamp || "",
+    intentionalDeleteCount,
+  });
+}
+const MERGE_REQUIRED_MESSAGE =
+  "This patient's Google Drive PDF has images that are not on this phone yet. " +
+  "The Drive PDF was left unchanged so no image is lost. Connect the clinic Google account " +
+  "and open the patient file so the images merge first; the upload is waiting and will retry.";
 async function verifyPatientPdf(fileId: string): Promise<any> {
   const response = await driveRequest(DRIVE_API + "/" + encodeURIComponent(fileId) + "?supportsAllDrives=true&fields=id,name,mimeType,size,modifiedTime,parents,appProperties,trashed");
   const item = await response.json();
@@ -1506,11 +1558,11 @@ async function uploadPatientPdf(archive: PatientImageArchive, folderId: string, 
   }
   return verified;
 }
-export async function ensurePatientImagePdfOnDrive(patientId: string, onProgress?: (stage: string) => void): Promise<{ fileId: string; fileName: string; url: string }> {
+export async function ensurePatientImagePdfOnDrive(patientId: string, onProgress?: (stage: string) => void, options?: { intentionalDeleteCount?: number }): Promise<{ fileId: string; fileName: string; url: string }> {
   return queueDriveOperation(async () => {
     let archive: Awaited<ReturnType<typeof archivePatientImagesForPatient>>;
     try {
-      archive = await archivePatientImagesForPatient(patientId, onProgress);
+      archive = await archivePatientImagesForPatient(patientId, onProgress, false, { intentionalDeleteCount: options?.intentionalDeleteCount });
     } catch (error: any) {
       const msg = String(error?.message || error || "");
       if (/no images|no locally available images|empty PDF was created|No patient images/i.test(msg)) {
@@ -1550,6 +1602,36 @@ export async function ensurePatientImagePdfOnDrive(patientId: string, onProgress
     }
     if (!remote) remote = await findPatientPdfByPatientId(archive.patientId);
     if (!remote) remote = await findPatientPdfInFolder(archive.fileName, folderId);
+    if (!remote) remote = await findPatientPdfInFolder(archive.fileName, String(rootFolder.id));
+    if (!remote) remote = await findPatientPdfByIdSuffix(archive.patientId, String(rootFolder.id));
+    // One patient = one Drive PDF, updated in place. If exact duplicate
+    // copies already exist (same stamp + image count), trash the extras so
+    // the patient never keeps a doubled PDF; differing copies are left
+    // alone and the merge guard below decides.
+    if (remote?.id) {
+      try {
+        const allRemote = await findPatientPdfsByPatientId(archive.patientId);
+        for (const extra of allRemote) {
+          if (String(extra.id) === String(remote.id)) continue;
+          const sameContent =
+            String(extra.appProperties?.orthoSourceStamp || "") ===
+              String(remote.appProperties?.orthoSourceStamp || "") &&
+            String(extra.appProperties?.orthoImageCount || "") ===
+              String(remote.appProperties?.orthoImageCount || "");
+          if (sameContent && String(remote.appProperties?.orthoSourceStamp || "")) {
+            await driveRequest(DRIVE_API + "/" + encodeURIComponent(String(extra.id)) + "?supportsAllDrives=true",
+              { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ trashed: true }) })
+              .catch(() => {});
+          }
+        }
+      } catch {}
+    }
+    // SERIOUS merge guard: never overwrite a Drive PDF that may hold
+    // images this phone does not have (staff adds 1, Drive has 3).
+    if (remote?.id && patientPdfUploadDecision(archive, remote, options?.intentionalDeleteCount) === "merge-required") {
+      onProgress?.(MERGE_REQUIRED_MESSAGE);
+      throw new Error(MERGE_REQUIRED_MESSAGE);
+    }
     if (remote && remote.mimeType === "application/pdf" &&
         Number(remote.size || 0) === Number(local.size || 0) &&
         String(remote.appProperties?.orthoPatientId || "") === archive.patientId &&
@@ -1678,6 +1760,7 @@ export async function uploadPatientImageArchivesToDrive(
         }
         if (!remote) remote = await findPatientPdfByPatientId(archive.patientId);
         if (!remote) remote = await findPatientPdfInFolder(archive.fileName, folderId);
+        if (!remote) remote = await findPatientPdfByIdSuffix(archive.patientId, folderId);
         const local = archive.localUri ? await FileSystem.getInfoAsync(archive.localUri) : null;
         const localExists = !!local?.exists && Number(local?.size || 0) >= 8;
         const remoteMatchesArchive = !!remote &&
@@ -1695,6 +1778,13 @@ export async function uploadPatientImageArchivesToDrive(
           // writing a manifest reference to a Drive file that was not verified.
           await setPatientImageArchiveDriveState(archive.fileName, archive.sourceStamp, "");
           onProgress?.("Patient PDF not verified on Drive and no local PDF is available to upload: " + archive.fileName + ". The main patient data backup will continue.");
+          continue;
+        }
+        // SERIOUS merge guard (backup pass too): a partial local PDF must
+        // never replace the fuller Drive PDF. Defer; merge on patient
+        // open/add brings the full set back, then the upload retries.
+        if (remote?.id && patientPdfUploadDecision(archive, remote) === "merge-required") {
+          onProgress?.("Patient PDF merge waiting for " + archive.patientName + ": Drive has images not on this phone; Drive PDF left unchanged.");
           continue;
         }
         onProgress?.("Uploading patient PDF " + (i + 1) + "/" + archives.length + ": " + archive.fileName);
@@ -2068,6 +2158,9 @@ export async function downloadPatientImageArchiveForPatient(
       // so the uploader does not treat it as stale and re-upload it as a
       // second PDF after the download.
       driveSourceStamp: String(remote.appProperties?.orthoSourceStamp || local?.driveSourceStamp || ""),
+      // Merge lineage: this phone now holds the full Drive set. Legacy
+      // PDFs without a stamp use the file id as the lineage token.
+      baseDriveSourceStamp: String(remote.appProperties?.orthoSourceStamp || ("file:" + String(remote.id))),
     }, result.uri);
     const installed = await getPatientImageArchive(patientId);
     if (!installed?.localUri) throw new Error("The patient PDF was downloaded, but the verified phone copy could not be found.");

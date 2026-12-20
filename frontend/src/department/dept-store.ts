@@ -10,6 +10,11 @@
 import * as Crypto from "expo-crypto";
 import { db, initializeDatabase } from "@/src/db/database";
 import {
+  PATIENT_IMAGE_META_KEY,
+  parsePatientImageMeta,
+  serializePatientImageMeta,
+} from "@/src/utils/patient-image-policy";
+import {
   canAddNotePage, canAllotQr, canDeleteHistoryRecord, canDeleteRecords, canEditNotePage, resolveDoctorRecipient, validateFormDate, todayIso,
   normalizeNoteCategory, noteCategoryForRecord, noteCategoryLabel, operationNoteUndone, type NoteCategory,
   dcConversionIsValid,
@@ -480,18 +485,46 @@ export function addLabReport(input: {
   });
 }
 
-/** Attach a lab-report image to the patient pictures (existing PDF path). */
-export function attachPhotoToPatient(patientId: string, uri: string) {
+/**
+ * Attach an image to the patient pictures (lab report / note page).
+ * Any user may add an image to any patient, whoever added the patient;
+ * added-by metadata is recorded so delete/edit-own rules and the
+ * auto-download manifest work for these images too. The caller merges +
+ * uploads the Drive PDF (uploadMergedPatientImagePdf) so existing Drive
+ * images are never replaced by a local-only set.
+ */
+export function attachPhotoToPatient(patientId: string, uri: string, user?: DeptUser) {
   initializeDatabase();
-  const row = db.getFirstSync<any>("SELECT photos_json, photo_uri FROM patients WHERE id=? LIMIT 1", [patientId]);
+  const row = db.getFirstSync<any>("SELECT photos_json, photo_uri, custom_data_json FROM patients WHERE id=? LIMIT 1", [patientId]);
   if (!row) throw new Error("Patient not found.");
   let photos: string[] = [];
   try { const parsed = JSON.parse(String(row.photos_json || "[]")); if (Array.isArray(parsed)) photos = parsed.filter((x: any) => typeof x === "string" && x); } catch {}
   if (!photos.length && row.photo_uri) photos = [String(row.photo_uri)];
-  if (!photos.includes(uri)) photos.push(uri);
+  if (photos.includes(uri)) return;
+  photos.push(uri);
+  let customData: Record<string, string> = {};
+  try {
+    const parsed = JSON.parse(String(row.custom_data_json || "{}"));
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      for (const [key, value] of Object.entries(parsed)) {
+        customData[key] = value == null ? "" : typeof value === "string" ? value : String(value);
+      }
+    }
+  } catch {}
+  const meta = parsePatientImageMeta(customData[PATIENT_IMAGE_META_KEY]);
+  meta.push({
+    id: "img-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10),
+    hash: "",
+    addedById: String(user?.id || ""),
+    addedByName: String(user?.name || ""),
+    addedByEmail: String(user?.email || "").toLowerCase(),
+    addedAt: nowIso(),
+    source: "upload",
+  });
+  customData[PATIENT_IMAGE_META_KEY] = serializePatientImageMeta(meta);
   db.runSync(
-    "UPDATE patients SET photos_json=?, photo_uri=?, updated_at=? WHERE id=?",
-    [JSON.stringify(photos), photos[0] || uri, nowIso(), patientId],
+    "UPDATE patients SET photos_json=?, photo_uri=?, custom_data_json=?, updated_at=? WHERE id=?",
+    [JSON.stringify(photos), photos[0] || uri, JSON.stringify(customData), nowIso(), patientId],
   );
 }
 

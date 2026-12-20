@@ -32,8 +32,8 @@ test("doctor desktop shortcuts on dashboard and Android home screen", () => {
   assert.match(plugin, /frontend:\/\/department\?shortcut=/);
 });
 
-test("voice start passes language string, version 1.5.9/28", () => {
+test("voice start passes language string, version 1.6.0/29", () => {
   assert.match(voice, /speech\.start\(String\(picked\.locale/);
-  assert.equal(app.version, "1.5.9");
-  assert.equal(app.android.versionCode,28);
+  assert.equal(app.version, "1.6.0");
+  assert.equal(app.android.versionCode,29);
 });

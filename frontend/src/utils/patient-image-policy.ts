@@ -272,6 +272,98 @@ export function shouldAutoDownload(input: {
   return expected - localPresent > tombstones.length;
 }
 
+/**
+ * Recent-patient rule for sync-pass auto-download: patients from the last
+ * 15 days, and every new patient (a new image added in the last 15 days
+ * counts even on an older patient), auto-download to every user. Older
+ * patients still auto-download when opened; the sync pass just does not
+ * spend bandwidth on them first.
+ */
+export function isRecentPatientForAutoDownload(input: {
+  patientDate?: string | null;
+  createdAt?: string | null;
+  metaAddedAts?: (string | null | undefined)[];
+  now?: number;
+}): boolean {
+  const now = typeof input.now === "number" ? input.now : Date.now();
+  const cutoff = now - IMAGE_EXPIRY_MS;
+  const times = [input.patientDate, input.createdAt, ...(input.metaAddedAts || [])]
+    .map(parseTime).filter(Boolean);
+  if (!times.length) return true; // unknown age: do not starve a new patient
+  return Math.max(...times) >= cutoff;
+}
+
+/**
+ * Union of image identities for a PDF merge: existing Drive images first
+ * (their order), then local/new images not already present, minus images
+ * the owner/admin intentionally deleted. Each identity exactly once —
+ * this is the A,B,C in Drive + D added locally = A,B,C,D rule, and the
+ * delete-own rule (remove only the deleted identity, keep the rest).
+ */
+export function mergeImageIdentities(
+  existingIds: string[],
+  localIds: string[],
+  intentionalDeleteIds: string[] = [],
+): string[] {
+  const deleted = new Set((intentionalDeleteIds || []).map(clean).filter(Boolean));
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const id of [...(existingIds || []), ...(localIds || [])]) {
+    const value = clean(id);
+    if (!value || seen.has(value) || deleted.has(value)) continue;
+    seen.add(value);
+    result.push(value);
+  }
+  return result;
+}
+
+export type PatientPdfUploadDecision =
+  | "create" // no Drive PDF yet: create the one PDF
+  | "already-uploaded" // Drive already holds exactly this PDF
+  | "overwrite-same-file" // proven superset (or intentional delete): update in place
+  | "merge-required"; // Drive may hold images this phone lacks: never overwrite
+
+/**
+ * SERIOUS data-loss guard for every patient-PDF upload. A local PDF may
+ * replace the Drive PDF only when this phone provably holds every image
+ * the Drive PDF holds:
+ * - the archive was built from the current Drive stamp (base token), so
+ *   no other phone changed the PDF since our merge/download, and
+ * - the local image count covers the Drive count, allowing only the
+ *   exact number of intentional owner/admin deletions.
+ * Anything else (staff phone with no local images adds 1 while Drive has
+ * 3, another phone added an image meanwhile, legacy PDF with no stamp
+ * lineage) is merge-required: fetch + union first, or queue. A partial
+ * overwrite would delete other users' images from Drive.
+ */
+export function decidePatientPdfUpload(input: {
+  remoteExists: boolean;
+  remoteStamp?: string | null;
+  remoteImageCount?: number | null; // null/undefined = unknown
+  archiveStamp?: string | null;
+  archiveImageCount: number;
+  baseRemoteStamp?: string | null; // Drive stamp/token this archive was built from
+  intentionalDeleteCount?: number;
+}): PatientPdfUploadDecision {
+  if (!input.remoteExists) return "create";
+  const remoteStamp = clean(input.remoteStamp);
+  const archiveStamp = clean(input.archiveStamp);
+  if (remoteStamp && archiveStamp && remoteStamp === archiveStamp) {
+    return "already-uploaded";
+  }
+  const base = clean(input.baseRemoteStamp);
+  if (!base || (remoteStamp && base !== remoteStamp)) return "merge-required";
+  const remoteCount = typeof input.remoteImageCount === "number" &&
+    Number.isFinite(input.remoteImageCount) && input.remoteImageCount >= 0
+    ? input.remoteImageCount : null;
+  const deletes = Math.max(0, Number(input.intentionalDeleteCount) || 0);
+  if (remoteCount !== null &&
+      Math.max(0, Number(input.archiveImageCount) || 0) < remoteCount - deletes) {
+    return "merge-required";
+  }
+  return "overwrite-same-file";
+}
+
 const RECORD_FIELDS = [
   "mrNo", "name", "gender", "age", "diagnosis", "procedure", "procedureII",
   "implant", "implantII", "implantId", "implantIIId", "address", "fileName",

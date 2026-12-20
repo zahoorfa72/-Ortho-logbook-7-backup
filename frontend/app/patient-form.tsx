@@ -36,7 +36,7 @@ import { uniqueTempName } from "@/src/utils/unique-temp-name";
 import { formatInventoryLabel } from "@/src/utils/inventory-label";
 import { removeDuplicateProcedureAliases } from "@/src/utils/procedure-names";
 import { createPatientImagePdfFile, getPatientImageArchive } from "@/src/utils/storage/patient-image-archive";
-import { deletePatientImagePdfFromDrive, ensurePatientImagePdfOnDrive } from "@/src/utils/storage/google-drive";
+import { deletePatientImagePdfFromDrive } from "@/src/utils/storage/google-drive";
 import {
   PATIENT_IMAGE_META_KEY,
   canDeleteImage,
@@ -56,8 +56,7 @@ import {
 import { expirePatientImagesForUser } from "@/src/utils/storage/patient-image-expiry";
 import {
   importPatientImagesFromDrive,
-  mergeExpiredImagesForPdfRebuild,
-  removeTemporaryMergedImages,
+  uploadMergedPatientImagePdf,
 } from "@/src/utils/storage/patient-image-download";
 import { fontFamily, fontSize, makeStyles, radius, spacing, useTheme } from "@/src/theme";
 const LAB_OCR_PIPELINE_VERSION = "row-safe-2026-11-04-v16-qualitative-screening-results";
@@ -1431,11 +1430,15 @@ export default function PatientForm() {
         : null;
       const byUri: Record<string, PatientImageMeta> = {};
       let soonest: number | null = null;
-      for (const uri of p.photos) {
+      for (let photoIndex = 0; photoIndex < p.photos.length; photoIndex++) {
+        const uri = p.photos[photoIndex];
         const hash = await hashPatientImage(uri).catch(() => "");
         const seen = hash ? local?.seen[hash] : undefined;
         const entry = meta.find((candidate) => candidate.hash === hash) ||
-          meta.find((candidate) => seen?.metaId && candidate.id === seen.metaId);
+          meta.find((candidate) => seen?.metaId && candidate.id === seen.metaId) ||
+          // Lab/note-page attachments record added-by without a content
+          // hash; metadata order is photo order when counts line up.
+          (meta.length === p.photos.length ? meta[photoIndex] : undefined);
         if (entry) {
           byUri[uri] = entry;
         } else if (!savedUris.has(uri) && user) {
@@ -1505,9 +1508,19 @@ export default function PatientForm() {
         qc.invalidateQueries({ queryKey: ["patients-paged"] });
         qc.invalidateQueries({ queryKey: ["patient-detail", String(id)] });
         toast("Downloaded " + result.imported + " image(s) from this patient's Drive PDF.", "success");
-      } catch {
-        // Drive not connected or folder not shared on this phone: stay
-        // silent here; the manual download button reports the error.
+      } catch (error: any) {
+        // Honest prompt, never silent failure: images exist for this
+        // patient but Drive is not reachable on this phone. Any user can
+        // connect the clinic Google account in Settings — no admin
+        // permission is needed to download patient images.
+        const metaCount = parsePatientImageMeta(p.customData?.[PATIENT_IMAGE_META_KEY]).length;
+        if (!cancelled && metaCount > p.photos.length) {
+          toast(
+            "Patient images are in Google Drive. Connect the clinic Google account in Settings to download them to this phone — no admin permission needed. (" +
+            String(error?.message || error || "Drive unavailable") + ")",
+            "info",
+          );
+        }
       }
     })();
     return () => { cancelled = true; };
@@ -1575,26 +1588,23 @@ export default function PatientForm() {
   // Create/update the stable per-patient PDF immediately after an image-bearing
   // patient change. The local archive is saved before Drive is contacted, so an
   // offline upload can be retried by the normal automatic Drive backup.
-  const uploadCurrentPatientImagesToDrive = async (patientId: string, imageCount: number) => {
+  const uploadCurrentPatientImagesToDrive = async (
+    patientId: string,
+    imageCount: number,
+    options?: { intentionalDeleteCount?: number; excludePageIndexes?: number[] },
+  ) => {
     if (!patientId || imageCount <= 0) return; // Never replace a valid PDF with an empty one.
-    let temporaryUris: string[] = [];
     try {
-      // If some images expired locally on this non-admin phone, bring the
-      // full set back temporarily so the rebuilt Drive PDF never loses
-      // them, then remove the temporary copies again.
-      try {
-        const merge = await mergeExpiredImagesForPdfRebuild(patientId);
-        temporaryUris = merge.temporaryUris;
-      } catch {}
-      await ensurePatientImagePdfOnDrive(patientId);
+      // SERIOUS merge accuracy: fetch the existing Drive PDF and union its
+      // images with local/new images first (A,B,C in Drive + D added here
+      // = A,B,C,D, each once, same Drive file). If the Drive PDF cannot
+      // be fetched, uploadMergedPatientImagePdf throws and NOTHING is
+      // overwritten; the upload stays pending and retries.
+      await uploadMergedPatientImagePdf(patientId, options);
       toast("Patient image PDF uploaded and verified in the Google Drive Patient Image PDFs folder.", "success");
     } catch (error: any) {
       toast("Patient data and images are saved on this phone. PDF upload to Google Drive is pending and will retry: " +
         String(error?.message || error), "info");
-    } finally {
-      if (temporaryUris.length) {
-        await removeTemporaryMergedImages(patientId, temporaryUris).catch(() => {});
-      }
     }
   };
 
@@ -1644,7 +1654,16 @@ export default function PatientForm() {
         ]);
         toast("Image removed from this patient record.", "success");
         triggerAutomaticDriveBackup("patients");
-        if (photos.length > 0) void uploadCurrentPatientImagesToDrive(String(id), photos.length);
+        if (photos.length > 0) {
+          const metaBefore = parsePatientImageMeta(p.customData?.[PATIENT_IMAGE_META_KEY]);
+          const deletedPageIndex = removedMeta?.id
+            ? metaBefore.findIndex((entry) => entry.id === removedMeta.id)
+            : idx;
+          void uploadCurrentPatientImagesToDrive(String(id), photos.length, {
+            intentionalDeleteCount: 1,
+            excludePageIndexes: deletedPageIndex >= 0 ? [deletedPageIndex] : [],
+          });
+        }
       } catch (error: any) {
         toast(error?.message || "Could not remove image. The patient record was not changed.", "error");
       } finally {
@@ -1682,7 +1701,7 @@ export default function PatientForm() {
               // A missing image set must never replace or delete a previously valid PDF.
               throw new Error("This patient has no images. The existing Google Drive PDF was left unchanged.");
             }
-            await ensurePatientImagePdfOnDrive(patientId);
+            await uploadMergedPatientImagePdf(patientId);
             const latest = await getPatientImageArchive(patientId);
             setPatientArchiveAvailable(!!latest);
             setPatientArchiveOnDrive(!!latest?.driveFileId);
@@ -1772,6 +1791,17 @@ export default function PatientForm() {
   const openPhotoEditor = (idx: number) => {
     const uri = p.photos[idx];
     if (!uri) return;
+    // Edit rule mirrors delete: own images only, admin any. Any user may
+    // add/download images, but nobody edits another user's image.
+    const meta = photoMetaByUri[uri];
+    if (meta && user && !canDeleteImage(user, meta)) {
+      toast(
+        "You can only edit images you added. This image was added by " +
+        imageOwnerLabel(meta) + ". Only an administrator can edit it.",
+        "error",
+      );
+      return;
+    }
     setSelectedPhoto(null);
     setPerspectiveMode(false);
     setPerspectiveHtml("");

@@ -25,6 +25,7 @@ import { db, initializeDatabase } from "@/src/db/database";
 import {
   PATIENT_IMAGE_META_KEY,
   isAdminUser,
+  isRecentPatientForAutoDownload,
   isTombstoned,
   parsePatientImageMeta,
   shouldAutoDownload,
@@ -41,7 +42,7 @@ import {
   isStronglyStampedPageImage,
   readPatientPhotoRow,
 } from "@/src/utils/storage/patient-image-archive";
-import { downloadPatientImageArchiveForPatient } from "@/src/utils/storage/google-drive";
+import { downloadPatientImageArchiveForPatient, ensurePatientImagePdfOnDrive } from "@/src/utils/storage/google-drive";
 import {
   currentImageUser,
   writeLocalPatientPhotos,
@@ -124,7 +125,7 @@ const importInFlight = new Map<string, Promise<PatientImageImportResult>>();
  */
 export function importPatientImagesFromDrive(
   patientId: string,
-  options: { mode: "auto" | "manual" | "rebuild"; user?: CurrentImageUser | null } = { mode: "auto" },
+  options: { mode: "auto" | "manual" | "rebuild"; user?: CurrentImageUser | null; excludePageIndexes?: number[] } = { mode: "auto" },
 ): Promise<PatientImageImportResult> {
   const id = String(patientId || "").trim();
   const key = id + ":" + options.mode;
@@ -139,7 +140,7 @@ export function importPatientImagesFromDrive(
 
 async function doImportPatientImagesFromDrive(
   patientId: string,
-  options: { mode: "auto" | "manual" | "rebuild"; user?: CurrentImageUser | null },
+  options: { mode: "auto" | "manual" | "rebuild"; user?: CurrentImageUser | null; excludePageIndexes?: number[] },
 ): Promise<PatientImageImportResult> {
   const id = String(patientId || "").trim();
   if (!id) throw new Error("Save this patient record before downloading archived images.");
@@ -226,10 +227,19 @@ async function doImportPatientImagesFromDrive(
 
   // Legacy PDF with no metadata mapping: assume local images are the first
   // pages and only import the missing tail instead of duplicating all.
-  const legacyStartIndex = meta.length === 0 && presentCount > 0
+  // Metadata order is PDF page order; images added locally since the last
+  // upload are appended, so the first pages.length entries map to pages
+  // even when meta is longer (Drive A,B,C + local new D: meta A,B,C,D).
+  const metaByIndex = meta.length >= pages.length ? meta.slice(0, pages.length) : [];
+  // Legacy PDF, no metadata: local images are the PDF set only when the
+  // local archive stamp proves it. Otherwise (staff phone has only the
+  // new image D, Drive PDF has A,B,C) import every page and union —
+  // assuming local = first pages would lose A and B on the next upload.
+  const localArchiveIsPdfSet = !!archive?.sourceStamp &&
+    archive.sourceStamp === downloaded.sourceStamp;
+  const legacyStartIndex = meta.length === 0 && presentCount > 0 && localArchiveIsPdfSet
     ? Math.max(0, pages.length - presentCount)
     : 0;
-  const metaByIndex = meta.length === pages.length ? meta : [];
 
   // Drop previous page renders even when the marker is missing/stale
   // (existing patients): a strongly-stamped picture is an old render of
@@ -258,7 +268,9 @@ async function doImportPatientImagesFromDrive(
   const importedUris: string[] = [];
   const importedSeen: { hash: string; metaId: string }[] = [];
   let skippedExpired = 0;
+  const excludePages = new Set(options.excludePageIndexes || []);
   for (let index = legacyStartIndex; index < pages.length; index++) {
+    if (excludePages.has(index)) continue; // intentionally deleted by owner/admin
     const entry = metaByIndex[index];
     if (entry && presentMetaIds.has(entry.id)) continue;
     if (options.mode === "auto" && !isAdminUser(user) && isTombstoned(local.expired, {
@@ -312,23 +324,99 @@ async function doImportPatientImagesFromDrive(
 }
 
 /**
- * Before rebuilding/uploading the Drive PDF from a phone where some images
- * expired locally, temporarily bring the full set back so the rebuilt PDF
- * never loses the expired images. Caller rebuilds/uploads, then removes
- * the temporary URIs again (tombstones stay, so auto-download will not
- * bring them back).
+ * SERIOUS merge-before-upload: before rebuilding/uploading the Drive PDF,
+ * bring the full Drive set back onto this phone and union it with local
+ * images, so the rebuilt PDF contains existing Drive images + new local
+ * images, each exactly once. This runs for every user (no admin
+ * permission), whether images expired locally, were never downloaded to
+ * this phone, or another phone added them.
+ *
+ * - No Drive PDF yet: nothing to merge, upload creates the one PDF.
+ * - Drive PDF exists but cannot be fetched/parsed (offline, Google not
+ *   connected, folder not shared): THROWS. The caller must not upload a
+ *   partial local-only PDF; the upload stays queued/pending and retries.
+ * Returns imported URIs that were only brought back temporarily (images
+ * this non-admin user had already let expire); newly downloaded images
+ * stay in the patient file for their 15 days.
  */
+export async function mergeDriveImagesBeforePdfUpload(
+  patientId: string,
+  options: { excludePageIndexes?: number[] } = {},
+): Promise<{ merged: boolean; temporaryUris: string[]; noRemotePdf: boolean }> {
+  const id = String(patientId || "").trim();
+  const user = await currentImageUser();
+  if (!id || !user) return { merged: false, temporaryUris: [], noRemotePdf: false };
+  const userKey = patientImageUserKey(user);
+  const before = await getPatientImageLocalState(userKey, id).catch(() => null);
+  const tombstonedMetaIds = new Set((before?.expired || []).map((stone) => stone.metaId).filter(Boolean));
+  let result: PatientImageImportResult;
+  try {
+    result = await importPatientImagesFromDrive(id, {
+      mode: "rebuild", user, excludePageIndexes: options.excludePageIndexes,
+    });
+  } catch (error: any) {
+    const message = String(error?.message || error || "");
+    if (/No verified image PDF for this exact patient ID was found/i.test(message)) {
+      return { merged: false, temporaryUris: [], noRemotePdf: true };
+    }
+    throw new Error(
+      "Patient image PDF upload is waiting: the existing Google Drive PDF could not be " +
+      "downloaded to merge first (" + message + "). The Drive PDF was left unchanged so " +
+      "no image is lost; connect the clinic Google account and retry.",
+    );
+  }
+  // Temporary = pages this user had already expired (tombstoned). They are
+  // needed for the merged PDF, then removed locally again; tombstones
+  // stay so auto-download does not bring them straight back.
+  let temporaryUris: string[] = [];
+  if (!isAdminUser(user) && tombstonedMetaIds.size && result.importedUris.length) {
+    const row = db.getFirstSync<any>(
+      "SELECT custom_data_json FROM patients WHERE id=? LIMIT 1", [id],
+    );
+    const meta = parsePatientImageMeta(parseCustomData(row?.custom_data_json)[PATIENT_IMAGE_META_KEY]);
+    const after = await getPatientImageLocalState(userKey, id).catch(() => null);
+    for (const uri of result.importedUris) {
+      const hash = await hashPatientImage(uri).catch(() => "");
+      const metaId = (hash && meta.find((entry) => entry.hash === hash)?.id) ||
+        (hash ? after?.seen[hash]?.metaId : "") || "";
+      if (metaId && tombstonedMetaIds.has(metaId)) temporaryUris.push(uri);
+    }
+  }
+  return { merged: result.imported > 0, temporaryUris, noRemotePdf: false };
+}
+
+/**
+ * Merge first, then upload the one Drive PDF in place. If the merge
+ * cannot fetch the existing Drive PDF, this throws and nothing is
+ * overwritten; the local image/PDF stays pending for retry.
+ */
+export async function uploadMergedPatientImagePdf(
+  patientId: string,
+  options: {
+    intentionalDeleteCount?: number;
+    excludePageIndexes?: number[];
+    onProgress?: (stage: string) => void;
+  } = {},
+): Promise<{ fileId: string; fileName: string; url: string }> {
+  const merge = await mergeDriveImagesBeforePdfUpload(patientId, {
+    excludePageIndexes: options.excludePageIndexes,
+  });
+  try {
+    return await ensurePatientImagePdfOnDrive(patientId, options.onProgress, {
+      intentionalDeleteCount: options.intentionalDeleteCount,
+    });
+  } finally {
+    if (merge.temporaryUris.length) {
+      await removeTemporaryMergedImages(patientId, merge.temporaryUris).catch(() => {});
+    }
+  }
+}
+
 export async function mergeExpiredImagesForPdfRebuild(
   patientId: string,
 ): Promise<{ merged: boolean; temporaryUris: string[] }> {
-  const id = String(patientId || "").trim();
-  const user = await currentImageUser();
-  if (!id || !user || isAdminUser(user)) return { merged: false, temporaryUris: [] };
-  const userKey = patientImageUserKey(user);
-  const local = await getPatientImageLocalState(userKey, id);
-  if (!local.expired.length) return { merged: false, temporaryUris: [] };
-  const result = await importPatientImagesFromDrive(id, { mode: "rebuild", user });
-  return { merged: result.imported > 0, temporaryUris: result.importedUris };
+  const result = await mergeDriveImagesBeforePdfUpload(patientId);
+  return { merged: result.merged, temporaryUris: result.temporaryUris };
 }
 
 export async function removeTemporaryMergedImages(
@@ -347,27 +435,40 @@ export async function removeTemporaryMergedImages(
 }
 
 /**
- * Sync-pass auto-download: a bounded number of patients whose synced
- * metadata says images exist that are not on this phone yet.
+ * Sync-pass auto-download for EVERY user (admin/doctor/staff, no admin
+ * permission): patients from the last 15 days and every new patient whose
+ * synced metadata (or Drive PDF stamp) says images exist that are not on
+ * this phone yet, newest first. Bounded per pass so a large database
+ * cannot stall sync; opening a patient always auto-downloads that
+ * patient regardless of age. Expired images are tombstone-filtered by
+ * shouldAutoDownload; genuinely new images still arrive.
  */
-export async function autoDownloadMissingPatientImages(limit = 2): Promise<number> {
+export async function autoDownloadMissingPatientImages(limit = 5): Promise<number> {
   const user = await currentImageUser();
   if (!user) return 0;
   initializeDatabase();
   const rows = db.getAllSync<any>(
-    `SELECT id, custom_data_json,
+    `SELECT id, date, created_at, custom_data_json,
        CASE WHEN json_valid(COALESCE(photos_json,'[]'))
          THEN json_array_length(photos_json) ELSE 0 END AS photo_count
-     FROM patients WHERE custom_data_json LIKE ?`,
-    ["%" + PATIENT_IMAGE_META_KEY + "%"],
+     FROM patients
+     WHERE custom_data_json LIKE ? OR custom_data_json LIKE ?
+     ORDER BY COALESCE(created_at, date) DESC`,
+    ["%" + PATIENT_IMAGE_META_KEY + "%", "%drivePatientImagePdfSourceStamp%"],
   );
   let importedPatients = 0;
   for (const row of rows) {
     if (importedPatients >= limit) break;
     const customData = parseCustomData(row.custom_data_json);
     const meta = parsePatientImageMeta(customData[PATIENT_IMAGE_META_KEY]);
+    const knownStamp = String(customData.drivePatientImagePdfSourceStamp || "");
+    if (!meta.length && !knownStamp) continue;
+    if (!isRecentPatientForAutoDownload({
+      patientDate: row.date, createdAt: row.created_at,
+      metaAddedAts: meta.map((entry) => entry.addedAt),
+    })) continue;
     const localCount = Number(row.photo_count || 0);
-    if (!meta.length || meta.length <= localCount) continue;
+    if (meta.length && meta.length <= localCount && !knownStamp) continue;
     const userKey = patientImageUserKey(user);
     const local = await getPatientImageLocalState(userKey, String(row.id));
     if (!shouldAutoDownload({
@@ -375,7 +476,7 @@ export async function autoDownloadMissingPatientImages(limit = 2): Promise<numbe
       localPresentCount: localCount,
       expectedCount: meta.length,
       localImportedStamp: local.lastImportedStamp,
-      knownStamp: "",
+      knownStamp,
       tombstones: local.expired,
       metaIds: meta.map((entry) => entry.id),
     })) continue;
@@ -384,7 +485,8 @@ export async function autoDownloadMissingPatientImages(limit = 2): Promise<numbe
       if (result.imported > 0) importedPatients++;
     } catch {
       // Drive not connected/shared on this phone, or PDF not uploaded yet:
-      // auto mode stays silent; opening the patient retries.
+      // auto mode stays silent; opening the patient retries and the
+      // manual download button / Settings Google connect explains it.
     }
   }
   return importedPatients;
