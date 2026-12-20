@@ -135,7 +135,8 @@ export function SupabaseChangeApprovalAlert() {
     mounted.current = true;
     let cancelled = false;
     let approvalChannel: ReturnType<typeof supabase.channel> | null = null;
-    void checkRequests();
+    // Defer the initial state refresh until after the effect commits.
+    const initialCheck = setTimeout(() => { void checkRequests(); }, 0);
     // Show a submitted request as soon as Supabase publishes it. Keep the
     // five-second foreground poll as a recovery path if realtime disconnects.
     void resolveOrthoWorkspaceId().then((workspaceId) => {
@@ -161,6 +162,7 @@ export function SupabaseChangeApprovalAlert() {
     return () => {
       cancelled = true;
       mounted.current = false;
+      clearTimeout(initialCheck);
       clearInterval(timer);
       subscription.remove();
       if (approvalChannel) void supabase.removeChannel(approvalChannel);
