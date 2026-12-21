@@ -58,6 +58,10 @@ function ErrorFallback({ error, resetError }: { error: Error; resetError: () => 
   };
 
   const handleReload = async () => {
+    if (Platform.OS === "web" && typeof window !== "undefined") {
+      window.location.reload();
+      return;
+    }
     try {
       await reloadAppAsync();
     } catch {
@@ -171,3 +175,8 @@ const useStyles = makeStyles((colors) => ({
     fontFamily: Platform.select({ ios: "Menlo", default: "monospace" }),
   },
 }));
+
+/** Router-compatible boundary (expo-router passes { error, retry }). */
+export function RouteErrorBoundary({ error, retry }: { error: Error; retry: () => void }) {
+  return <ErrorFallback error={error} resetError={retry} />;
+}

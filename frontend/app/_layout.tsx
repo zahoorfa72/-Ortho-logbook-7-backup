@@ -8,7 +8,11 @@ import { SafeAreaProvider } from "react-native-safe-area-context";
 import { QueryClientProvider } from "@tanstack/react-query";
 
 import { AuthProvider, useAuth } from "@/src/auth/AuthContext";
-import { ErrorBoundary } from "@/src/components/error-boundary";
+import { ErrorBoundary as AppErrorBoundary, RouteErrorBoundary } from "@/src/components/error-boundary";
+
+// expo-router reads a named ErrorBoundary export from route modules;
+// export a router-compatible one so it is never undefined on web.
+export const ErrorBoundary = RouteErrorBoundary;
 import { ToastProvider, useToast } from "@/src/components/toast";
 import { queryClient } from "@/src/query-client";
 import { initializeDatabase, repairDatabaseData } from "@/src/db/database";
@@ -156,13 +160,16 @@ export default function RootLayout() {
     "JetBrainsMono-Regular": require("../assets/fonts/JetBrainsMono-Regular.ttf"),
     "JetBrainsMono-Medium": require("../assets/fonts/JetBrainsMono-Medium.ttf"),
     "JetBrainsMono-Bold": require("../assets/fonts/JetBrainsMono-Bold.ttf"),
+    // Icon glyphs: without explicit registration the web build renders
+    // tofu boxes because the icon font is never loaded in the browser.
+    Ionicons: require("@react-native-vector-icons/ionicons/fonts/Ionicons.ttf"),
   });
 
   // Render the local app shell immediately; custom fonts swap in when ready.
   // Blocking the entire route tree on six font files delayed first paint.
 
   return (
-    <ErrorBoundary>
+    <AppErrorBoundary>
       <DatabaseBootstrap>
         <GestureHandlerRootView style={{ flex: 1 }}>
         <SafeAreaProvider>
@@ -223,6 +230,6 @@ export default function RootLayout() {
         </SafeAreaProvider>
       </GestureHandlerRootView>
       </DatabaseBootstrap>
-    </ErrorBoundary>
+    </AppErrorBoundary>
   );
 }

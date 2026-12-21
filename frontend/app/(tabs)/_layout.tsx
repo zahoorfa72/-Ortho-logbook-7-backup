@@ -6,6 +6,9 @@ import { Platform } from "react-native";
 import { useAuth } from "@/src/auth/AuthContext";
 import { usesNativeTabs } from "@/src/navigation";
 import { fontFamily, useTheme } from "@/src/theme";
+import { RouteErrorBoundary } from "@/src/components/error-boundary";
+
+export const ErrorBoundary = RouteErrorBoundary;
 
 export default function TabsLayout() {
   const { user, initializing } = useAuth();

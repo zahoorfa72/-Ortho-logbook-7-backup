@@ -26,11 +26,11 @@ test("all options inside the page as cream overlay, no empty area",()=>{
   // the old options ScrollView must not flex-eat the screen as empty space
   assert.doesNotMatch(file,/flexShrink: 1, backgroundColor: "#FFFDF4"/);
 });
-test("outside preview unchanged, version 1.6.5/34",()=>{
+test("outside preview unchanged, version 1.6.6/35",()=>{
   const file=read("frontend/app/patient-file.tsx");
   assert.match(file,/height: paperViewportH, backgroundColor: "#FFFDF4", borderWidth: 1/);
   const app=JSON.parse(read("frontend/app.json")).expo;
-  assert.equal(app.version,"1.6.5"); assert.equal(app.android.versionCode,34);
+  assert.equal(app.version,"1.6.6"); assert.equal(app.android.versionCode,35);
 });
 test("mockup layout: two compact rows + Save Note inside page",()=>{
   const file=read("frontend/app/patient-file.tsx");
