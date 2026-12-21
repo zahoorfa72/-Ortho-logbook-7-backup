@@ -110,7 +110,7 @@
     "runtimeVersion": "1.6.5",
     "updates": {
       "enabled": true,
-      "checkAutomatically": "NEVER",
+      "checkAutomatically": "ON_LOAD",
       "fallbackToCacheTimeout": 0,
       "url": "https://u.expo.dev/2b8346dd-e11a-4d00-8d00-e545158f7951",
       "requestHeaders": {

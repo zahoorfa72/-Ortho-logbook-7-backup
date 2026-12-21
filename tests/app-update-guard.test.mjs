@@ -55,7 +55,8 @@ test("automatic checks are throttled, first check always runs", () => {
   const { shouldAutoCheck } = loadLogic();
   const now = 1_000_000_000_000;
   assert.equal(shouldAutoCheck(null, now), true);
-  assert.equal(shouldAutoCheck(now - 60_000, now), false);
+  assert.equal(shouldAutoCheck(now - 30_000, now), false);
+  assert.equal(shouldAutoCheck(now - 61_000, now), true);
   assert.equal(shouldAutoCheck(now - 7 * 60 * 60 * 1000, now), true);
 });
 
@@ -87,7 +88,7 @@ test("download progress percent is clamped", () => {
 
 test("expo-updates installed and configured for manual in-app checks", () => {
   assert.match(PACKAGE_JSON.dependencies["expo-updates"], /^~57\./);
-  assert.equal(APP_JSON.expo.updates.checkAutomatically, "NEVER");
+  assert.equal(APP_JSON.expo.updates.checkAutomatically, "ON_LOAD");
   assert.equal(APP_JSON.expo.updates.fallbackToCacheTimeout, 0);
   // Runtime pinned to the installed 1.6.5 APK (2026-12-21): the appVersion
   // policy made every version bump unreachable by older APKs, so Check for

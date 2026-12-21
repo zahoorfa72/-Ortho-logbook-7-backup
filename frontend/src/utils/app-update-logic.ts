@@ -17,7 +17,10 @@ export type AppUpdatePhase =
   | "error";
 
 export const UPDATE_SNOOZE_MS = 24 * 60 * 60 * 1000;
-export const UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
+// Launch/foreground checks must actually run when the app opens: the old
+// 6-hour throttle (stamped even on failure) meant a newly published update
+// showed nothing on open for hours. Only debounce rapid foreground flips.
+export const UPDATE_CHECK_INTERVAL_MS = 60 * 1000;
 
 /** True when the user tapped "Later" for this exact update recently. */
 export function isSnoozed(

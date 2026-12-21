@@ -39,3 +39,17 @@ test("false PDF badge reconciles against Drive by patient ID", () => {
   // stamp equality alone confirms, regenerated size must not block it
   assert.doesNotMatch(drive, /remoteMatchesArchive && \(!localExists/);
 });
+
+test("auto update shows on launch/foreground and downloads in dialog", () => {
+  const logic = readFileSync("frontend/src/utils/app-update-logic.ts", "utf8");
+  const update = readFileSync("frontend/src/utils/app-update.ts", "utf8");
+  const prompt = readFileSync("frontend/src/components/app-update-prompt.tsx", "utf8");
+  assert.equal(app.expo.updates.checkAutomatically, "ON_LOAD");
+  assert.match(logic, /UPDATE_CHECK_INTERVAL_MS = 60 \* 1000/);
+  // last-check stamped only after a successful check
+  assert.ok(update.indexOf("checkForUpdateAsync") < update.indexOf("LAST_CHECK_KEY, String(Date.now())"));
+  assert.match(prompt, /AppState\.addEventListener/);
+  assert.match(prompt, /autoDownloadedFor/);
+  assert.match(prompt, /void downloadAppUpdate\(\)/);
+  assert.match(prompt, /Restart now/);
+});
