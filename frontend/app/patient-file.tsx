@@ -11,6 +11,7 @@ import Ionicons from "@react-native-vector-icons/ionicons";
 import * as ImagePicker from "expo-image-picker";
 import * as Print from "expo-print";
 import * as Sharing from "expo-sharing";
+import { printHtmlWeb } from "@/src/utils/web-file";
 
 import { useAuth } from "@/src/auth/AuthContext";
 import { Field } from "@/src/components/Field";
@@ -1419,6 +1420,7 @@ function DcCard({ patient, admission, discharge, user, onChanged }: any) {
     </body></html>`;
     try {
       // Smart size: exact page dimensions, never the old default paper.
+      if (Platform.OS === "web") { await printHtmlWeb(html); return; }
       const { uri } = await Print.printToFileAsync({ html, width: dim.width, height: dim.height });
       if (await Sharing.isAvailableAsync()) await Sharing.shareAsync(uri, { mimeType: "application/pdf", dialogTitle: `DC card ${dim.label}` });
       else await Print.printAsync({ html, width: dim.width, height: dim.height });

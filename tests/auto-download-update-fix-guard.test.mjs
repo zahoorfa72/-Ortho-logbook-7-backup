@@ -124,8 +124,8 @@ test("update errors: only genuine network failures mention internet", () => {
 
 test("channel embedded for Gradle APK; publish workflow main-only with EXPO_TOKEN", () => {
   const app = JSON.parse(read("frontend/app.json"));
-  assert.equal(app.expo.version,"1.6.11");
-  assert.equal(app.expo.android.versionCode,40);
+  assert.equal(app.expo.version,"1.6.12");
+  assert.equal(app.expo.android.versionCode,41);
   assert.equal(app.expo.updates.checkAutomatically, "NEVER");
   assert.deepEqual(app.expo.updates.requestHeaders, { "expo-channel-name": "production" });
 

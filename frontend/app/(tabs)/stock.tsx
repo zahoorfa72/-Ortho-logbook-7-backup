@@ -1,13 +1,14 @@
 import { RouteErrorBoundary } from "@/src/components/error-boundary";
 export const ErrorBoundary = RouteErrorBoundary;
 import { useMemo, useState } from "react";
-import { ActivityIndicator, Alert, FlatList, Modal, Pressable, RefreshControl, ScrollView, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, Alert, FlatList, Modal, Platform, Pressable, RefreshControl, ScrollView, Text, TextInput, View } from "react-native";
 import * as ImagePicker from "expo-image-picker";
 import * as DocumentPicker from "expo-document-picker";
 import * as FileSystem from "expo-file-system/legacy";
 import * as ImageManipulator from "expo-image-manipulator";
 import * as Print from "expo-print";
 import * as Sharing from "expo-sharing";
+import { openDataUri, printHtmlWeb, readUriBase64Web } from "@/src/utils/web-file";
 import { recognizeText } from "@/src/utils/ocr";
 import { convertPage, getPdfInfo } from "@/src/utils/pdf-to-image";
 import Ionicons from "@react-native-vector-icons/ionicons";
@@ -338,6 +339,7 @@ export default function StockScreen(){
       const mimeType=String(attachment?.mimeType||match[1]||"application/octet-stream");
       const fallbackExt=mimeType==="application/pdf"?"pdf":mimeType==="image/png"?"png":"jpg";
       const safeName=String(attachment?.name||("stock-attachment."+fallbackExt)).replace(/[^a-zA-Z0-9._-]+/g,"_").slice(0,90);
+      if(Platform.OS==="web"){openDataUri(dataUri);return;}
       const baseDir=FileSystem.cacheDirectory||FileSystem.documentDirectory;
       if(!baseDir)throw new Error("Private phone storage is not available.");
       const target=baseDir+uniqueId("stock-")+"-"+safeName;
@@ -383,7 +385,7 @@ export default function StockScreen(){
       if(!asset?.uri){toast("Could not open the selected PDF.","error");return;}
       const size=Number(asset.size||0);
       if(size>8*1024*1024){toast("Each invoice PDF must be 8 MB or smaller.","error");return;}
-      const base64=await FileSystem.readAsStringAsync(asset.uri,{encoding:FileSystem.EncodingType.Base64});
+      const base64=Platform.OS==="web"?await readUriBase64Web(asset.uri):await FileSystem.readAsStringAsync(asset.uri,{encoding:FileSystem.EncodingType.Base64});
       if(!base64||base64.length>11_200_000){toast("The invoice PDF is empty or larger than 8 MB.","error");return;}
       addReceiptAttachment({id:Math.random().toString(36).slice(2),name:String(asset.name||"invoice.pdf"),mimeType:"application/pdf",dataUri:"data:application/pdf;base64,"+base64,size:size||Math.floor(base64.length*0.75)});
     }catch(error:any){toast("Could not attach invoice PDF: "+String(error?.message||error),"error");}
@@ -417,7 +419,7 @@ export default function StockScreen(){
           if(text)pageText.push("Page "+(page+1)+":\n"+text);
         }
         extracted=pageText.join("\n\n");
-        const base64=await FileSystem.readAsStringAsync(asset.uri,{encoding:FileSystem.EncodingType.Base64});
+        const base64=Platform.OS==="web"?await readUriBase64Web(asset.uri):await FileSystem.readAsStringAsync(asset.uri,{encoding:FileSystem.EncodingType.Base64});
         if(!base64||base64.length>11_200_000){toast("The invoice PDF is too large to attach. Choose a PDF under 8 MB.","error");return;}
         scannedAttachment={id:Math.random().toString(36).slice(2),name:String(asset.name||"invoice.pdf"),mimeType:"application/pdf",dataUri:"data:application/pdf;base64,"+base64,size:size||Math.floor(base64.length*0.75)};
       }else{
@@ -506,8 +508,9 @@ export default function StockScreen(){
       "</body></html>";
     setExportingReport(true);
     try{
-      const file=await Print.printToFileAsync({html});
-      await Sharing.shareAsync(file.uri,{mimeType:"application/pdf",dialogTitle:"Received Stock Report"});
+      if(Platform.OS==="web"){await printHtmlWeb(html);}
+      else{const file=await Print.printToFileAsync({html});
+      await Sharing.shareAsync(file.uri,{mimeType:"application/pdf",dialogTitle:"Received Stock Report"});}
       toast("Received-stock PDF is ready to save or share.","success");
     }catch(error:any){
       toast("Could not create the received-stock PDF: "+String(error?.message||error),"error");

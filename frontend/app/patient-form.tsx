@@ -16,7 +16,7 @@ import { scanPatientDocuments } from "@/src/utils/document-scanner";
 import { buildPerspectiveWarpHtml } from "@/src/utils/perspective-warp";
 import { recordDiagnosticError } from "@/src/utils/problem-report";
 import { Alert, AppState, Image, InteractionManager, Modal, Platform, Pressable, ScrollView, Text, View } from "react-native";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Ionicons from "@react-native-vector-icons/ionicons";
 import { WebView } from "react-native-webview";
 import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
@@ -1822,9 +1822,16 @@ export default function PatientForm() {
       setPhotoBusy(false);
     }
   };
+  const runPerspectiveScript = (script: string) => {
+    if (Platform.OS === "web") {
+      try { perspectiveWebViewRef.current?.contentWindow?.eval(script); } catch {}
+      return;
+    }
+    perspectiveWebViewRef.current?.injectJavaScript(script);
+  };
   const handlePerspectiveMessage = async (event: any) => {
     let message: any;
-    try { message = JSON.parse(String(event?.nativeEvent?.data || "{}")); } catch { return; }
+    try { message = JSON.parse(String(event?.nativeEvent?.data || event?.data || "{}")); } catch { return; }
     if (message?.type === "error") {
       void recordDiagnosticError(new Error(String(message.message || "Perspective correction failed.")), "Photo editor > Auto-Scan / perspective correction WebView");
       toast(String(message.message || "Perspective correction failed."), "error");
@@ -2024,6 +2031,12 @@ export default function PatientForm() {
     cropDragStartRef.current = null;
   };
 
+  useEffect(() => {
+    if (Platform.OS !== "web" || !perspectiveMode) return;
+    const onMessage = (event: any) => { void handlePerspectiveMessage(event); };
+    (globalThis as any).window?.addEventListener?.("message", onMessage);
+    return () => (globalThis as any).window?.removeEventListener?.("message", onMessage);
+  }, [perspectiveMode]);
   const savePhotoEdits = async () => {
     if (editingPhotoIndex === null || !editingPhotoUri) return;
     setPhotoBusy(true);
@@ -2547,7 +2560,7 @@ export default function PatientForm() {
                     <Pressable
                       style={[styles.secondary, { flex: 1, backgroundColor: colors.surfaceSecondary }]}
                       disabled={photoBusy}
-                      onPress={() => perspectiveWebViewRef.current?.injectJavaScript('document.getElementById("autoScan").click(); true;')}
+                      onPress={() => runPerspectiveScript('document.getElementById("autoScan").click(); true;')}
                       testID="auto-scan-existing-photo-button"
                     >
                       <Ionicons name="scan-outline" size={18} color={colors.brandPrimary} />
@@ -2556,7 +2569,7 @@ export default function PatientForm() {
                     <Pressable
                       style={[styles.secondary, { flex: 1, backgroundColor: colors.surfaceSecondary }]}
                       disabled={photoBusy}
-                      onPress={() => perspectiveWebViewRef.current?.injectJavaScript('window.trimWhiteMargins && window.trimWhiteMargins(); true;')}
+                      onPress={() => runPerspectiveScript('window.trimWhiteMargins && window.trimWhiteMargins(); true;')}
                       testID="trim-white-margins-button"
                     >
                       <Ionicons name="crop-outline" size={18} color={colors.brandPrimary} />
@@ -2565,15 +2578,30 @@ export default function PatientForm() {
                   </View>
                   <Text style={{ color: colors.muted, fontSize: fontSize.xs, marginBottom: spacing.xs }}>Trim removes blank margins and gently improves contrast. Original stays unchanged until you tap Save changes.</Text>
                   <View style={{ flex: 1, minHeight: 0, overflow: "hidden", borderRadius: radius.md, backgroundColor: "#141414", marginBottom: spacing.xs }}>
-                    <WebView
-                      ref={perspectiveWebViewRef}
-                      source={{ html: perspectiveHtml }}
-                      originWhitelist={["*"]}
-                      javaScriptEnabled
-                      scrollEnabled={false}
-                      style={{ flex: 1, backgroundColor: "#141414" }}
-                      onMessage={handlePerspectiveMessage}
-                    />
+                    {Platform.OS === "web" ? (
+                      // react-native-webview has no web implementation;
+                      // an iframe runs the same perspective page, with a
+                      // bridge so its postMessage reaches handlePerspectiveMessage.
+                      React.createElement("iframe", {
+                        ref: perspectiveWebViewRef,
+                        title: "Document perspective correction",
+                        srcDoc: perspectiveHtml.replace(
+                          "<script>",
+                          "<script>window.ReactNativeWebView={postMessage:function(d){window.parent.postMessage(d,'*');}};</" + "script><script>",
+                        ),
+                        style: { flex: 1, width: "100%", height: "100%", border: 0, backgroundColor: "#141414" },
+                      })
+                    ) : (
+                      <WebView
+                        ref={perspectiveWebViewRef}
+                        source={{ html: perspectiveHtml }}
+                        originWhitelist={["*"]}
+                        javaScriptEnabled
+                        scrollEnabled={false}
+                        style={{ flex: 1, backgroundColor: "#141414" }}
+                        onMessage={handlePerspectiveMessage}
+                      />
+                    )}
                   </View>
                   <Text style={{ color: colors.muted, fontSize: fontSize.xs, marginBottom: spacing.xs }}>Original photo stays unchanged until you tap Save changes.</Text>
                   <Pressable style={[styles.secondary, { minHeight: 44, height: 44, width: "100%", backgroundColor: colors.surfaceSecondary }]} disabled={photoBusy} onPress={() => { setPerspectiveMode(false); setPerspectiveHtml(""); }}>

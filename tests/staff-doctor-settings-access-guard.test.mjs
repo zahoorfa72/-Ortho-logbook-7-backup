@@ -116,6 +116,6 @@ test("appearance Auto never sends null, version 1.6.6/35", () => {
   const t = read("frontend/src/theme.tsx");
   assert.match(t, /scheme \?\? "unspecified"/);
   const app = JSON.parse(read("frontend/app.json")).expo;
-  assert.equal(app.version,"1.6.11");
-  assert.equal(app.android.versionCode,40);
+  assert.equal(app.version,"1.6.12");
+  assert.equal(app.android.versionCode,41);
 });

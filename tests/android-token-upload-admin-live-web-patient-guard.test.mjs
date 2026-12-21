@@ -45,9 +45,9 @@ test("web patient-form route has no native-only top-level imports", () => {
   assert.doesNotMatch(read("frontend/src/utils/problem-report.ts"), /try \{ previousHandler/);
 });
 
-test("version 1.6.11 / 38", () => {
+test("version 1.6.12 / 38", () => {
   const app = JSON.parse(read("frontend/app.json")).expo;
-  assert.equal(app.version, "1.6.11");
-  assert.equal(app.android.versionCode, 40);
+  assert.equal(app.version, "1.6.12");
+  assert.equal(app.android.versionCode,41);
   assert.equal(app.ios.buildNumber, "38");
 });

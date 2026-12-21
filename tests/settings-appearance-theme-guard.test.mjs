@@ -24,5 +24,5 @@ test("Auto startup unspecified guard kept, version 1.6.6/35",()=>{
  assert.match(t,/scheme \?\? "unspecified"/);
  assert.match(t,/if \(preference !== "auto"\) setColorScheme\(preference\)/);
  const app=JSON.parse(read("frontend/app.json")).expo;
- assert.equal(app.version,"1.6.11"); assert.equal(app.android.versionCode,40);
+ assert.equal(app.version,"1.6.12"); assert.equal(app.android.versionCode,41);
 });

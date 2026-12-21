@@ -3,6 +3,8 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Print from "expo-print";
 import * as Sharing from "expo-sharing";
 import * as FileSystem from "expo-file-system/legacy";
+import { Platform } from "react-native";
+import { downloadDataUri, textPdfBase64Web } from "@/src/utils/web-file";
 import { api } from "@/src/api/client";
 import { db } from "@/src/db/database";
 import { defaultBranding } from "@/src/theme";
@@ -343,11 +345,19 @@ async function makePdf(schedule: LowStockSchedule = "weekly", fromDate?: string,
   if (saved) { try { branding = { ...defaultBranding, ...(typeof saved === "string" ? JSON.parse(saved) : saved) }; } catch {} }
   const title = `Low Stock Report (${period.start.toLocaleDateString()} – ${period.end.toLocaleDateString()})`;
   const html = buildInventoryHtml(branding, reportItems, true, title);
+  if (Platform.OS === "web") {
+    // expo-print cannot create a file in a browser; build a real text PDF
+    // so email attachment and download carry the same report rows.
+    const lines = reportItems.map((i: any) => `${i.category} / ${i.name} / ${i.size || "-"} - ${i.quantity} ${i.unit} (min ${i.minimumStock})`);
+    const base64 = textPdfBase64Web(title, lines);
+    return { uri: "data:application/pdf;base64," + base64, count: reportItems.length, periodStart: iso(period.start), periodEnd: iso(period.end), periodKey: period.key, items: reportItems };
+  }
   const file = await Print.printToFileAsync({ html, base64: false });
   return { uri: file.uri, count: reportItems.length, periodStart: iso(period.start), periodEnd: iso(period.end), periodKey: period.key, items: reportItems };
 }
 
 async function readPdfBase64(uri: string): Promise<string> {
+  if (/^data:application\/pdf;base64,/i.test(uri)) return uri.split(",")[1] || "";
   return FileSystem.readAsStringAsync(uri, { encoding: FileSystem.EncodingType.Base64 });
 }
 async function sendEmail(pdf: PdfResult, config: LowStockReportConfig) {
@@ -936,6 +946,12 @@ export async function shareLowStockPdfViaWhatsApp(): Promise<void> {
     whatsappNumbers: "", whatsappToken: "", whatsappPhoneNumberId: "", whatsappGraphVersion: "v23.0", savedAt: "",
   };
   const pdf = await makePdf(config.schedule, config.reportFromDate, config.reportToDate);
+  if (Platform.OS === "web") {
+    downloadDataUri(pdf.uri, "low-stock-report.pdf");
+    const state = await getLowStockReportState();
+    await saveState({ ...state, lastGeneratedAt: new Date().toISOString(), lastStatus: `Generated ${pdf.count} low-stock item(s) for ${pdf.periodStart.slice(0,10)} to ${pdf.periodEnd.slice(0,10)}. PDF downloaded in browser.` });
+    return;
+  }
   const available = await Sharing.isAvailableAsync();
   if (!available) throw new Error("File sharing is not available on this device.");
   await Sharing.shareAsync(pdf.uri, { mimeType: "application/pdf", dialogTitle: "Share low-stock PDF", UTI: "com.adobe.pdf" });

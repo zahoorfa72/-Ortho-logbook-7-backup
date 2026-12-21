@@ -1,6 +1,6 @@
 import * as Updates from "expo-updates";
 import { useEffect, useState } from "react";
-import { ActivityIndicator, AppState, Modal, Pressable, Text, View } from "react-native";
+import { ActivityIndicator, AppState, Modal, Platform, Pressable, Text, View } from "react-native";
 
 import { fontFamily, fontSize, makeStyles, radius, spacing, useTheme } from "@/src/theme";
 import {
@@ -23,6 +23,7 @@ import { progressPercent } from "@/src/utils/app-update-logic";
  * no website and no whole new APK for JS/UI/logic updates.
  */
 export function AppUpdatePrompt() {
+  if (Platform.OS === "web") return null; // web reloads to latest; no OTA prompt
   const styles = useStyles();
   const { colors } = useTheme();
   const { downloadProgress, isUpdatePending } = Updates.useUpdates();

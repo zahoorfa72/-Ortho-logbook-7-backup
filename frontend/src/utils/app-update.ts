@@ -132,10 +132,11 @@ export async function checkForAppUpdate(manual = false): Promise<AppUpdateState>
     if (!manual && !(await getAutomaticUpdatesEnabled())) return state;
     if (!isAppUpdateConfigured()) {
       const next: AppUpdateState = {
-        phase: "unavailable",
+        phase: Platform.OS === "web" ? "up-to-date" : "unavailable",
         availableUpdateId: null,
-        message:
-          "Updates are not set up in this build yet. The administrator must connect the free Expo account once and build the app again.",
+        message: Platform.OS === "web"
+          ? "Web app updates itself: close this tab and open the link again for the latest version (" + currentVersionLabel() + ")."
+          : "Updates are not set up in this build yet. The administrator must connect the free Expo account once and build the app again.",
       };
       setState(next);
       return next;
@@ -230,5 +231,6 @@ export async function downloadAppUpdate(): Promise<AppUpdateState> {
 }
 
 export async function restartForAppUpdate(): Promise<void> {
+  if (Platform.OS === "web") { (globalThis as any).window?.location?.reload?.(); return; }
   await Updates.reloadAsync();
 }

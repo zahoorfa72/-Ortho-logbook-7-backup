@@ -1,4 +1,5 @@
 import * as Print from "expo-print";
+import { printHtmlWeb } from "@/src/utils/web-file";
 import * as Sharing from "expo-sharing";
 import { formatInventoryLabel } from "./inventory-label";
 import { Platform } from "react-native";
@@ -668,13 +669,13 @@ export function buildInventoryHtml(
 }
 
 export async function generateAndSharePdf(html: string, fileNameHint: string): Promise<void> {
-  const { uri } = await Print.printToFileAsync({ html, base64: false });
   if (Platform.OS === "web") {
-    // Open in a new tab on web
-     
-    (globalThis as any).window?.open?.(uri, "_blank");
+    // printToFileAsync does not exist in a browser; print dialog lets
+    // the user save the same HTML as PDF.
+    await printHtmlWeb(html);
     return;
   }
+  const { uri } = await Print.printToFileAsync({ html, base64: false });
   let shareFailure: unknown = null;
   try {
     const canShare = await Sharing.isAvailableAsync();

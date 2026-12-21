@@ -10,6 +10,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useToast } from "@/src/components/toast";
 import { fontFamily, fontSize, makeStyles, radius, spacing, useTheme } from "@/src/theme";
 import { buildProblemReport } from "@/src/utils/problem-report";
+import { shareTextWeb } from "@/src/utils/web-file";
 
 export default function ReportProblemScreen() {
   const { colors } = useTheme();
@@ -47,7 +48,8 @@ export default function ReportProblemScreen() {
     try {
       const latest = await buildProblemReport(description);
       setReport(latest);
-      await Share.share({ title: "Ortho Logbook problem report", message: latest });
+      if (Platform.OS === "web") await shareTextWeb("Ortho Logbook problem report", latest);
+      else await Share.share({ title: "Ortho Logbook problem report", message: latest });
     } catch {
       Alert.alert("Sharing failed", "Please try Copy report and paste it into your message.");
     } finally { setWorking(false); }

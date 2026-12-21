@@ -12,6 +12,8 @@ import Ionicons from "@react-native-vector-icons/ionicons";
 import { CameraView, useCameraPermissions } from "expo-camera";
 import * as Print from "expo-print";
 import * as Sharing from "expo-sharing";
+import { Platform } from "react-native";
+import { printHtmlWeb } from "@/src/utils/web-file";
 
 import { useAuth } from "@/src/auth/AuthContext";
 import { Field } from "@/src/components/Field";
@@ -208,6 +210,7 @@ export default function DepartmentScreen() {
       </div>`).join("");
     const html = `<html><body style="font-family:sans-serif"><h2 style="text-align:center">Ortho Department — Reusable QR Codes (20)</h2><p style="text-align:center">Allot one QR to an admitted patient. Reuse only after that patient is discharged.</p>${cards}</body></html>`;
     try {
+      if (Platform.OS === "web") { await printHtmlWeb(html); return; }
       const { uri } = await Print.printToFileAsync({ html, width: 595, height: 842 });
       if (await Sharing.isAvailableAsync()) await Sharing.shareAsync(uri, { mimeType: "application/pdf", dialogTitle: "Department QR codes" });
       else await Print.printAsync({ html });
@@ -227,6 +230,7 @@ export default function DepartmentScreen() {
       qrTableHtml: qrHtmlTable(qrPayload("reusable", code), 220),
     });
     try {
+      if (Platform.OS === "web") { await printHtmlWeb(html); return; }
       const { uri } = await Print.printToFileAsync({ html, width: 420, height: 595 });
       if (await Sharing.isAvailableAsync()) await Sharing.shareAsync(uri, { mimeType: "application/pdf", dialogTitle: "Patient QR card" });
       else await Print.printAsync({ html });

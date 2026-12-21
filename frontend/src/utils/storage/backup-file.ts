@@ -2,6 +2,8 @@ import { File, Paths } from "expo-file-system";
 import * as FileSystem from "expo-file-system/legacy";
 import * as Sharing from "expo-sharing";
 import * as DocumentPicker from "expo-document-picker";
+import { Platform } from "react-native";
+import { downloadDataUri, downloadText, readUriTextWeb } from "@/src/utils/web-file";
 
 import {
   exportBackup,
@@ -15,6 +17,10 @@ const BACKUP_FILE_NAME = "ortho-logbook-backup.orbackup.json";
 
 export async function createBackupFile(password: string, filter: BackupFilter = { type: "all" }) {
   const encryptedBackup = await exportBackup(password, filter);
+  if (Platform.OS === "web") {
+    downloadText(encryptedBackup, BACKUP_FILE_NAME);
+    return BACKUP_FILE_NAME;
+  }
   const file = new File(Paths.cache, BACKUP_FILE_NAME);
   if (file.exists) file.delete();
   file.create();
@@ -42,6 +48,14 @@ export async function saveBackupToPhone(password: string, filter: BackupFilter =
   // Validate the generated envelope before opening the system file picker.
   const generatedInfo = getBackupInfo(encryptedBackup);
   if (!generatedInfo.encrypted) throw new Error("The phone backup was not encrypted; no file was saved.");
+  if (Platform.OS === "web") {
+    // StorageAccessFramework is Android-only; browser download is the save.
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+    const fileName = "ortho-logbook-backup-" + stamp + ".orbackup.json";
+    downloadText(encryptedBackup, fileName);
+    await markBackupTaken();
+    return fileName;
+  }
 
   const permissions = await FileSystem.StorageAccessFramework.requestDirectoryPermissionsAsync();
   if (!permissions.granted) throw new Error("Save cancelled. Please choose a folder in the phone's File Manager.");
@@ -78,6 +92,24 @@ export async function buildAndSaveAllPatientImagePdfsToPhone(
 ): Promise<{ created: number; updated: number; unchanged: number; skippedEmpty: number; saved: number; folderUri: string; manifestName: string }> {
   const build = await buildAllPatientImageArchivesManually(onProgress);
   const archives = await getLocalPatientImageArchives();
+  if (Platform.OS === "web") {
+    const { getPatientArchivePdfBytes } = await import("@/src/utils/storage/patient-image-archive");
+    const manifest: any = { format: "ortho-patient-image-pdf-bundle", version: 1, createdAt: new Date().toISOString(), patients: [] };
+    let savedWeb = 0;
+    for (let index = 0; index < archives.length; index++) {
+      const archive = archives[index];
+      const bytes = await getPatientArchivePdfBytes(archive.localUri);
+      if (!bytes || bytes.length < 8) throw new Error("Patient PDF is missing or empty: " + archive.fileName);
+      let binary = "";
+      for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode.apply(null, Array.from(bytes.subarray(i, i + 0x8000)));
+      downloadDataUri("data:application/pdf;base64," + btoa(binary), archive.fileName);
+      manifest.patients.push({ patientId: archive.patientId, patientName: archive.patientName, mrNo: archive.mrNo, fileName: archive.fileName, sourceStamp: archive.sourceStamp, archivedAt: archive.archivedAt, imageCount: archive.imageCount, size: bytes.length });
+      savedWeb++;
+      onProgress?.("Downloaded patient PDF " + (index + 1) + "/" + archives.length);
+    }
+    downloadText(JSON.stringify(manifest, null, 2), "patient-image-pdf-manifest.json");
+    return { ...build, saved: savedWeb, folderUri: "browser-downloads", manifestName: "patient-image-pdf-manifest.json" };
+  }
   const permissions = await FileSystem.StorageAccessFramework.requestDirectoryPermissionsAsync();
   if (!permissions.granted) throw new Error("Save cancelled. Choose a folder in the phone's File Manager.");
   const folderUri = await getOrCreateSafFolder(permissions.directoryUri, "Patient Image PDFs");
@@ -120,6 +152,7 @@ export async function buildAndSaveAllPatientImagePdfsToPhone(
 
 export async function shareBackupFile(password: string, filter: BackupFilter = { type: "all" }) {
   const fileUri = await createBackupFile(password, filter);
+  if (Platform.OS === "web") { await markBackupTaken(); return fileUri; }
   const available = await Sharing.isAvailableAsync();
 
   if (!available) {
@@ -176,6 +209,7 @@ async function readPickedFile(uri: string, knownSize?: number | null): Promise<s
     );
   }
 
+  if (Platform.OS === "web") return readUriTextWeb(uri);
   try {
     return await FileSystem.readAsStringAsync(uri, {
       encoding: FileSystem.EncodingType.UTF8,
@@ -250,7 +284,7 @@ export async function pickPatientImageArchivesForRestore(backup: any): Promise<s
     return Array.from(refs.values()).map(ref => String(ref.fileName || ref.patientId));
   }
   const manifestAsset = selectedManifest.assets[0];
-  const manifestText = await FileSystem.readAsStringAsync(manifestAsset.uri, { encoding: FileSystem.EncodingType.UTF8 });
+  const manifestText = await readPickedFile(manifestAsset.uri, manifestAsset.size);
   let manifest: any;
   try { manifest = JSON.parse(manifestText); } catch { throw new Error("Patient PDF manifest is not valid JSON."); }
   if (manifest?.format !== "ortho-patient-image-pdf-bundle" || manifest?.version !== 1 || !Array.isArray(manifest?.patients)) {
