@@ -7,9 +7,9 @@ const app = JSON.parse(read("frontend/app.json")).expo;
 const eas = JSON.parse(read("frontend/eas.json"));
 
 test("iOS version/buildNumber in sync, permissions declared", () => {
-  assert.equal(app.version, "1.6.7");
-  assert.equal(app.android.versionCode, 36);
-  assert.equal(app.ios.buildNumber, "36");
+  assert.equal(app.version, "1.6.8");
+  assert.equal(app.android.versionCode, 37);
+  assert.equal(app.ios.buildNumber, "37");
   assert.equal(app.ios.bundleIdentifier, "com.orthologbook.com");
   const plist = app.ios.infoPlist;
   for (const key of [
@@ -64,7 +64,7 @@ test("web app: responsive, PWA, Drive/Supabase parity shims", () => {
   const layout = read("frontend/app/_layout.tsx");
   assert.ok(layout.includes("maxWidth: 1100"));
   const html = read("frontend/app/+html.tsx");
-  for (const t of ["manifest.json", "apple-mobile-web-app-capable", "coi-serviceworker.js"])
+  for (const t of ["manifest.json", "apple-mobile-web-app-capable", "sql-wasm.js"])
     assert.ok(html.includes(t), t);
   const manifest = JSON.parse(read("frontend/public/manifest.json"));
   assert.equal(manifest.display, "standalone");

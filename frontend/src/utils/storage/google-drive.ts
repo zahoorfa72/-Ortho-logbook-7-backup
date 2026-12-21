@@ -1285,24 +1285,37 @@ async function currentLocalDriveRole(): Promise<string> {
   }
 }
 
-async function findPatientImagePdfFolder(): Promise<any | null> {
-  // Patient PDFs stay separate from backup snapshots. Staff must use the
-  // clinic-owned folder shared by the administrator; searching root first
-  // could accidentally select a private folder made on a member's Google Drive.
+async function findPatientImagePdfFolders(): Promise<any[]> {
+  // Patient PDFs stay separate from backup snapshots. All staff connect
+  // the same clinic Google account; its folder is in that account's Drive
+  // root, not necessarily sharedWithMe. Older app versions could also
+  // leave a second same-named folder (private staff folder / shared
+  // folder), and picking only the first search hit made auto-download
+  // fail with "No verified image PDF" on user accounts even though the
+  // PDF was in the other folder. Return every candidate; callers that
+  // download verify the PDF inside ANY candidate tree, while upload
+  // keeps using the first (root) folder.
   const base = "name = '" + escapeDriveQuery(PATIENT_IMAGE_PDF_FOLDER) + "' and mimeType = '" + DRIVE_FOLDER_MIME + "' and trashed = false";
-  // All staff connect the same clinic Google account. Its clinic-owned
-  // folder is in that account's Drive root, not necessarily sharedWithMe.
-  // Search root first for every role; sharedWithMe remains a compatibility
-  // fallback for clinics that previously shared the folder to another account.
   const scopes = ["'root' in parents", "sharedWithMe"];
+  const folders: any[] = [];
+  const seen = new Set<string>();
   for (const scope of scopes) {
     const q = encodeURIComponent(base + " and " + scope);
     const response = await driveRequest(DRIVE_API + "?q=" + q + "&spaces=drive&pageSize=50&includeItemsFromAllDrives=true&supportsAllDrives=true&fields=files(id,name,mimeType,parents)");
     const data = await response.json();
-    const found = Array.isArray(data.files) ? data.files.find((x: any) => x?.id && x.mimeType === DRIVE_FOLDER_MIME) : null;
-    if (found?.id) return found;
+    for (const found of Array.isArray(data.files) ? data.files : []) {
+      if (found?.id && found.mimeType === DRIVE_FOLDER_MIME && !seen.has(String(found.id))) {
+        seen.add(String(found.id));
+        folders.push(found);
+      }
+    }
   }
-  return null;
+  return folders;
+}
+
+async function findPatientImagePdfFolder(): Promise<any | null> {
+  const folders = await findPatientImagePdfFolders();
+  return folders[0] || null;
 }
 
 export async function sharePatientImagePdfFolderWithEmail(email: string, canEdit = true): Promise<void> {
@@ -1402,6 +1415,19 @@ async function getOrCreatePatientNamedPdfFolder(patientName: string, mrNo: strin
   }
   return created;
 }
+/** Legacy PDFs (no appProperties) sit in the per-patient named subfolder,
+ *  so a root-children-only name search misses them. Search the exact
+ *  generated filename (includes patient ID suffix) across Drive; the
+ *  caller still verifies folder-tree membership before downloading. */
+async function findPatientPdfsByExactName(fileName: string): Promise<any[]> {
+  const q = encodeURIComponent("name = '" + escapeDriveQuery(fileName) + "' and mimeType = 'application/pdf' and trashed = false");
+  const response = await driveRequest(DRIVE_API + "?q=" + q + "&spaces=drive&pageSize=50&orderBy=modifiedTime%20desc&includeItemsFromAllDrives=true&supportsAllDrives=true&fields=files(id,name,mimeType,size,modifiedTime,parents,appProperties)");
+  const data = await response.json();
+  return Array.isArray(data.files)
+    ? data.files.filter((x: any) => x?.id && x.mimeType === "application/pdf" && String(x.name || "") === fileName)
+    : [];
+}
+
 async function findPatientPdfInFolder(fileName: string, folderId: string): Promise<any | null> {
   const q = encodeURIComponent("'" + escapeDriveQuery(folderId) + "' in parents and name = '" + escapeDriveQuery(fileName) + "' and trashed = false");
   const response = await driveRequest(DRIVE_API + "?q=" + q + "&spaces=drive&pageSize=50&orderBy=modifiedTime%20desc&includeItemsFromAllDrives=true&supportsAllDrives=true&fields=files(id,name,mimeType,size,modifiedTime,parents,appProperties)");
@@ -2142,8 +2168,9 @@ export async function downloadPatientImageArchiveForPatient(
 ): Promise<{ localUri: string; sourceStamp: string; driveFileId: string; imageCount: number }> {
   const patientId = String(patient?.id || "").trim();
   if (!patientId) throw new Error("Save the patient record before downloading its archived images.");
-  const folder = await findPatientImagePdfFolder();
-  if (!folder?.id) throw new Error("The Patient Image PDFs folder was not found in the connected Google Drive.");
+  const folders = await findPatientImagePdfFolders();
+  if (!folders.length) throw new Error("The Patient Image PDFs folder was not found in the connected Google Drive.");
+  const folder = folders[0];
   const archives = await getLocalPatientImageArchives();
   const local = archives.find(item => item.patientId === patientId);
   const safeFilePart = (value: string) => String(value || "").normalize("NFKD").replace(/[\\u0300-\\u036f]/g, "")
@@ -2162,17 +2189,43 @@ export async function downloadPatientImageArchiveForPatient(
   // PDF was on Drive. The patient-ID match is exact, and the folder-tree
   // check below still confines the result to this patient's PDF folder.
   let remote = await findPatientPdfByPatientId(patientId);
+  const insideAnyTree = async (file: any): Promise<boolean> => {
+    for (const candidate of folders) {
+      if (await isPatientPdfInsideRootFolder(file, String(candidate.id))) return true;
+    }
+    return false;
+  };
+  if (remote?.id && !(await insideAnyTree(remote))) {
+    // Exact patient-ID match outside every candidate folder tree: do not
+    // download it, but do not stop either — a verified copy may exist
+    // inside the tree under the legacy filename.
+    remote = null;
+  }
   if (!remote && fileName) {
-    const byName = await findPatientPdfInFolder(fileName, String(folder.id));
-    // Older patient PDFs may predate Drive appProperties. The generated filename
-    // includes this patient's ID suffix, so accept a metadata-free legacy file
-    // only when its name is an exact match for the expected patient filename.
-    if (byName?.id && byName.mimeType === "application/pdf" &&
-        String(byName.name || "") === expectedFileName &&
-        (!byName.appProperties?.orthoPatientId || String(byName.appProperties.orthoPatientId) === patientId.slice(0,100))) remote = byName;
+    // Older patient PDFs may predate Drive appProperties and sit in the
+    // per-patient named subfolder. The generated filename includes this
+    // patient's ID suffix, so accept a metadata-free legacy file only on
+    // exact filename match AND inside a candidate folder tree.
+    const byNameCandidates = [
+      ...(await findPatientPdfsByExactName(expectedFileName)),
+      ...(fileName !== expectedFileName ? await findPatientPdfsByExactName(fileName) : []),
+    ];
+    for (const byName of byNameCandidates) {
+      if (byName?.id && byName.mimeType === "application/pdf" &&
+          (!byName.appProperties?.orthoPatientId || String(byName.appProperties.orthoPatientId) === patientId.slice(0,100)) &&
+          await insideAnyTree(byName)) { remote = byName; break; }
+    }
+    if (!remote) {
+      for (const candidate of folders) {
+        const byName = await findPatientPdfInFolder(fileName, String(candidate.id));
+        if (byName?.id && byName.mimeType === "application/pdf" &&
+            String(byName.name || "") === expectedFileName &&
+            (!byName.appProperties?.orthoPatientId || String(byName.appProperties.orthoPatientId) === patientId.slice(0,100))) { remote = byName; break; }
+      }
+    }
   }
   const remotePatientId = String(remote?.appProperties?.orthoPatientId || "");
-  const insideTree = remote?.id ? await isPatientPdfInsideRootFolder(remote, String(folder.id)) : false;
+  const insideTree = remote?.id ? await insideAnyTree(remote) : false;
   if (!remote?.id || remote.mimeType !== "application/pdf" || Number(remote.size || 0) < 8 ||
       (remotePatientId && remotePatientId !== patientId.slice(0,100)) ||
       (!remotePatientId && String(remote.name || "") !== expectedFileName) ||

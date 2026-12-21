@@ -125,7 +125,20 @@ function DatabaseBootstrap({ children }: { children: React.ReactNode }) {
     }
   };
 
-  useEffect(() => { repair(); }, []);
+  useEffect(() => {
+    // Web: sql.js database is preloaded by +html; wait for it so the
+    // first initializeDatabase() never throws "still loading".
+    const readyPromise = Platform.OS === "web"
+      ? (globalThis as any).__ORTHO_WEB_DB_READY__
+      : null;
+    if (readyPromise && typeof readyPromise.then === "function") {
+      let cancelled = false;
+      readyPromise.then(() => { if (!cancelled) repair(); })
+        .catch((e: any) => { if (!cancelled) setError(String(e?.message || e || "Web database could not be opened.")); });
+      return () => { cancelled = true; };
+    }
+    repair();
+  }, []);
 
   useEffect(() => {
     if (!ready) return;
@@ -218,6 +231,12 @@ export default function RootLayout() {
                     <Stack.Screen name="inventory-usage" options={{ headerShown: false }} />
                     <Stack.Screen name="join-clinic" />
                     <Stack.Screen name="google-drive" options={{ headerShown: false }} />
+                    <Stack.Screen name="connect-cloud" />
+                    <Stack.Screen name="categories" />
+                    <Stack.Screen name="lab-test-settings" />
+                    <Stack.Screen name="patient-detail-pdf" />
+                    <Stack.Screen name="patient-fields" />
+                    <Stack.Screen name="procedures" />
                   </Stack>
                   </KeyboardAvoidingView>
                     <StatusOverlay />

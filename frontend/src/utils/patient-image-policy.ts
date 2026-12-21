@@ -518,7 +518,9 @@ export function reconcilePatientImageMeta(input: {
  * by a negative-result cache so imageless patients do not hammer Drive on
  * every open. Manual download always bypasses the probe cache.
  */
-export const DRIVE_IMAGE_PROBE_TTL_MS = 6 * 60 * 60 * 1000;
+// 30 minutes: a "none" cached by an older build that searched the wrong
+// Drive folder must not block auto-download for hours after the fix.
+export const DRIVE_IMAGE_PROBE_TTL_MS = 30 * 60 * 1000;
 
 export type DriveImageProbeResult = "found" | "none" | "not-connected" | "";
 
