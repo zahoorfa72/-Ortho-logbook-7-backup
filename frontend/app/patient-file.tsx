@@ -59,11 +59,21 @@ export default function PatientFileScreen() {
   const [refresh, setRefresh] = useState(0);
   const [driveImageNotice, setDriveImageNotice] = useState("");
   const reload = useCallback(() => setRefresh((n) => n + 1), []);
+  const imageAutoRunRef = useRef("");
+  const [imageRun, setImageRun] = useState(0);
   useFocusEffect(useCallback(() => { reload(); }, [reload]));
   // Notes/reviews/labs synced from web or another phone must appear in an
   // already-open patient file, not only after leaving and reopening it.
   useEffect(() => {
-    const sub = onOrthoSyncApplied((types) => { if (types.includes("dept_records")) reload(); });
+    const sub = onOrthoSyncApplied((types) => {
+      if (types.includes("dept_records") || types.includes("patients")) {
+        reload();
+        // New image metadata may have just synced: auto-download again
+        // instead of only once when the file first opened.
+        imageAutoRunRef.current = "";
+        setImageRun((n) => n + 1);
+      }
+    });
     return () => sub.remove();
   }, [reload]);
 
@@ -73,7 +83,6 @@ export default function PatientFileScreen() {
   // Patient pictures auto-download from the Drive PDF for EVERY user
   // (admin/doctor/staff, no admin permission) when the file opens.
   // Expired non-admin images stay expired; new images still arrive.
-  const imageAutoRunRef = useRef("");
   useEffect(() => {
     if (!patientId || !user?.id) return;
     const key = patientId + ":" + user.id;
@@ -106,7 +115,7 @@ export default function PatientFileScreen() {
       }
     })();
     return () => { cancelled = true; };
-  }, [patientId, user?.id]);
+  }, [patientId, user?.id, imageRun]);
 
   const data = useMemo(() => {
     void refresh;
@@ -348,6 +357,23 @@ function Overview({ patient, admission, admissions, discharges, user, onChanged,
   );
 }
 
+
+// Web image picker returns blob: URLs that die on reload and cannot be
+// embedded in the Drive backup or synced. Convert to a data URI at pick
+// time so note/lab images upload to Drive and show on other devices.
+async function persistablePickedImage(uri: string): Promise<string> {
+  if (Platform.OS !== "web" || !/^blob:/i.test(uri)) return uri;
+  try {
+    const blob = await (await fetch(uri)).blob();
+    return await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || uri));
+      reader.onerror = () => reject(reader.error);
+      reader.readAsDataURL(blob);
+    });
+  } catch { return uri; }
+}
+
 function Labs({ patient, labs, user, onChanged }: any) {
   const styles = useStyles();
   const toast = useToast();
@@ -363,7 +389,7 @@ function Labs({ patient, labs, user, onChanged }: any) {
     const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (!permission.granted) { toast("Photo permission is needed for lab report image.", "error"); return; }
     const picked = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ["images"], quality: 0.9 });
-    if (!picked.canceled && picked.assets?.[0]?.uri) setPhotoUri(picked.assets[0].uri);
+    if (!picked.canceled && picked.assets?.[0]?.uri) setPhotoUri(await persistablePickedImage(picked.assets[0].uri));
   };
 
   const save = () => {
@@ -815,6 +841,13 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
           toast("Note image saved on this phone. Drive PDF upload is waiting: " + String(e?.message || e), "info"));
       }
       queueDriveBackupForTable("dept_records");
+      if (extraImages.length) {
+        // Image metadata (added-by/count) syncs via the patient row so other
+        // devices know to auto-download the Drive PDF; bytes never go to
+        // Supabase. Drive backup carries note images in photoAssets.
+        queueOrthoRecordSync("patients", patient.id);
+        queueDriveBackupForTable("patients");
+      }
       // Push to Supabase now (web + Android): trigger+poll alone left web
       // note edits unsynced when the tab was backgrounded/suppressed.
       queueOrthoRecordSync("dept_records", String((savedNote as any)?.id || page.id));
@@ -829,7 +862,7 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
     const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (!permission.granted) { toast("Photo permission is needed to add image in note page.", "error"); return; }
     const picked = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ["images"], quality: 1 });
-    if (!picked.canceled && picked.assets?.[0]?.uri) setExtraImages((prev) => [...prev, picked.assets[0].uri]);
+    if (!picked.canceled && picked.assets?.[0]?.uri) { const uri = await persistablePickedImage(picked.assets[0].uri); setExtraImages((prev) => [...prev, uri]); }
   };
   const shownImages = [...images, ...extraImages].filter((u: string) => !deletedImages.includes(u));
   const deleteImage = (uri: string) => Alert.alert("Delete note image?", "This image will be removed from this note page.", [

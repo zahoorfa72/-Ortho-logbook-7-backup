@@ -66,9 +66,9 @@ test("sync failure counter resets on a fresh status write and on stop", () => {
   const membershipBlock = runSync.slice(0, runSync.indexOf("const liveRole"));
   assert.ok(!membershipBlock.includes("consecutiveSyncFailures = 0;"),
     "runSync must not reset consecutiveSyncFailures on membership success alone");
-  assert.ok(runSync.includes('await storage.secureSet("ortho_supabase_status_v1", interimStatus);\n        consecutiveSyncFailures = 0;'),
+  assert.ok(runSync.includes('await writeSyncStatusOnce(interimStatus);\n        consecutiveSyncFailures = 0;'),
     "runSync should reset consecutiveSyncFailures once the interim status is written");
-  assert.ok(runSync.includes('await storage.secureSet("ortho_supabase_status_v1", nextStatus);\n        consecutiveSyncFailures = 0;'),
+  assert.ok(runSync.includes('await writeSyncStatusOnce(nextStatus);\n        consecutiveSyncFailures = 0;'),
     "runSync should reset consecutiveSyncFailures once the final status is written");
   const stop = localSync.slice(localSync.indexOf("export function stopOrthoCloudSync"));
   assert.ok(stop.includes("consecutiveSyncFailures = 0"),

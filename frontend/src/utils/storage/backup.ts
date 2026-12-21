@@ -175,6 +175,21 @@ async function embedPhoto(uri:string, cache?: Map<string,string>, profile: "pati
   const assetRef = assets ? BACKUP_PHOTO_REF_PREFIX + photoSourceSignature({ photo_uri: uri }) : "";
   const cached = cache?.get(cacheKey);
   if (cached) return cached;
+  if (Platform.OS === "web" && /^blob:/i.test(uri)) {
+    // Legacy web picks stored blob: URLs; fetch the bytes while the blob
+    // is still alive in this tab and embed them like a data URI.
+    try {
+      const blob = await (await fetch(uri)).blob();
+      const dataUri = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ""));
+        reader.onerror = () => reject(reader.error);
+        reader.readAsDataURL(blob);
+      });
+      if (dataUri.startsWith("data:image/")) return embedPhoto(dataUri, cache, profile);
+    } catch {}
+    return "";
+  }
   if (Platform.OS === "web" && /^data:image\//i.test(uri)) {
     const assets0 = (cache as BackupPhotoCache | undefined)?.assets;
     if (assets0) {
@@ -1063,7 +1078,7 @@ async function createBackupData(filter: BackupFilter = { type: "all" }, onProgre
     if (!includeAttachedImages) return { ...row, payload_json: JSON.stringify({ ...payload, imageUris: [] }) };
     const embedded:string[] = [];
     for (const uri of imageUris) {
-      embedded.push(/^(data:image\/|file:\/\/|content:\/\/)/i.test(uri)
+      embedded.push(/^(data:image\/|file:\/\/|content:\/\/|blob:)/i.test(uri)
         ? await embedPhoto(uri, compressedPhotoCache, "note")
         : uri);
     }
