@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Image, Modal, PanResponder, Pressable, Text, View, useWindowDimensions } from "react-native";
+import { BackHandler, Image, Modal, PanResponder, Platform, Pressable, Text, View, useWindowDimensions } from "react-native";
 import Ionicons from "@react-native-vector-icons/ionicons";
 import { clampPan, clampZoom, doubleTapZoom, dragPan, isDoubleTap, pinchScale, swipeDirection, zoomBy } from "@/src/utils/image-zoom";
 
@@ -30,6 +30,33 @@ export function ZoomableImageViewer({ images, index, onIndex, onClose, actions }
   const gesture = useRef<{ mode: string; startScale: number; startDist: number; startPan: { x: number; y: number }; startX: number; startY: number; startAt: number } | null>(null);
   const lastTapAt = useRef(0);
   const visible = index !== null && images.length > 0;
+  const onCloseRef = useRef(onClose); onCloseRef.current = onClose;
+  // Back must close ONLY the viewer and return to the same place in the
+  // patient file — never exit the file. Android: explicit BackHandler.
+  // Web: the viewer pushes one history entry; browser back pops it and
+  // closes the viewer instead of navigating away from the patient.
+  useEffect(() => {
+    if (!visible) return;
+    if (Platform.OS !== "web") {
+      const sub = BackHandler.addEventListener("hardwareBackPress", () => {
+        onCloseRef.current();
+        return true;
+      });
+      return () => sub.remove();
+    }
+    const w: any = globalThis as any;
+    if (!w.history?.pushState || !w.addEventListener) return;
+    let closedByPop = false;
+    w.history.pushState({ orthoImageViewer: true }, "");
+    const onPop = () => { closedByPop = true; onCloseRef.current(); };
+    w.addEventListener("popstate", onPop);
+    return () => {
+      w.removeEventListener("popstate", onPop);
+      // Closed by X/button: remove our history entry so the next back
+      // press behaves normally (one step, not a dead viewer entry).
+      if (!closedByPop && w.history?.state?.orthoImageViewer) w.history.back();
+    };
+  }, [visible]);
   const current = visible ? Math.max(0, Math.min(images.length - 1, index as number)) : 0;
 
   // Live refs: PanResponder is created once per size, so reading

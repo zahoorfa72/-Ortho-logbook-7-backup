@@ -15,6 +15,7 @@ import {
   noteImageContentHash,
   parsePatientImageMeta,
   serializePatientImageMeta,
+  separateNoteImagesFromPhotos,
   type NoteImageRef,
   type PatientImageMeta,
 } from "@/src/utils/patient-image-policy";
@@ -184,24 +185,21 @@ export function listPatientsForSearch(search = ""): DeptPatient[] {
 }
 
 export function getPatientForDepartment(patientId: string): DeptPatient | null {
-  return listPatientsForDepartment("").find((p) => p.id === patientId) ||
-    (() => {
-      initializeDatabase();
-      const r = db.getFirstSync<any>(
-        "SELECT id,mr_no,name,gender,age,diagnosis,procedure,date,photos_json,photo_uri FROM patients WHERE id=? LIMIT 1",
-        [patientId],
-      );
-      if (!r) return null;
-      let photos: string[] = [];
-      try { const parsed = JSON.parse(String(r.photos_json || "[]")); if (Array.isArray(parsed)) photos = parsed.filter((x: any) => typeof x === "string" && x); } catch {}
-      if (!photos.length && r.photo_uri) photos = [String(r.photo_uri)];
-      return {
-        id: String(r.id), mrNo: String(r.mr_no || ""), name: String(r.name || ""),
-        gender: String(r.gender || ""), age: String(r.age || ""),
-        diagnosis: String(r.diagnosis || ""), procedure: String(r.procedure || ""),
-        date: String(r.date || ""), photos,
-      };
-    })();
+  initializeDatabase();
+  const r = db.getFirstSync<any>(
+    "SELECT id,mr_no,name,gender,age,diagnosis,procedure,date,photos_json,photo_uri FROM patients WHERE id=? LIMIT 1",
+    [patientId],
+  );
+  if (!r) return null;
+  let photos: string[] = [];
+  try { const parsed = JSON.parse(String(r.photos_json || "[]")); if (Array.isArray(parsed)) photos = parsed.filter((x: any) => typeof x === "string" && x); } catch {}
+  if (!photos.length && r.photo_uri) photos = [String(r.photo_uri)];
+  return {
+    id: String(r.id), mrNo: String(r.mr_no || ""), name: String(r.name || ""),
+    gender: String(r.gender || ""), age: String(r.age || ""),
+    diagnosis: String(r.diagnosis || ""), procedure: String(r.procedure || ""),
+    date: String(r.date || ""), photos,
+  };
 }
 
 export function listDepartmentUsers(): { id: string; email: string; name: string; role: string }[] {
@@ -535,6 +533,105 @@ export function getPatientImageMetaForPatient(patientId: string): PatientImageMe
     let customData: any = {};
     try { customData = JSON.parse(String(row?.custom_data_json || "{}")); } catch {}
     return parsePatientImageMeta(customData?.[PATIENT_IMAGE_META_KEY]);
+  } catch { return []; }
+}
+
+const NOTE_IMAGE_OWNER_PREFIX = "note_image_owners_v1:";
+export type NoteImageOwner = { id: string; hash: string; addedById: string; addedByName: string; addedByEmail: string; addedAt: string };
+export function getNoteImageOwners(patientId: string): Record<string, NoteImageOwner> {
+  try {
+    initializeDatabase();
+    const row = db.getFirstSync<any>("SELECT value FROM app_meta WHERE key=? LIMIT 1", [NOTE_IMAGE_OWNER_PREFIX + patientId]);
+    const parsed = row?.value ? JSON.parse(String(row.value)) : {};
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch { return {}; }
+}
+export function recordNoteImageOwners(patientId: string, owners: NoteImageOwner[]) {
+  try {
+    if (!patientId || !owners.length) return;
+    initializeDatabase();
+    const map = getNoteImageOwners(patientId);
+    for (const owner of owners) {
+      if (owner.id) map[owner.id] = owner;
+      if (owner.hash) map[owner.hash] = owner;
+    }
+    db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES(?,?)", [NOTE_IMAGE_OWNER_PREFIX + patientId, JSON.stringify(map)]);
+  } catch {}
+}
+export function removeNoteImageLocalMap(patientId: string, refs: { id?: string; hash?: string }[]) {
+  try {
+    initializeDatabase();
+    const map = getNoteImageLocalMap(patientId);
+    for (const ref of refs) { if (ref.id) delete map[ref.id]; if (ref.hash) delete map[ref.hash]; }
+    db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES(?,?)", [NOTE_IMAGE_LOCAL_MAP_PREFIX + patientId, JSON.stringify(map)]);
+  } catch {}
+}
+
+/**
+ * Attach an image to a NOTE PAGE only. It must never enter patient
+ * photos / Edit Patient / the patient Drive PDF (older builds did that:
+ * note images appeared in Edit Patient and nobody could remove them).
+ * Identity = ref id + full content hash; bytes travel Drive-only in the
+ * per-patient note-images file + Drive backup photoAssets, never
+ * Supabase. Owner is recorded for own/admin delete.
+ */
+export function attachNoteImage(patientId: string, uri: string, user?: DeptUser): NoteImageRef {
+  const hash = noteImageContentHash(uri);
+  const owners = getNoteImageOwners(patientId);
+  const existing = (hash && owners[hash]) || null;
+  const ref = { id: existing?.id || ("note-img-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10)), hash };
+  recordNoteImageLocalMap(patientId, [{ ...ref, uri }]);
+  if (!existing) {
+    recordNoteImageOwners(patientId, [{
+      ...ref, addedById: String(user?.id || ""), addedByName: String(user?.name || ""),
+      addedByEmail: String(user?.email || "").toLowerCase(), addedAt: nowIso(),
+    }]);
+  }
+  return ref;
+}
+
+/** Heal note images older builds also put in patient photos. Returns the
+ * removed entries (uri + owner) so the caller can upload them to the
+ * Drive note-images file and sync the patient row. */
+export function separateNoteImagesForPatient(patientId: string): { uri: string; ref: NoteImageRef; owner: NoteImageOwner | null }[] {
+  try {
+    initializeDatabase();
+    const refs: NoteImageRef[] = [];
+    const uris: string[] = [];
+    for (const page of listUnifiedNotePages(patientId)) {
+      for (const ref of (Array.isArray(page.payload.imageRefs) ? page.payload.imageRefs : [])) {
+        if (ref && (ref.id || ref.hash)) refs.push({ id: String(ref.id || ""), hash: String(ref.hash || "") });
+      }
+      for (const uri of (Array.isArray(page.payload.imageUris) ? page.payload.imageUris : [])) {
+        if (typeof uri === "string" && uri) uris.push(uri);
+      }
+    }
+    if (!refs.length && !uris.length) return [];
+    const row = db.getFirstSync<any>("SELECT photos_json, photo_uri, custom_data_json FROM patients WHERE id=? LIMIT 1", [patientId]);
+    if (!row) return [];
+    let photos: string[] = [];
+    try { const parsed = JSON.parse(String(row.photos_json || "[]")); if (Array.isArray(parsed)) photos = parsed.filter((x: any) => typeof x === "string" && x); } catch {}
+    if (!photos.length && row.photo_uri) photos = [String(row.photo_uri)];
+    let customData: Record<string, string> = {};
+    try { const parsed = JSON.parse(String(row.custom_data_json || "{}")); if (parsed && typeof parsed === "object") customData = parsed; } catch {}
+    const result = separateNoteImagesFromPhotos({
+      photos, meta: parsePatientImageMeta(customData[PATIENT_IMAGE_META_KEY]), noteRefs: refs, noteUris: uris,
+    });
+    if (!result.removed.length) return [];
+    customData[PATIENT_IMAGE_META_KEY] = serializePatientImageMeta(result.meta);
+    db.runSync("UPDATE patients SET photos_json=?, photo_uri=?, custom_data_json=?, updated_at=? WHERE id=?",
+      [JSON.stringify(result.photos), result.photos[0] || "", JSON.stringify(customData), nowIso(), patientId]);
+    const out = result.removed.map((entry) => {
+      recordNoteImageLocalMap(patientId, [{ ...entry.ref, uri: entry.uri }]);
+      const owner: NoteImageOwner | null = entry.meta ? {
+        id: entry.ref.id || entry.meta.id, hash: entry.ref.hash || entry.meta.hash,
+        addedById: entry.meta.addedById, addedByName: entry.meta.addedByName,
+        addedByEmail: entry.meta.addedByEmail, addedAt: entry.meta.addedAt,
+      } : null;
+      if (owner) recordNoteImageOwners(patientId, [owner]);
+      return { uri: entry.uri, ref: entry.ref, owner };
+    });
+    return out;
   } catch { return []; }
 }
 

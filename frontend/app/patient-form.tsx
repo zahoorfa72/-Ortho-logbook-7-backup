@@ -45,6 +45,8 @@ import {
   imageOwnerLabel,
   isAdminUser,
   legacyImageMeta,
+  liveImageMeta,
+  noteImageContentHash,
   parsePatientImageMeta,
   serializePatientImageMeta,
   type PatientImageMeta,
@@ -55,6 +57,7 @@ import {
   patientImageUserKey,
 } from "@/src/utils/storage/patient-image-local";
 import { expirePatientImagesForUser } from "@/src/utils/storage/patient-image-expiry";
+import { separateNoteImagesForPatient } from "@/src/department/dept-store";
 import {
   importPatientImagesFromDrive,
   uploadMergedPatientImagePdf,
@@ -1477,11 +1480,14 @@ export default function PatientForm() {
         const uri = p.photos[photoIndex];
         const hash = await hashPatientImage(uri).catch(() => "");
         const seen = hash ? local?.seen[hash] : undefined;
-        const entry = meta.find((candidate) => candidate.hash === hash) ||
+        // Meta hash may be fnv64 (note/lab attach) or sha256 (import):
+        // match BOTH, else owner lookup fell back to legacy patient
+        // creator and the real adder got no delete button.
+        const fnvHash = noteImageContentHash(uri);
+        const liveMeta = liveImageMeta(meta);
+        const entry = meta.find((candidate) => candidate.hash && (candidate.hash === hash || candidate.hash === fnvHash)) ||
           meta.find((candidate) => seen?.metaId && candidate.id === seen.metaId) ||
-          // Lab/note-page attachments record added-by without a content
-          // hash; metadata order is photo order when counts line up.
-          (meta.length === p.photos.length ? meta[photoIndex] : undefined);
+          (liveMeta.length === p.photos.length ? liveMeta[photoIndex] : undefined);
         if (entry) {
           byUri[uri] = entry;
         } else if (!savedUris.has(uri) && user) {
@@ -1527,6 +1533,14 @@ export default function PatientForm() {
     let cancelled = false;
     (async () => {
       try {
+        // Note images must not sit in Edit Patient: heal older mixed
+        // images out before expiry/import (tombstone stops re-adding).
+        if (separateNoteImagesForPatient(String(id)).length) {
+          await Promise.all([
+            qc.invalidateQueries({ queryKey: ["patient-detail", id] }),
+            qc.invalidateQueries({ queryKey: ["patients"] }),
+          ]).catch(() => {});
+        }
         const expiry = await expirePatientImagesForUser(String(id), user as any);
         if (cancelled) return;
         if (expiry.removed > 0) {

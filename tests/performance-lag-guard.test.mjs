@@ -6,7 +6,7 @@ const pill = readFileSync("frontend/src/components/supabase-sync-status.tsx", "u
 const html = readFileSync("frontend/app/+html.tsx", "utf8");
 const app = JSON.parse(readFileSync("frontend/app.json", "utf8"));
 test("adaptive sync poll: fast only with pending work or dead realtime", () => {
-  assert.equal(app.expo.version, "1.6.23");
+  assert.equal(app.expo.version, "1.6.24");
   assert.equal(app.expo.runtimeVersion, "1.6.5");
   assert.match(sync, /pending > 0 \|\| isOrthoRealtimeDead\(\) \|\| Date\.now\(\) - lastSyncStartedAt >= 60_000/);
 });
