@@ -6,7 +6,7 @@ import {
 } from "react-native";
 import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { useEffect } from "react";
-import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
+import { KeyboardAwareScrollView } from "@/src/components/keyboard";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Ionicons from "@react-native-vector-icons/ionicons";
 import { CameraView, useCameraPermissions } from "expo-camera";
@@ -58,7 +58,11 @@ export default function DepartmentScreen() {
   // Android home-screen (desktop) shortcuts deep-link here:
   // frontend://department?shortcut=my-patients|reviews-pending|operation-undone|admit-qr
   const shortcutParam = String(useLocalSearchParams().shortcut || "");
+  const shortcutHandledRef = useRef("");
   useEffect(() => {
+    if (!shortcutParam || shortcutHandledRef.current === shortcutParam) return;
+    shortcutHandledRef.current = shortcutParam;
+    try { router.setParams({ shortcut: undefined } as any); } catch {}
     if (shortcutParam === "my-patients") { setMyOnly(true); setSection("Admitted"); }
     else if (shortcutParam === "reviews-pending") setSection("Reviews");
     else if (shortcutParam === "operation-undone") setSection("Operations");
@@ -569,13 +573,13 @@ export default function DepartmentScreen() {
                       <Pressable key={choice.id} testID={`review-quick-${choice.id}`}
                         accessibilityLabel={`Reply ${choice.label}`}
                         style={{ paddingHorizontal: 14, paddingVertical: 10, minHeight: 44, borderRadius: 999, backgroundColor: "#2F5D46", justifyContent: "center" }}
-                        onPress={() => Alert.alert(`Reply "${choice.label}"?`, reviewQuickReplyText(choice.id), [
+                        onPress={(e:any) => { e.stopPropagation?.(); Alert.alert(`Reply "${choice.label}"?`, reviewQuickReplyText(choice.id), [
                           { text: "Cancel", style: "cancel" },
                           { text: "Send reply", onPress: () => {
                             try { replyReview(r.id, reviewQuickReplyText(choice.id), deptUser); toast("Review reply saved. Requester notified.", "success"); reload(); }
                             catch (e: any) { toast(String(e?.message || "Reply failed."), "error"); }
                           } },
-                        ])}>
+                        ]); }}>
                         <Text style={{ color: "#fff", fontWeight: "700" }}>{choice.label}</Text>
                       </Pressable>
                     ))}
@@ -583,13 +587,13 @@ export default function DepartmentScreen() {
                   {canDeleteHistoryRecord(deptUser, r) && (
                     <Pressable testID="dept-review-delete" accessibilityLabel="Delete review"
                       style={{ flexDirection: "row", alignItems: "center", gap: 6, alignSelf: "flex-start", marginTop: 8, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 14, borderWidth: 1, borderColor: "#E5B4B0" }}
-                      onPress={() => Alert.alert("Delete review?", `${r.title} — ${String(r.payload.patientName || "")}`, [
+                      onPress={(e:any) => { e.stopPropagation?.(); Alert.alert("Delete review?", `${r.title} — ${String(r.payload.patientName || "")}`, [
                         { text: "Cancel", style: "cancel" },
                         { text: "Delete", style: "destructive", onPress: () => {
                           try { deletePatientHistory(r.id, deptUser); toast("Review deleted.", "success"); reload(); }
                           catch (e: any) { toast(String(e?.message || "Delete failed."), "error"); }
                         } },
-                      ])}>
+                      ]); }}>
                       <Ionicons name="trash-outline" size={18} color="#B3261E" />
                       <Text style={{ color: "#B3261E", fontSize: 13, fontWeight: "600" }}>Delete review</Text>
                     </Pressable>

@@ -39,7 +39,7 @@ export function SideMenu({ visible, title, subtitle, items, onClose }: {
                 <View key={`${item.heading || ""}-${item.label}`}>
                   {showHeading && <Text style={styles.heading}>{item.heading}</Text>}
                   <Pressable testID={`side-menu-${item.label.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`}
-                    onPress={() => { onClose(); item.onPress(); }}
+                    onPress={() => { onClose(); setTimeout(() => item.onPress(), 280); }}
                     style={[styles.item, item.active && styles.itemActive]}>
                     <View style={[styles.iconWrap, item.active && styles.iconWrapActive]}>
                       <Ionicons name={(item.icon || "ellipse-outline") as any} size={18}

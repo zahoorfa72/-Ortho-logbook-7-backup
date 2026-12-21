@@ -2,8 +2,8 @@ import { useEffect, useState } from "react";
 import { useFonts, loadAsync as loadFontAsync } from "expo-font";
 import { Stack } from "expo-router";
 import { Appearance, AppState, InteractionManager, KeyboardAvoidingView, LogBox, Platform, Pressable, StatusBar, Text, View } from "react-native";
-import { GestureHandlerRootView } from "react-native-gesture-handler";
-import { KeyboardProvider } from "react-native-keyboard-controller";
+import { GestureHandlerRootView } from "@/src/components/gesture-root";
+import { KeyboardProvider } from "@/src/components/keyboard";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { QueryClientProvider } from "@tanstack/react-query";
 
@@ -205,7 +205,7 @@ export default function RootLayout() {
     }),
     // Icon glyphs: without explicit registration the web build renders
     // tofu boxes because the icon font is never loaded in the browser.
-    Ionicons: require("@react-native-vector-icons/ionicons/fonts/Ionicons.ttf"),
+    ...(Platform.OS === "web" ? {} : { Ionicons: require("@react-native-vector-icons/ionicons/fonts/Ionicons.ttf") }),
   });
 
   // Render the local app shell immediately; custom fonts swap in when ready.

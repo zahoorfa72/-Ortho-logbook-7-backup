@@ -31,6 +31,9 @@ import {
   isTombstoned,
   classifyPatientImageDownloadError,
   parsePatientImageMeta,
+  isDeletedImageMeta,
+  liveImageMeta,
+  deletedImageMeta,
   shouldAutoDownload,
   shouldProbeDriveForImages,
 } from "@/src/utils/patient-image-policy";
@@ -160,14 +163,16 @@ export function importPatientImagesFromDrive(
   options: { mode: "auto" | "manual" | "rebuild"; user?: CurrentImageUser | null; excludePageIndexes?: number[] } = { mode: "auto" },
 ): Promise<PatientImageImportResult> {
   const id = String(patientId || "").trim();
-  const key = id + ":" + options.mode;
-  const existing = importInFlight.get(key);
-  if (existing) return existing;
-  const run = doImportPatientImagesFromDrive(id, options).finally(() => {
-    importInFlight.delete(key);
+  // One lock per patient across ALL modes: an auto import on open must
+  // never race a delete-rebuild import and re-add the deleted page.
+  const key = id;
+  const previous = importInFlight.get(key) || Promise.resolve();
+  const run = previous.catch(() => {}).then(() => doImportPatientImagesFromDrive(id, options));
+  const tracked = run.finally(() => {
+    if (importInFlight.get(key) === tracked) importInFlight.delete(key);
   });
-  importInFlight.set(key, run);
-  return run;
+  importInFlight.set(key, tracked);
+  return tracked;
 }
 
 async function doImportPatientImagesFromDrive(
@@ -189,7 +194,11 @@ async function doImportPatientImagesFromDrive(
   const userKey = patientImageUserKey(user);
   const local = await getPatientImageLocalState(userKey, id);
   const archive = await getPatientImageArchive(id).catch(() => null);
-  const expectedCount = Math.max(meta.length, Number(archive?.imageCount || 0));
+  const liveMeta = liveImageMeta(meta);
+  const deletedMeta = deletedImageMeta(meta);
+  // Archive count includes pages not yet shrunk after a delete; live meta
+  // is the truth when it exists. All-deleted => expected 0, never re-add.
+  const expectedCount = meta.length ? liveMeta.length : Number(archive?.imageCount || 0);
   const knownStamp = String(archive?.driveSourceStamp || archive?.sourceStamp ||
     customData.drivePatientImagePdfSourceStamp || "");
   const presentCount = await readablePhotoCount(photos);
@@ -213,6 +222,25 @@ async function doImportPatientImagesFromDrive(
     if (seenMetaId) presentMetaIds.add(seenMetaId);
   }
 
+  // Delete propagation: a synced intentional-delete tombstone prunes the
+  // matching local photo on this device (by identity map / hash / seen).
+  if (deletedMeta.length && photos.length) {
+    const deletedIds = new Set(deletedMeta.map((e) => e.id).filter(Boolean));
+    const deletedHashes = new Set(deletedMeta.map((e) => e.hash).filter(Boolean));
+    const keptPhotos: string[] = [];
+    for (const uri of photos) {
+      const mappedId = Object.keys(identityMap).find((k) => identityMap[k] === uri) || "";
+      const hash = await hashPatientImage(uri).catch(() => "");
+      const seenId = hash ? local.seen[hash]?.metaId : "";
+      if (deletedIds.has(mappedId) || (seenId && deletedIds.has(seenId)) ||
+          (hash && deletedHashes.has(hash))) continue;
+      keptPhotos.push(uri);
+    }
+    if (keptPhotos.length !== photos.length) {
+      writeLocalPatientPhotos(id, keptPhotos);
+      photos.splice(0, photos.length, ...keptPhotos);
+    }
+  }
   // Probe case: this phone knows no metadata/stamp for this patient
   // (fresh doctor/staff phone, legacy patient). shouldAutoDownload can
   // never fire then, which was the silent "images not auto download"
@@ -223,7 +251,7 @@ async function doImportPatientImagesFromDrive(
     expectedCount,
     knownStamp,
     localPresentCount: presentCount,
-    tombstoneCount: local.expired.length,
+    tombstoneCount: local.expired.length + deletedMeta.length,
     lastProbeAt: local.lastDriveProbeAt,
     lastProbeResult: local.lastDriveProbeResult,
   });
@@ -234,7 +262,7 @@ async function doImportPatientImagesFromDrive(
     localImportedStamp: local.lastImportedStamp,
     knownStamp,
     tombstones: local.expired,
-    metaIds: meta.map((entry) => entry.id),
+    metaIds: liveMeta.map((entry) => entry.id),
     presentMetaIds: [...presentMetaIds],
   })) {
     return {
@@ -374,6 +402,8 @@ async function doImportPatientImagesFromDrive(
       if (!metaId && pageReimported) continue;
       if (metaId && metaByIndex.length === 0 && legacyStartIndex === 0) continue;
     }
+    const entryForUri = meta.find((e) => e.id === metaId);
+    if (entryForUri && isDeletedImageMeta(entryForUri)) continue;
     preserved.push(uri);
     if (metaId) recordNoteImageLocalMap(id, [{ id: metaId, uri }]);
   }
@@ -389,6 +419,7 @@ async function doImportPatientImagesFromDrive(
   for (let index = legacyStartIndex; index < pages.length; index++) {
     if (excludePages.has(index)) continue; // intentionally deleted by owner/admin
     const entry = metaByIndex[index];
+    if (entry && isDeletedImageMeta(entry)) continue; // intentional delete: never re-add, any mode
     if (entry && presentMetaIds.has(entry.id)) continue;
     if (options.mode === "auto" && !isAdminUser(user) && isTombstoned(local.expired, {
       metaId: entry?.id || "",
@@ -611,7 +642,8 @@ export async function autoDownloadMissingPatientImages(limit = 25): Promise<numb
       metaAddedAts: meta.map((entry) => entry.addedAt),
     })) continue;
     const localCount = Number(row.photo_count || 0);
-    if (meta.length && meta.length <= localCount && !knownStamp) continue;
+    const liveCount = liveImageMeta(meta).length;
+    if (meta.length && liveCount <= localCount && !knownStamp) continue;
     const userKey = patientImageUserKey(user);
     const local = await getPatientImageLocalState(userKey, String(row.id));
     const known = meta.length > 0 || !!knownStamp;
@@ -619,11 +651,11 @@ export async function autoDownloadMissingPatientImages(limit = 25): Promise<numb
       ? shouldAutoDownload({
           role: user.role,
           localPresentCount: localCount,
-          expectedCount: meta.length,
+          expectedCount: liveCount,
           localImportedStamp: local.lastImportedStamp,
           knownStamp,
           tombstones: local.expired,
-          metaIds: meta.map((entry) => entry.id),
+          metaIds: liveImageMeta(meta).map((entry) => entry.id),
         })
       : shouldProbeDriveForImages({
           role: user.role,

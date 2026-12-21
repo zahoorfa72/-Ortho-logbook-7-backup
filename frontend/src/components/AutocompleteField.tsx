@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, Text, TextInput, TextInputProps, View } from "react-native";
 import Ionicons from "@react-native-vector-icons/ionicons";
 
@@ -34,6 +34,9 @@ export function AutocompleteField({
   const styles = useStyles();
   const { colors } = useTheme();
   const [open, setOpen] = useState(false);
+  const blurTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const clearBlur = () => { if (blurTimer.current) { clearTimeout(blurTimer.current); blurTimer.current = null; } };
+  useEffect(() => clearBlur, []);
 
   const matches = useMemo(() => {
     const q = value.trim().toLowerCase();
@@ -52,6 +55,7 @@ export function AutocompleteField({
   const showList = matches.length > 0;
 
   const pick = (s: Suggestion) => {
+    clearBlur();
     onChangeText(s.label);
     onSelect?.(s);
     setOpen(false);
@@ -67,11 +71,12 @@ export function AutocompleteField({
           style={[styles.input, !!value && styles.inputWithClear]}
           value={value}
           onChangeText={(t) => {
+            clearBlur();
             onChangeText(t);
             setOpen(true);
           }}
-          onFocus={() => setOpen(true)}
-          onBlur={() => setTimeout(() => setOpen(false), 150)}
+          onFocus={() => { clearBlur(); setOpen(true); }}
+          onBlur={() => { clearBlur(); blurTimer.current = setTimeout(() => setOpen(false), 250); }}
           autoCorrect={false}
           {...rest}
         />

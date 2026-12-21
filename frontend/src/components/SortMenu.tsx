@@ -45,7 +45,7 @@ export function SortMenu<T extends string>({
 
       <Modal visible={visible} transparent animationType="fade" onRequestClose={() => setVisible(false)}>
         <Pressable style={styles.overlay} onPress={() => setVisible(false)}>
-          <Pressable style={styles.card} onPress={() => {}}>
+          <Pressable style={styles.card} onPress={(e:any) => e.stopPropagation?.()}>
             <View style={styles.handle} />
             <Text style={styles.title}>{label}</Text>
             {options.map((option) => {
@@ -54,7 +54,8 @@ export function SortMenu<T extends string>({
                 <Pressable
                   key={option.value}
                   testID={`${testID}-option-${option.value}`}
-                  onPress={() => {
+                  onPress={(e:any) => {
+                    e.stopPropagation?.();
                     onChange(option.value);
                     setVisible(false);
                   }}

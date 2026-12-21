@@ -298,7 +298,7 @@ export default function LabTestSettingsScreen() {
       </Pressable>
       <Modal visible={branchPickerVisible} transparent animationType="fade" onRequestClose={() => setBranchPickerVisible(false)}>
         <Pressable onPress={() => setBranchPickerVisible(false)} style={{ flex: 1, backgroundColor: "rgba(0,0,0,0.45)", justifyContent: "center", padding: spacing.lg }}>
-          <Pressable onPress={() => {}} style={{ backgroundColor: colors.surface, borderRadius: radius.lg, padding: spacing.md, maxHeight: "75%" }}>
+          <Pressable onPress={(e:any)=>e.stopPropagation?.()} style={{ backgroundColor: colors.surface, borderRadius: radius.lg, padding: spacing.md, maxHeight: "75%" }}>
             <Text style={{ color: colors.onSurface, fontFamily: fontFamily.semibold, fontSize: fontSize.lg, marginBottom: spacing.sm }}>Select lab branch</Text>
             <ScrollView keyboardShouldPersistTaps="handled">
               <Pressable onPress={() => { update({ category: "" }); setBranchPickerVisible(false); }} style={{ paddingVertical: spacing.md, borderBottomWidth: 1, borderBottomColor: colors.border }}>
@@ -336,7 +336,7 @@ export default function LabTestSettingsScreen() {
       </Pressable>
       <Modal visible={testBranchFilterVisible} transparent animationType="fade" onRequestClose={() => setTestBranchFilterVisible(false)}>
         <Pressable onPress={() => setTestBranchFilterVisible(false)} style={{ flex: 1, backgroundColor: "rgba(0,0,0,0.45)", justifyContent: "center", padding: spacing.lg }}>
-          <Pressable onPress={() => {}} style={{ backgroundColor: colors.surface, borderRadius: radius.lg, padding: spacing.md, maxHeight: "75%" }}>
+          <Pressable onPress={(e:any)=>e.stopPropagation?.()} style={{ backgroundColor: colors.surface, borderRadius: radius.lg, padding: spacing.md, maxHeight: "75%" }}>
             <Text style={{ color: colors.onSurface, fontFamily: fontFamily.semibold, fontSize: fontSize.lg, marginBottom: spacing.sm }}>Filter saved tests</Text>
             <ScrollView keyboardShouldPersistTaps="handled">
               {[
