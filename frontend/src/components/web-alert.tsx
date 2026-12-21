@@ -28,6 +28,9 @@ export function installWebAlert() {
   target.__orthoWebAlertInstalled = true;
   target.alert = (title: string, message?: string, buttons?: WebAlertButton[], options?: any) => {
     const list = Array.isArray(buttons) && buttons.length ? buttons : [{ text: "OK" }];
+    // Duplicate press (web bubbling) queues same dialog twice; closing
+    // one auto-opened the second. Dedupe identical queued dialogs.
+    if (queue.some((q:any) => q.title === String(title || "") && q.message === (message ? String(message) : undefined))) return;
     queue = [...queue, {
       id: nextId++,
       title: String(title || ""),

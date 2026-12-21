@@ -134,7 +134,7 @@ export async function expirePatientImagesForUser(
   );
   if (!row) return { patientId: id, removed: 0, remainingPhotos: [] };
   const photos = parsePhotos(readPatientPhotoRow(id));
-  if (isAdminUser(user) || !photos.length) {
+  if (!photos.length) {
     return { patientId: id, removed: 0, remainingPhotos: photos };
   }
   const userKey = patientImageUserKey(user);
@@ -162,6 +162,7 @@ export async function expirePatientImagesForUser(
     const ownImage = !!entry && canDeleteImage(user, entry);
     const firstSeenAt = seen?.firstSeenAt ||
       (ownImage && entry?.addedAt ? entry.addedAt : nowIso);
+    if ((entry as any)?.deletedAt) { removedUris.push(uri); continue; }
     if (isExpired({ firstSeenAt, now, role: user.role })) {
       removedUris.push(uri);
       const stone = {

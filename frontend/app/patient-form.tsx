@@ -19,7 +19,7 @@ import { Alert, AppState, Image, InteractionManager, Modal, Platform, Pressable,
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Ionicons from "@react-native-vector-icons/ionicons";
 import { WebView } from "react-native-webview";
-import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
+import { KeyboardAwareScrollView } from "@/src/components/keyboard";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { api } from "@/src/api/client";
@@ -784,9 +784,15 @@ export default function PatientForm() {
   const [ready, setReady] = useState(false);
   // Lab OCR is intentionally manual: scanning starts only when the user taps
   // "Rescan lab photos", avoiding unexpected CPU use while opening patient files.
+  const hydratedForRef = useRef("");
   useEffect(() => {
     const source = isEdit ? detailedExisting : existing;
     if (!source) return;
+    // Hydrate once per patient: background sync/refetch identity change
+    // overwrote the in-progress draft (options/fields auto-reverted).
+    const hydrateKey = String((source as any).id || id || "new");
+    if (hydratedForRef.current === hydrateKey && ready) return;
+    hydratedForRef.current = hydrateKey;
     // Normalise legacy records that only had photoUri.
     const photos = Array.isArray(source.photos) && source.photos.length
       ? source.photos
@@ -1563,7 +1569,7 @@ export default function PatientForm() {
         // patient but Drive is not reachable on this phone. Any user can
         // connect the clinic Google account in Settings — no admin
         // permission is needed to download patient images.
-        const metaCount = parsePatientImageMeta(p.customData?.[PATIENT_IMAGE_META_KEY]).length;
+        const metaCount = parsePatientImageMeta(p.customData?.[PATIENT_IMAGE_META_KEY]).filter((e:any)=>!e.deletedAt).length;
         if (!cancelled && (metaCount > p.photos.length || p.photos.length === 0)) {
           toast(
             "Patient images are in Google Drive. Connect the clinic Google account in Settings to download them to this phone — no admin permission needed. (" +
@@ -1657,7 +1663,8 @@ export default function PatientForm() {
     imageCount: number,
     options?: { intentionalDeleteCount?: number; excludePageIndexes?: number[] },
   ) => {
-    if (!patientId || imageCount <= 0) return; // Never replace a valid PDF with an empty one.
+    if (!patientId) return;
+    if (imageCount <= 0 && !(options?.intentionalDeleteCount)) return;
     try {
       // SERIOUS merge accuracy: fetch the existing Drive PDF and union its
       // images with local/new images first (A,B,C in Drive + D added here
@@ -1689,8 +1696,12 @@ export default function PatientForm() {
     // same Drive PDF; if the last image is removed, preserve the previous PDF.
     const photos = p.photos.filter((_, i) => i !== idx);
     if (photos.length === p.photos.length) return;
+    // Tombstone, never remove the meta entry: order alignment + synced
+    // delete proof stops auto-download/merge resurrecting the image.
     const remainingMeta = parsePatientImageMeta(p.customData?.[PATIENT_IMAGE_META_KEY])
-      .filter((entry) => !removedMeta?.id || entry.id !== removedMeta.id);
+      .map((entry) => removedMeta?.id && entry.id === removedMeta.id
+        ? { ...entry, deletedAt: new Date().toISOString(), deletedById: user?.id || "", deletedByEmail: user?.email || "" }
+        : entry);
     const customData = {
       ...(p.customData || {}),
       [PATIENT_IMAGE_META_KEY]: serializePatientImageMeta(remainingMeta),
@@ -1718,7 +1729,7 @@ export default function PatientForm() {
         ]);
         toast("Image removed from this patient record.", "success");
         triggerAutomaticDriveBackup("patients");
-        if (photos.length > 0) {
+        if (true) { // also last image: shrink Drive PDF to 0 pages
           const metaBefore = parsePatientImageMeta(p.customData?.[PATIENT_IMAGE_META_KEY]);
           const deletedPageIndex = removedMeta?.id
             ? metaBefore.findIndex((entry) => entry.id === removedMeta.id)

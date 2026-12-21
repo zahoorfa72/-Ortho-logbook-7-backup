@@ -1357,6 +1357,9 @@ async function runSync(workspaceId: string, deviceId: string, userId: string): P
       if (memberEmail) {
         const canEdit = livePermissions.can_edit_patients ? 1 : 0;
         const fullAccess = livePermissions.full_app_access ? 1 : 0;
+        const existingUser = db.getFirstSync<any>("SELECT role,can_edit_patients,full_app_access FROM users WHERE lower(email)=? LIMIT 1",[memberEmail]);
+        const alreadyMatches = existingUser && existingUser.role === liveRole && Number(existingUser.can_edit_patients) === canEdit && Number(existingUser.full_app_access) === fullAccess;
+        if (!alreadyMatches) {
         const previousSuppression = db.getFirstSync<any>("SELECT value FROM app_meta WHERE key='ortho_sync_suppressed'")?.value;
         db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES('ortho_sync_suppressed','1')");
         try {
@@ -1367,12 +1370,13 @@ async function runSync(workspaceId: string, deviceId: string, userId: string): P
         } finally {
           db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES('ortho_sync_suppressed',?)", [previousSuppression === "1" ? "1" : "0"]);
         }
+        }
       }
       const registrationKey = workspaceId + ":" + deviceId + ":" + userId;
       // Presence heartbeat: re-register at most once a minute so admin
       // User management can show who is live now and whether this phone
       // has Google connected, without a write on every sync pass.
-      if (registeredDeviceKey !== registrationKey || Date.now() - registeredDeviceAt > 60_000) {
+      if (registeredDeviceKey !== registrationKey || Date.now() - registeredDeviceAt > 120_000) {
         const googleEmail = await getGoogleConnectionStatus().catch(() => null);
         await registerOrthoDevice({ workspaceId, userId, deviceId, label: "Ortho Logbook mobile device", googleEmail });
         registeredDeviceKey = registrationKey;
@@ -1583,7 +1587,7 @@ export function startOrthoCloudSync(workspaceId: string, deviceId: string, role:
     }
   }, 15_000);
   if (Platform.OS === "web" && typeof window !== "undefined") {
-    const kick = () => { if (runningWorkspace === workspaceId) void runSync(workspaceId, deviceId, userId); };
+    const kick = () => { if (runningWorkspace === workspaceId && Date.now() - lastSyncStartedAt >= 15_000) void runSync(workspaceId, deviceId, userId); };
     window.addEventListener("online", kick);
     window.addEventListener("focus", kick);
     document.addEventListener("visibilitychange", kick);

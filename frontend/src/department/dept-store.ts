@@ -554,7 +554,7 @@ export function attachPhotoToPatient(patientId: string, uri: string, user?: Dept
     let existingCustom: any = {};
     try { existingCustom = JSON.parse(String(row.custom_data_json || "{}")); } catch {}
     const existingMeta = parsePatientImageMeta(existingCustom?.[PATIENT_IMAGE_META_KEY]);
-    const aligned = existingMeta.length === photos.length ? existingMeta[photos.indexOf(sameContent)] : undefined;
+    const liveMeta = existingMeta.filter((e:any)=>!e.deletedAt); const aligned = liveMeta.length === photos.length ? liveMeta[photos.indexOf(sameContent)] : existingMeta.find((e:any)=>e.hash===contentHash);
     const ref = { id: aligned?.id || "", hash: contentHash };
     recordNoteImageLocalMap(patientId, [{ ...ref, uri: sameContent }]);
     return ref;
@@ -564,10 +564,17 @@ export function attachPhotoToPatient(patientId: string, uri: string, user?: Dept
     let existingCustom: any = {};
     try { existingCustom = JSON.parse(String(row.custom_data_json || "{}")); } catch {}
     const existingMeta = parsePatientImageMeta(existingCustom?.[PATIENT_IMAGE_META_KEY]);
-    const aligned = existingMeta.length === photos.length ? existingMeta[photos.indexOf(uri)] : undefined;
+    const liveMeta = existingMeta.filter((e:any)=>!e.deletedAt); const aligned = liveMeta.length === photos.length ? liveMeta[photos.indexOf(uri)] : existingMeta.find((e:any)=>e.hash===contentHash);
     const ref = { id: aligned?.id || "", hash: contentHash };
     recordNoteImageLocalMap(patientId, [{ ...ref, uri }]);
     return ref;
+  }
+  {
+    let cd: any = {};
+    try { cd = JSON.parse(String(row.custom_data_json || "{}")); } catch {}
+    const meta0 = parsePatientImageMeta(cd?.[PATIENT_IMAGE_META_KEY]);
+    const tomb = meta0.find((e:any) => e.deletedAt && e.hash === contentHash);
+    if (tomb) return { id: tomb.id, hash: contentHash };
   }
   photos.push(uri);
   let customData: Record<string, string> = {};
@@ -583,7 +590,7 @@ export function attachPhotoToPatient(patientId: string, uri: string, user?: Dept
   const metaId = "img-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10);
   meta.push({
     id: metaId,
-    hash: "",
+    hash: contentHash,
     addedById: String(user?.id || ""),
     addedByName: String(user?.name || ""),
     addedByEmail: String(user?.email || "").toLowerCase(),

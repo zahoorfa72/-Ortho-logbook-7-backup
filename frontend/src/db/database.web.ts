@@ -25,6 +25,8 @@ export function addDatabaseChangeListener(listener: (event: { tableName: string 
   return { remove: () => { __changeListeners.delete(listener); } };
 }
 let __txTables: Set<string> | null = null;
+let __txRealChanges = 0;
+const __isSuppressedFlagOnly = (sql: string) => /ortho_sync_suppressed/.test(sql) && !/\b(patients|dept_records|inventory|users)\b/.test(sql.replace(/ortho_sync_suppressed/g,''));
 function __emitChanges(sql: string) {
   const tables = new Set<string>();
   const re = /\b(?:insert(?:\s+or\s+\w+)?\s+into|replace\s+into|update(?:\s+or\s+\w+)?|delete\s+from)\s+["'`\[]?([a-zA-Z_][a-zA-Z0-9_]*)/gi;
@@ -41,19 +43,27 @@ function __emitChanges(sql: string) {
   }
 }
 export const db = {
-  execSync(sql: string) { __rawDb().exec(sql); if (/\b(insert|update|delete|replace|create|alter|drop)\b/i.test(sql)) __persist(); __emitChanges(sql); },
+  execSync(sql: string) { __rawDb().exec(sql); const changes = __rawDb().getRowsModified?.() ?? 0; const ddl = /\b(create|alter|drop)\b/i.test(sql); if ((changes > 0 || ddl) && !__isSuppressedFlagOnly(sql)) { if (__txTables) __txRealChanges++; else __persist(); } if (changes > 0 || ddl) __emitChanges(sql); },
   getAllSync(sql: string, params: any[] = []) { return __queryAll(sql, params); },
   getFirstSync(sql: string, params: any[] = []) { return __queryAll(sql, params)[0] ?? null; },
   runSync(sql: string, params: any[] = []) {
-    __rawDb().run(sql, __norm(params)); __persist(); __emitChanges(sql);
-    return { changes: __rawDb().getRowsModified?.() ?? 0, lastInsertRowId: 0 };
+    __rawDb().run(sql, __norm(params));
+    const changes = __rawDb().getRowsModified?.() ?? 0;
+    // 0-row writes and suppression-flag toggles must not dirty the DB:
+    // they forced a whole-database export + Drive backup check every
+    // idle sync pass (main web lag cause).
+    if (changes > 0) {
+      if (!__isSuppressedFlagOnly(sql)) { if (__txTables) __txRealChanges++; else __persist(); }
+      __emitChanges(sql);
+    }
+    return { changes, lastInsertRowId: 0 };
   },
   withTransactionSync(fn: () => any) {
     const outer = __txTables;
-    if (!outer) __txTables = new Set<string>();
+    if (!outer) { __txTables = new Set<string>(); __txRealChanges = 0; }
     __rawDb().exec("BEGIN");
     try {
-      const r = fn(); __rawDb().exec("COMMIT"); __persist();
+      const r = fn(); __rawDb().exec("COMMIT"); if (!outer && __txRealChanges > 0) __persist();
       if (!outer) { const tables = __txTables; __txTables = null; tables?.forEach((tableName) => {
         for (const listener of Array.from(__changeListeners)) { try { listener({ tableName }); } catch {} }
       }); }

@@ -49,7 +49,47 @@ export type PatientImageMeta = {
   addedByEmail: string;
   addedAt: string; // ISO timestamp
   source: string; // "upload" | "drive-pdf" | "legacy"
+  // Intentional-delete tombstone: entry stays in the synced meta list so
+  // page<->meta order is preserved and absence never loses to a surviving
+  // Drive PDF / stale phone copy (auto re-add bug). Live counts exclude it.
+  deletedAt?: string;
+  deletedById?: string;
+  deletedByEmail?: string;
 };
+
+export function isDeletedImageMeta(entry: PatientImageMeta | null | undefined): boolean {
+  return !!clean((entry as any)?.deletedAt);
+}
+export function liveImageMeta(entries: PatientImageMeta[] | null | undefined): PatientImageMeta[] {
+  return (entries || []).filter((e) => !isDeletedImageMeta(e));
+}
+export function deletedImageMeta(entries: PatientImageMeta[] | null | undefined): PatientImageMeta[] {
+  return (entries || []).filter((e) => isDeletedImageMeta(e));
+}
+/** Union tombstones by id/hash: a stale row can never resurrect a delete. */
+export function unionImageMetaTombstones(
+  primary: PatientImageMeta[], secondary: PatientImageMeta[],
+): PatientImageMeta[] {
+  const deletedByKey = new Map<string, PatientImageMeta>();
+  for (const e of [...(primary || []), ...(secondary || [])]) {
+    if (!isDeletedImageMeta(e)) continue;
+    if (e.id) deletedByKey.set("id:" + e.id, e);
+    if (e.hash) deletedByKey.set("hash:" + e.hash, e);
+  }
+  const seen = new Set<string>();
+  const out: PatientImageMeta[] = [];
+  for (const e of [...(primary || []), ...(secondary || [])]) {
+    const key = e.id ? "id:" + e.id : e.hash ? "hash:" + e.hash : "";
+    if (key && seen.has(key)) continue;
+    if (key) seen.add(key);
+    const tomb = (e.id && deletedByKey.get("id:" + e.id)) ||
+      (e.hash && deletedByKey.get("hash:" + e.hash));
+    out.push(tomb && !isDeletedImageMeta(e)
+      ? { ...e, deletedAt: tomb.deletedAt, deletedById: tomb.deletedById, deletedByEmail: tomb.deletedByEmail }
+      : e);
+  }
+  return out;
+}
 
 export type ImageExpiryTombstone = {
   metaId: string; // "" when the image had no metadata entry
@@ -87,6 +127,11 @@ export function parsePatientImageMeta(raw: unknown): PatientImageMeta[] {
       addedByEmail: cleanEmail(item.addedByEmail),
       addedAt: clean(item.addedAt),
       source: clean(item.source) || "upload",
+      ...(clean(item.deletedAt) ? {
+        deletedAt: clean(item.deletedAt),
+        deletedById: clean(item.deletedById),
+        deletedByEmail: cleanEmail(item.deletedByEmail),
+      } : {}),
     });
   }
   return entries;
@@ -101,6 +146,7 @@ export function serializePatientImageMeta(entries: PatientImageMeta[]): string {
     addedByEmail: entry.addedByEmail,
     addedAt: entry.addedAt,
     source: entry.source,
+    ...(entry.deletedAt ? { deletedAt: entry.deletedAt, deletedById: entry.deletedById || "", deletedByEmail: entry.deletedByEmail || "" } : {}),
   })));
 }
 
@@ -473,14 +519,24 @@ export function reconcilePatientImageMeta(input: {
       (removedMetaIds.has(entry.id) ||
         (!!clean(entry.hash) && removedHashes.has(clean(entry.hash))));
     if (removed && !editedHash) {
-      deleted.push(entry);
+      if (!isDeletedImageMeta(entry)) deleted.push(entry);
+      entries.push(isDeletedImageMeta(entry) ? entry : {
+        ...entry,
+        deletedAt: input.nowIso,
+        deletedById: clean(input.user.id),
+        deletedByEmail: cleanEmail(input.user.email),
+      });
       continue;
     }
+    if (isDeletedImageMeta(entry)) { entries.push(entry); continue; }
     if (editedHash) claimedAddedHashes.add(editedHash);
     entries.push(editedHash ? { ...entry, hash: editedHash } : entry);
   }
 
-  const knownHashes = new Set(entries.map((e) => clean(e.hash)).filter(Boolean));
+  for (const e of client) {
+    if (isDeletedImageMeta(e) && e.id && !entries.some((x) => x.id === e.id)) entries.push(e);
+  }
+  const knownHashes = new Set(entries.filter((e) => !isDeletedImageMeta(e)).map((e) => clean(e.hash)).filter(Boolean));
   for (const hash of addedHashes) {
     if (knownHashes.has(hash) || claimedAddedHashes.has(hash)) continue;
     const clientEntry = client.find((e) => clean(e.hash) === hash);
@@ -663,11 +719,15 @@ export function resolveNotePageImages(input: {
       const mapped = (refId && localMap[refId]) || (refHash && localMap[refHash]) || "";
       if (mapped && (photos.includes(mapped) || /^data:image\//i.test(mapped))) resolved = mapped;
     }
-    if (!resolved && (refId || refHash) && meta.length === photos.length) {
-      const idx = meta.findIndex((entry) =>
+    const liveMeta = liveImageMeta(meta);
+    if (!resolved && (refId || refHash) && liveMeta.length === photos.length) {
+      const idx = liveMeta.findIndex((entry) =>
         (!!refId && entry.id === refId) || (!!refHash && entry.hash === refHash));
       if (idx >= 0) resolved = photos[idx];
     }
+    // Intentionally deleted image: never show it in a note again.
+    if (resolved && meta.some((e) => isDeletedImageMeta(e) &&
+      ((!!refId && e.id === refId) || (!!refHash && e.hash === refHash)))) resolved = "";
     if (resolved && !out.includes(resolved)) out.push(resolved);
   }
   return out;

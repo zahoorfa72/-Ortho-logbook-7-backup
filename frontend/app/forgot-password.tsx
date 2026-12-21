@@ -4,7 +4,7 @@ import { router } from "expo-router";
 import { useState } from "react";
 import { Text, View, Pressable } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
+import { KeyboardAwareScrollView } from "@/src/components/keyboard";
 import { useAuth } from "@/src/auth/AuthContext";
 import { Field } from "@/src/components/Field";
 import { PrimaryButton } from "@/src/components/PrimaryButton";

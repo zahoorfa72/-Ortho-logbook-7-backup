@@ -6,7 +6,7 @@ import {
 } from "react-native";
 import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
+import { KeyboardAwareScrollView } from "@/src/components/keyboard";
 import Ionicons from "@react-native-vector-icons/ionicons";
 import * as ImagePicker from "expo-image-picker";
 import * as Print from "expo-print";
@@ -834,15 +834,33 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
       const entries = [
         ...existingUris.map((uri: string, i: number) => ({ uri, ref: existingRefs[i] || null })),
         ...extraImages.map((uri: string) => ({ uri, ref: null as any })),
-      ].filter((entry) => entry.uri && !deletedImages.includes(entry.uri));
+      ].filter((entry) => {
+        if (!entry.uri && !entry.ref) return false;
+        if (entry.uri && deletedImages.includes(entry.uri)) return false;
+        // Shown image is the RESOLVED uri; payload uri may differ cross-
+        // device. Delete by exact ref identity, not only payload URI.
+        const resolved = resolveNotePageImages({
+          imageUris: [entry.uri], imageRefs: [entry.ref],
+          photos: patient.photos || [],
+          meta: getPatientImageMetaForPatient(patient.id),
+          localMap: getNoteImageLocalMap(patient.id),
+        });
+        return !resolved.some((u: string) => deletedImages.includes(u));
+      });
       const allUris = entries.map((entry) => entry.uri);
       const indexes: number[] = [];
       const imageRefs: { id: string; hash: string }[] = [];
       for (const entry of entries) {
-        // Exact identity from attach (meta id + full content hash); this
-        // is what other devices resolve by, never the list index.
-        const ref = attachPhotoToPatient(patient.id, entry.uri, user);
-        imageRefs.push(entry.ref && (entry.ref.id || entry.ref.hash) ? entry.ref : ref);
+        // Attach ONLY genuinely new images. Re-attaching every existing
+        // image on each note save auto-added foreign-device URIs as new
+        // photos/meta and resurrected deleted images.
+        const isExtra = extraImages.includes(entry.uri);
+        const ref = entry.ref && (entry.ref.id || entry.ref.hash)
+          ? entry.ref
+          : isExtra
+            ? attachPhotoToPatient(patient.id, entry.uri, user)
+            : { id: "", hash: "" };
+        imageRefs.push(ref);
         const idx = (patient.photos || []).indexOf(entry.uri);
         indexes.push(idx >= 0 ? idx : (patient.photos || []).length + indexes.length);
       }

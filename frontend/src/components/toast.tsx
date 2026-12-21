@@ -1,7 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { Text, View } from "react-native";
 import Ionicons from "@react-native-vector-icons/ionicons";
-import Animated, { FadeInDown, FadeOutDown } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { fontFamily, fontSize, makeStyles, radius, spacing, useTheme } from "@/src/theme";
 
@@ -39,13 +38,13 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
     <ToastContext.Provider value={show}>
       {children}
       {current && (
-        <Animated.View key={current.id} entering={FadeInDown.duration(180)} exiting={FadeOutDown.duration(150)}
+        <View key={current.id}
           style={[styles.wrap, { bottom: insets.bottom + spacing.md }]} pointerEvents="none" accessibilityLiveRegion="polite">
           <View style={[styles.toast, styles[current.type]]} testID="app-toast">
             <Ionicons name={icon as any} size={22} color={iconColor} />
             <Text style={styles.text} numberOfLines={2} ellipsizeMode="tail" testID="app-toast-text">{current.message}</Text>
           </View>
-        </Animated.View>
+        </View>
       )}
     </ToastContext.Provider>
   );

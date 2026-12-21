@@ -4,6 +4,7 @@ import * as FileSystem from "expo-file-system/legacy";
 import * as ImageManipulator from "expo-image-manipulator";
 import * as Print from "expo-print";
 import * as Sharing from "expo-sharing";
+import { parsePatientImageMeta, PATIENT_IMAGE_META_KEY, liveImageMeta, deletedImageMeta } from "@/src/utils/patient-image-policy";
 import { db, initializeDatabase } from "@/src/db/database";
 import { File as ExpoFile } from "expo-file-system";
 import { Image, Platform } from "react-native";
@@ -775,6 +776,18 @@ export async function archivePatientImagesForPatient(patientId: string, onProgre
   // Empty replacement is allowed only for the explicit admin-approved
   // "update Drive PDF" action. Routine backup/restore must never interpret
   // missing local photos as permission to erase an existing Drive archive.
+  // Intentional delete of the LAST image: tombstones cover every archived
+  // image and no live meta remains -> empty replacement is the delete.
+  if (!sources.length && !allowEmptyReplacement && existing) {
+    try {
+      const cd = JSON.parse(String(patient.custom_data_json || "{}"));
+      const meta = parsePatientImageMeta(cd?.[PATIENT_IMAGE_META_KEY]);
+      if (meta.length && liveImageMeta(meta).length === 0 &&
+          deletedImageMeta(meta).length >= Number(existing.imageCount || 0)) {
+        allowEmptyReplacement = true;
+      }
+    } catch {}
+  }
   if (!sources.length && allowEmptyReplacement) {
     const stamp = await stampFor(id, name, mrNo, String(patient.created_at || patient.date || ""), []);
     if (existing?.sourceStamp === stamp && existing.imageCount === 0) {

@@ -16,7 +16,7 @@ import {
   View,
 } from "react-native";
 import Ionicons from "@react-native-vector-icons/ionicons";
-import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
+import { KeyboardAwareScrollView } from "@/src/components/keyboard";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 
@@ -512,7 +512,7 @@ export default function Inventory() {
                 </View>
                 <View style={styles.stepper}>
                   <Pressable
-                    onPress={() => setHistoryItem(item)}
+                    onPress={(e:any)=>{e.stopPropagation?.();setHistoryItem(item);}}
                     style={styles.smallBtn}
                     testID={`inv-history-${item.id}`}
                   >
@@ -520,7 +520,7 @@ export default function Inventory() {
                   </Pressable>
                   {isAdmin ? (
                     <Pressable
-                      onPress={() => openEdit(item)}
+                      onPress={(e:any)=>{e.stopPropagation?.();openEdit(item);}}
                       style={styles.smallBtn}
                       testID={`inv-edit-${item.id}`}
                     >
@@ -530,14 +530,14 @@ export default function Inventory() {
                   <Pressable
                     testID={`inv-dec-${item.id}`}
                     style={styles.stepBtn}
-                    onPress={() => changeQty(item, -1)}
+                    onPress={(e:any)=>{e.stopPropagation?.();changeQty(item,-1);}}
                   >
                     <Ionicons name="remove" size={20} color={colors.onSurface} />
                   </Pressable>
                   <Pressable
                     testID={`inv-inc-${item.id}`}
                     style={styles.stepBtn}
-                    onPress={() => changeQty(item, 1)}
+                    onPress={(e:any)=>{e.stopPropagation?.();changeQty(item,1);}}
                   >
                     <Ionicons name="add" size={20} color={colors.onSurface} />
                   </Pressable>

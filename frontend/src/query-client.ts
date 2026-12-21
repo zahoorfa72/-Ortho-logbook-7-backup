@@ -1,3 +1,4 @@
+import { Platform } from "react-native";
 import { QueryClient } from "@tanstack/react-query";
 
 /**
@@ -10,6 +11,7 @@ export const queryClient = new QueryClient({
       networkMode: "always",
       retry: false,
       staleTime: 30_000,
+      refetchOnWindowFocus: Platform.OS !== "web",
     },
     mutations: {
       networkMode: "always",

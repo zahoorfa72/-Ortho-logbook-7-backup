@@ -1775,8 +1775,10 @@ export async function ensurePatientImagePdfOnDrive(patientId: string, onProgress
       }
       throw error;
     }
-    // Zero images: never create, replace, or touch the existing Drive PDF.
-    if (!archive || Number(archive.imageCount || 0) <= 0) {
+    // Zero images: never touch Drive EXCEPT intentional last-image delete
+    // (tombstone-proven empty archive replaces the same file with 0 pages).
+    if (!archive || (Number(archive.imageCount || 0) <= 0 &&
+        !(Number(options?.intentionalDeleteCount || 0) > 0))) {
       onProgress?.("No patient images on this phone — existing Drive PDF left unchanged.");
       if (archive?.driveFileId) {
         return {

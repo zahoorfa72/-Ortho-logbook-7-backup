@@ -7,7 +7,7 @@ const layout = readFileSync("frontend/app/_layout.tsx", "utf8");
 const dbweb = readFileSync("frontend/src/db/database.web.ts", "utf8");
 const dash = readFileSync("frontend/app/(tabs)/index.tsx", "utf8");
 test("web routes lazy-load in production, native unchanged", () => {
-  assert.equal(app.expo.version, "1.6.22");
+  assert.equal(app.expo.version, "1.6.23");
   assert.equal(app.expo.runtimeVersion, "1.6.5");
   const router = app.expo.plugins.find((p) => Array.isArray(p) && p[0] === "expo-router");
   assert.deepEqual(router[1].asyncRoutes, { web: "production", default: false });
@@ -17,7 +17,7 @@ test("whole-db persist is dirty-only, idle, pagehide flush kept", () => {
   assert.match(html, /requestIdleCallback\(flush/);
   assert.match(html, /addEventListener\('pagehide',flush\)/);
   assert.match(html, /rel="preload" as="fetch"[^>]*sql-wasm\.wasm/);
-  assert.match(dbweb, /insert\|update\|delete\|replace\|create\|alter\|drop/);
+  assert.match(dbweb, /changes > 0/); assert.match(dbweb, /__isSuppressedFlagOnly/);
 });
 test("mono fonts and non-critical bootstrap deferred on web", () => {
   assert.match(layout, /Platform\.OS === "web" \? \{\}/);
