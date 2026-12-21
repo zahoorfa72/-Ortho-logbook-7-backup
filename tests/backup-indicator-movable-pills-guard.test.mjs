@@ -13,10 +13,10 @@ test("pills movable over whole screen, position saved and clamped",()=>{
   assert.match(pill,/Math\.min\(Math\.max\(4, x\)/);
   const drive=read("frontend/src/utils/storage/drive-sync-status.tsx");
   assert.match(drive,/MovableOverlayPill/);
-  assert.match(drive,/ortho_drive_pill_position_v3/);
+  assert.match(drive,/ortho_drive_pill_position_v4/);
   const sync=read("frontend/src/components/supabase-sync-status.tsx");
   assert.match(sync,/MovableOverlayPill/);
-  assert.match(sync,/ortho_sync_pill_position_v3/);
+  assert.match(sync,/ortho_sync_pill_position_v4/);
   assert.doesNotMatch(sync,/PanResponder/);
   const layout=read("frontend/app/_layout.tsx");
   assert.match(layout,/pointerEvents="box-none"/);

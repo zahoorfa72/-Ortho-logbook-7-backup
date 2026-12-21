@@ -146,7 +146,7 @@ export function subscribeDriveSync(listener: (state: DriveSyncState) => void) {
 export function DriveSyncIndicator() {
   const [state, setState] = useState<DriveSyncState>(current);
   const insets = useSafeAreaInsets();
-  const { width } = useWindowDimensions();
+  const { width, height } = useWindowDimensions();
   useEffect(() => subscribeDriveSync(setState), []);
 
   if (state.phase === "idle") return null;
@@ -162,8 +162,8 @@ export function DriveSyncIndicator() {
 
   return (
     <MovableOverlayPill
-      storageKey="ortho_drive_pill_position_v3"
-      defaultPosition={{ x: Math.max(8, width - 198), y: insets.top + 94 }}
+      storageKey="ortho_drive_pill_position_v4"
+      defaultPosition={{ x: Math.max(8, width - 198), y: Math.max(insets.top + 160, height - insets.bottom - 192) }}
       onTap={() => refreshHandler?.()}
       style={{ maxWidth: 260, flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 7, paddingVertical: 4, borderRadius: 14, backgroundColor, opacity: 0.94 }}
     >

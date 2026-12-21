@@ -149,7 +149,11 @@ export function VoiceNoteButton({ onLive, onFinal, onStart, language: languagePr
       }
       finish();
     }));
-    subsRef.current.push(speech.addListener("end", () => { if (spokenRef.current.trim()) finish(); }));
+    subsRef.current.push(speech.addListener("end", () => {
+      // Chrome ends recognition on pauses even with continuous=true.
+      // With words, finish; without, reset so mic is not stuck red.
+      finish();
+    }));
     // Native OrthoVoice.start(lang: String) takes ONLY the language
     // string. Passing an options object threw before SpeechRecognizer
     // ever started ("Voice could not start on this phone", 1.5.1).

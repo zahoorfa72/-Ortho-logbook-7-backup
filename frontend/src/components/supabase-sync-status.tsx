@@ -16,7 +16,7 @@ export function SupabaseSyncStatus() {
   const { user } = useAuth();
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
-  const { width } = useWindowDimensions();
+  const { width, height } = useWindowDimensions();
   const [status, setStatus] = useState<CloudStatus>("");
   const [hasWorkspace, setHasWorkspace] = useState(false);
   const [internetReachable, setInternetReachable] = useState<boolean | null>(null);
@@ -210,8 +210,8 @@ export function SupabaseSyncStatus() {
 
   return (
     <MovableOverlayPill
-      storageKey="ortho_sync_pill_position_v3"
-      defaultPosition={{ x: Math.max(8, width - 178), y: insets.top + 54 }}
+      storageKey="ortho_sync_pill_position_v4"
+      defaultPosition={{ x: Math.max(8, width - 178), y: Math.max(insets.top + 120, height - insets.bottom - 150) }}
       onTap={() => { void refresh(); void checkConnection(); }}
       style={{
       maxWidth: 220, minHeight: 28,

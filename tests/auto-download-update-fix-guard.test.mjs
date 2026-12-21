@@ -158,9 +158,9 @@ test("channel embedded for Gradle APK; publish workflow main-only with EXPO_TOKE
 test("pills reset below header, still movable with saved position", () => {
   const sync = read("frontend/src/components/supabase-sync-status.tsx");
   const drive = read("frontend/src/utils/storage/drive-sync-status.tsx");
-  assert.match(sync, /ortho_sync_pill_position_v3/);
+  assert.match(sync, /ortho_sync_pill_position_v4/);
   assert.match(sync, /y: insets\.top \+ 54/);
-  assert.match(drive, /ortho_drive_pill_position_v3/);
+  assert.match(drive, /ortho_drive_pill_position_v4/);
   assert.match(drive, /y: insets\.top \+ 94/);
   const pill = read("frontend/src/components/movable-overlay-pill.tsx");
   assert.match(pill, /AsyncStorage\.setItem\(storageKey/);
