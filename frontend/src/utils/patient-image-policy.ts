@@ -579,3 +579,31 @@ export function classifyPatientImageDownloadError(
   }
   return "other";
 }
+
+/**
+ * Is this patient's PDF already confirmed on Drive, so the card badge /
+ * pending count must clear even though the local archive stamp differs?
+ * True only with proof: same source stamp, or the local archive was built
+ * from the exact current Drive stamp (base lineage) and holds no more
+ * images than Drive — a name/MR/layout rebuild of the same image set.
+ * A fuller Drive PDF with no lineage is NOT proof the local set uploaded.
+ */
+export function isPatientPdfConfirmedOnDrive(input: {
+  remoteExists: boolean;
+  remoteStamp?: string | null;
+  remoteImageCount?: number | null;
+  archiveStamp?: string | null;
+  archiveImageCount: number;
+  baseRemoteStamp?: string | null;
+}): boolean {
+  if (!input.remoteExists) return false;
+  const remoteStamp = clean(input.remoteStamp);
+  if (remoteStamp && remoteStamp === clean(input.archiveStamp)) return true;
+  const base = clean(input.baseRemoteStamp);
+  if (!base || !remoteStamp || base !== remoteStamp) return false;
+  const remoteCount = typeof input.remoteImageCount === "number" &&
+    Number.isFinite(input.remoteImageCount) && input.remoteImageCount >= 0
+    ? input.remoteImageCount : null;
+  if (remoteCount === null) return false;
+  return Math.max(0, Number(input.archiveImageCount) || 0) <= remoteCount;
+}

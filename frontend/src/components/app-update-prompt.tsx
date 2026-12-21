@@ -1,5 +1,5 @@
 import * as Updates from "expo-updates";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ActivityIndicator, AppState, Modal, Platform, Pressable, Text, View } from "react-native";
 
 import { fontFamily, fontSize, makeStyles, radius, spacing, useTheme } from "@/src/theme";
@@ -34,13 +34,14 @@ export function AppUpdatePrompt() {
   });
   const [decisionVisible, setDecisionVisible] = useState(false);
   const [dismissed, setDismissed] = useState(false);
+  const autoDownloadedFor = useRef<string | null>(null);
 
   useEffect(() => subscribeAppUpdate(setUpdate), []);
 
   useEffect(() => {
     const timer = setTimeout(() => {
       void checkForAppUpdate(false);
-    }, 4000);
+    }, 1500);
     const subscription = AppState.addEventListener("change", (next) => {
       if (next === "active") void checkForAppUpdate(false);
     });
@@ -59,6 +60,18 @@ export function AppUpdatePrompt() {
       active = false;
     };
   }, [update]);
+
+  // A new update must show even if an older prompt was dismissed this
+  // session, and it downloads automatically inside the dialog; the user
+  // only chooses Restart now / Later once it is ready.
+  useEffect(() => {
+    if (update.phase === "available" && update.availableUpdateId &&
+        autoDownloadedFor.current !== update.availableUpdateId) {
+      autoDownloadedFor.current = update.availableUpdateId;
+      setDismissed(false);
+      void downloadAppUpdate();
+    }
+  }, [update.phase, update.availableUpdateId]);
 
   const visible = !dismissed && (isUpdatePending || decisionVisible);
   if (!visible) return null;

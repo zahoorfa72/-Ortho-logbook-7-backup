@@ -157,8 +157,8 @@ export async function checkForAppUpdate(manual = false): Promise<AppUpdateState>
     }
     setState({ ...state, phase: "checking" });
     try {
-      await AsyncStorage.setItem(LAST_CHECK_KEY, String(Date.now())).catch(() => undefined);
       const result = await Updates.checkForUpdateAsync();
+      await AsyncStorage.setItem(LAST_CHECK_KEY, String(Date.now())).catch(() => undefined);
       if (result.isAvailable) {
         const manifest: any = (result as any).manifest;
         const next: AppUpdateState = {

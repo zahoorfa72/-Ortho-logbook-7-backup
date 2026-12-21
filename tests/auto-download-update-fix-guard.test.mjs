@@ -126,7 +126,7 @@ test("channel embedded for Gradle APK; publish workflow main-only with EXPO_TOKE
   const app = JSON.parse(read("frontend/app.json"));
   assert.equal(app.expo.version,"1.6.12");
   assert.equal(app.expo.android.versionCode,41);
-  assert.equal(app.expo.updates.checkAutomatically, "NEVER");
+  assert.equal(app.expo.updates.checkAutomatically, "ON_LOAD");
   assert.deepEqual(app.expo.updates.requestHeaders, { "expo-channel-name": "production" });
 
   // The PR-pushing GitHub integration has no workflows permission (403),
