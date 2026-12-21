@@ -11,5 +11,5 @@ test("web: router ErrorBoundary exported, Ionicons font registered, 1.6.6",()=>{
  assert.match(read("frontend/src/components/error-boundary.tsx"),/window\.location\.reload/);
  assert.ok(fs.existsSync(new URL("../frontend/app/+not-found.tsx",import.meta.url)));
  const app=JSON.parse(read("frontend/app.json")).expo;
- assert.equal(app.version,"1.6.10"); assert.equal(app.android.versionCode,39);
+ assert.equal(app.version,"1.6.11"); assert.equal(app.android.versionCode,40);
 });
