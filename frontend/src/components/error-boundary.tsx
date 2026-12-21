@@ -3,13 +3,14 @@
 // it shows up in the Metro output. Do not mount additional boundaries.
 
 import { reloadAppAsync } from "expo";
-import { Component, type ErrorInfo, type PropsWithChildren, useState } from "react";
+import { Component, type ErrorInfo, type PropsWithChildren, useEffect, useState } from "react";
 import { Alert, Platform, Pressable, ScrollView, Share, Text, View } from "react-native";
 import * as Clipboard from "expo-clipboard";
 
 import { makeStyles } from "@/src/theme";
 import { buildProblemReport, recordDiagnosticError } from "@/src/utils/problem-report";
 import { shareTextWeb } from "@/src/utils/web-file";
+import { isChunkLoadError, maybeAutoReloadForChunkError } from "@/src/utils/chunk-load-recovery";
 
 type ErrorBoundaryState = { error: Error | null };
 
@@ -40,6 +41,25 @@ export class ErrorBoundary extends Component<PropsWithChildren, ErrorBoundarySta
 function ErrorFallback({ error, resetError }: { error: Error; resetError: () => void }) {
   const styles = useStyles();
   const [showDetails, setShowDetails] = useState(false);
+  // Stale tab after a web deploy: the old hashed route chunk is gone.
+  // Reload once automatically to fetch the new build instead of stranding
+  // the user on this crash screen.
+  const [autoReloading, setAutoReloading] = useState(false);
+  useEffect(() => {
+    if (Platform.OS === "web" && isChunkLoadError(error) && maybeAutoReloadForChunkError(error)) {
+      setAutoReloading(true);
+    }
+  }, [error]);
+  if (autoReloading) {
+    return (
+      <View style={styles.container} testID="error-fallback-reloading">
+        <View style={styles.content}>
+          <Text style={styles.title}>Updating app…</Text>
+          <Text style={styles.message}>A new version is available. Reloading once.</Text>
+        </View>
+      </View>
+    );
+  }
 
   const handleCopyReport = async () => {
     try {

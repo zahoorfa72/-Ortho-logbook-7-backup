@@ -25,8 +25,10 @@ import { SupabaseSyncStatus } from "@/src/components/supabase-sync-status";
 import { AppUpdatePrompt } from "@/src/components/app-update-prompt";
 import { installGlobalErrorCapture } from "@/src/utils/problem-report";
 import { WebAlertHost, installWebAlert } from "@/src/components/web-alert";
+import { installChunkLoadRecovery } from "@/src/utils/chunk-load-recovery";
 
 installWebAlert();
+installChunkLoadRecovery();
 
 LogBox.ignoreAllLogs(true);
 
