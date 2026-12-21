@@ -27,7 +27,7 @@ import { REVIEW_QUICK_REPLIES, reviewQuickReplyText, templatesForCategory, templ
 import { ZoomableImageViewer } from "@/src/components/ZoomableImageViewer";
 import {
   activeAdmissionForPatient, addDosage, addLabReport,
-  attachPhotoToPatient, dischargePatient, getDeptRecord, getPatientForDepartment,
+  attachPhotoToPatient, attachNoteImage, separateNoteImagesForPatient, recordNoteImageLocalMap, recordNoteImageOwners, removeNoteImageLocalMap, getNoteImageOwners, dischargePatient, getDeptRecord, getPatientForDepartment,
   listDeptRecords, listDepartmentUsers, replyReview, requestReview, stopDosage,
   addVitals, addOrder, addTask, addOperation, completeDeptEntry,
   addNotePage, deleteNotePage, deletePatientHistory, transferPatient, updateNotePage, userCanDelete, listUnifiedNotePages, getNoteImageLocalMap, getPatientImageMetaForPatient, type DeptRecord, type DeptUser,
@@ -38,9 +38,9 @@ import {
   importPatientImagesFromDrive,
   uploadMergedPatientImagePdf,
 } from "@/src/utils/storage/patient-image-download";
-import { getConnectedGoogleAccount } from "@/src/utils/storage/google-drive";
+import { getConnectedGoogleAccount, downloadNoteImagesFromDrive, uploadNoteImagesToDrive } from "@/src/utils/storage/google-drive";
 import { queueDriveBackupForTable } from "@/src/utils/storage/drive-auto-backup";
-import { dedupeExactImageUris, resolveNotePageImages } from "@/src/utils/patient-image-policy";
+import { canDeleteImage, dedupeExactImageUris, noteImageContentHash, resolveNotePageImages } from "@/src/utils/patient-image-policy";
 import { onOrthoSyncApplied, queueOrthoRecordSync } from "@/src/utils/sync/supabase-local-sync";
 
 const SECTIONS = ["Overview", "Timeline", "Vitals", "Pre-op", "Post-op", "Follow-up", "Labs", "Notes", "Reviews", "Dosage", "Orders", "Operations", "DC Card"] as const;
@@ -92,7 +92,38 @@ export default function PatientFileScreen() {
     let cancelled = false;
     void (async () => {
       try {
+        // Note images are separate from patient photos: heal any older
+        // mixed images out of Edit Patient, upload them to the Drive
+        // note-images file, then download note images added by other
+        // users so they show in the note for everyone (exact identity).
+        try {
+          const separated = separateNoteImagesForPatient(patientId);
+          if (separated.length) {
+            queueOrthoRecordSync("patients", patientId);
+            queueDriveBackupForTable("patients");
+            await uploadNoteImagesToDrive(patientId, separated.map((e) => ({
+              id: e.ref.id, hash: e.ref.hash, uri: e.uri,
+              addedById: e.owner?.addedById || "", addedByName: e.owner?.addedByName || "",
+              addedByEmail: e.owner?.addedByEmail || "", addedAt: e.owner?.addedAt || "",
+            }))).catch(() => {});
+            if (!cancelled) reload();
+          }
+          const noteEntries = await downloadNoteImagesFromDrive(patientId);
+          const live = noteEntries.filter((e) => !e.deletedAt && e.dataUri);
+          const dead = noteEntries.filter((e) => e.deletedAt);
+          if (live.length) {
+            recordNoteImageLocalMap(patientId, live.map((e) => ({ id: e.id, hash: e.hash, uri: e.dataUri as string })));
+            recordNoteImageOwners(patientId, live.map((e) => ({
+              id: e.id, hash: e.hash, addedById: e.addedById || "", addedByName: e.addedByName || "",
+              addedByEmail: e.addedByEmail || "", addedAt: e.addedAt || "",
+            })));
+          }
+          if (dead.length) removeNoteImageLocalMap(patientId, dead);
+          if ((live.length || dead.length) && !cancelled) reload();
+        } catch { /* Google not connected yet: note text still opens */ }
         const result = await importPatientImagesFromDrive(patientId, { mode: "auto", user: deptUser as any });
+        // Import must never put note images back into patient photos.
+        if (separateNoteImagesForPatient(patientId).length && !cancelled) reload();
         if (!cancelled && (result.status === "google-not-connected" || result.status === "drive-unavailable")) {
           const connectedEmail = getConnectedGoogleAccount();
           setDriveImageNotice(connectedEmail
@@ -121,26 +152,28 @@ export default function PatientFileScreen() {
   const data = useMemo(() => {
     void refresh;
     const patient = getPatientForDepartment(patientId);
-    const admission = activeAdmissionForPatient(patientId);
-    const admissions = listDeptRecords("admission", patientId);
-    const discharges = listDeptRecords("discharge", patientId);
+    // ONE records query, derived by kind in memory. Twelve separate
+    // queries + a 200-patient photo load made opening a file/note lag.
+    const timeline = listDeptRecords(undefined, patientId);
+    const byKind = (kind: string) => timeline.filter((r) => r.kind === kind);
+    const admissions = byKind("admission");
     return {
       patient,
-      admission,
+      admission: activeAdmissionForPatient(patientId),
       admissions,
-      discharges,
-      notes: listDeptRecords("visit_note", patientId),
+      discharges: byKind("discharge"),
+      notes: byKind("visit_note"),
       notePages: listUnifiedNotePages(patientId),
-      followUps: listDeptRecords("followup", patientId),
-      labs: listDeptRecords("lab_report", patientId),
-      reviews: listDeptRecords("review", patientId),
-      dosages: listDeptRecords("dosage", patientId),
-      vitals: listDeptRecords("vitals", patientId),
-      orders: listDeptRecords("order", patientId),
-      tasks: listDeptRecords("task", patientId),
-      operations: listDeptRecords("operation", patientId),
-      transfers: listDeptRecords("transfer", patientId),
-      timeline: listDeptRecords(undefined, patientId),
+      followUps: byKind("followup"),
+      labs: byKind("lab_report"),
+      reviews: byKind("review"),
+      dosages: byKind("dosage"),
+      vitals: byKind("vitals"),
+      orders: byKind("order"),
+      tasks: byKind("task"),
+      operations: byKind("operation"),
+      transfers: byKind("transfer"),
+      timeline,
     };
   }, [refresh, patientId]);
 
@@ -463,12 +496,16 @@ function LinedNotePages({ patient, pages: allPages, category, user, onChanged }:
   const canAdd = canAddNotePage(user.role);
   const total = pages.length + (creating ? 1 : 0);
   const current = clampPageIndex(pageIndex, Math.max(total, 1));
+  // Read meta/local-map ONCE per render, not per page (DB + JSON parse
+  // per page made note opening lag).
+  const noteMeta = getPatientImageMetaForPatient(patient.id);
+  const noteLocalMap = getNoteImageLocalMap(patient.id);
   const pageImages = (page: DeptRecord): string[] => resolveNotePageImages({
     imageUris: page.payload.imageUris,
     imageRefs: page.payload.imageRefs,
     photos: patient.photos || [],
-    meta: getPatientImageMetaForPatient(patient.id),
-    localMap: getNoteImageLocalMap(patient.id),
+    meta: noteMeta,
+    localMap: noteLocalMap,
   });
   const selectCategory = (c: NoteCategory) => {
     setSelectedCategory(c); setCreating(false); setPageIndex(0);
@@ -519,11 +556,17 @@ function LinedNotePages({ patient, pages: allPages, category, user, onChanged }:
         onLayout={(e) => setPageWidth(e.nativeEvent.layout.width)}
         onMomentumScrollEnd={(e) => setPageIndex(pageIndexFromSwipe(e.nativeEvent.contentOffset.x, pageWidth, total))}
         onScrollEndDrag={(e) => setPageIndex(pageIndexFromSwipe(e.nativeEvent.contentOffset.x, pageWidth, total))}>
-        {pages.map((page: DeptRecord) => (
+        {pages.map((page: DeptRecord, pageIdx: number) => (
           <View key={`${selectedCategory}-${page.id}`} style={{ width: pageWidth }}>
-            <LinedNotePage patient={patient} page={page} user={user} width={pageWidth}
-              images={pageImages(page)} onChanged={onChanged} onWritingChange={setWriting}
-              onZoom={(images: string[], index: number) => setViewer({ images, index })} />
+            {/* Only current +/-1 pages mount: mounting every page (ink +
+                images) made opening a patient/note lag. */}
+            {Math.abs(pageIdx - current) <= 1 ? (
+              <LinedNotePage patient={patient} page={page} user={user} width={pageWidth}
+                images={pageImages(page)} onChanged={onChanged} onWritingChange={setWriting}
+                onZoom={(images: string[], index: number) => setViewer({ images, index })} />
+            ) : (
+              <View style={{ height: NOTE_PAGE_H, backgroundColor: "#FFFDF4", borderWidth: 1, borderColor: "#D8DEC9", borderRadius: 12 }} />
+            )}
           </View>
         ))}
         {creating && (
@@ -858,26 +901,35 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
         const ref = entry.ref && (entry.ref.id || entry.ref.hash)
           ? entry.ref
           : isExtra
-            ? attachPhotoToPatient(patient.id, entry.uri, user)
+            ? attachNoteImage(patient.id, entry.uri, user)
             : { id: "", hash: "" };
         imageRefs.push(ref);
-        const idx = (patient.photos || []).indexOf(entry.uri);
-        indexes.push(idx >= 0 ? idx : (patient.photos || []).length + indexes.length);
+        // No patient-photo index: note images are separate, and an index
+        // would substitute another image on other phones.
+        indexes.push(-1);
       }
       // Handwriting only is saved/shown: typed draft already became strokes.
       const savedNote = isNew ? addNotePage({ patient, title: noteCategoryLabel(noteCategory), text: typeStyle === "letters" ? draft.trim() : "", penStrokes: flushedPen, imageUris: allUris, imageIndexes: indexes, imageRefs, typeStyle, startLine, noteCategory, operationNoteDone: markOperationDone, nextFollowUpDate: noteCategory === "followup" ? nextFollowUpDate.trim() : "", user })
         : updateNotePage({ id: page.id, title: noteCategoryLabel(noteCategory), text: typeStyle === "letters" ? draft.trim() : "", penStrokes: flushedPen, imageUris: allUris, imageIndexes: indexes, imageRefs, typeStyle, startLine, noteCategory, operationNoteDone: markOperationDone, nextFollowUpDate: noteCategory === "followup" ? nextFollowUpDate.trim() : "", user });
-      if (extraImages.length) {
-        void uploadMergedPatientImagePdf(patient.id).catch((e: any) =>
-          toast("Note image saved on this phone. Drive PDF upload is waiting: " + String(e?.message || e), "info"));
-      }
       queueDriveBackupForTable("dept_records");
-      if (extraImages.length) {
-        // Image metadata (added-by/count) syncs via the patient row so other
-        // devices know to auto-download the Drive PDF; bytes never go to
-        // Supabase. Drive backup carries note images in photoAssets.
-        queueOrthoRecordSync("patients", patient.id);
-        queueDriveBackupForTable("patients");
+      {
+        // Bytes go to the Drive note-images file ONLY (never patient
+        // photos/PDF, never Supabase). Deleted note images tombstone
+        // there so other users stop seeing them and they never return.
+        const newEntries = entries
+          .filter((entry) => extraImages.includes(entry.uri))
+          .map((entry, i) => ({ id: imageRefs[entries.indexOf(entry)]?.id || "", hash: imageRefs[entries.indexOf(entry)]?.hash || "",
+            uri: entry.uri, addedById: user.id, addedByName: user.name, addedByEmail: user.email }));
+        const deletedEntries = (isNew ? [] : existingRefs
+          .filter((ref: any) => ref && (ref.id || ref.hash) &&
+            !imageRefs.some((r) => (r.id && r.id === ref.id) || (r.hash && r.hash === ref.hash)))
+          .map((ref: any) => ({ id: String(ref.id || ""), hash: String(ref.hash || ""),
+            deletedAt: new Date().toISOString(), deletedById: user.id, deletedByEmail: user.email })));
+        if (deletedEntries.length) removeNoteImageLocalMap(patient.id, deletedEntries);
+        if (newEntries.length || deletedEntries.length) {
+          void uploadNoteImagesToDrive(patient.id, [...newEntries, ...deletedEntries]).catch((e: any) =>
+            toast("Note image saved on this phone. Drive note-image upload is waiting: " + String(e?.message || e), "info"));
+        }
       }
       // Push to Supabase now (web + Android): trigger+poll alone left web
       // note edits unsynced when the tab was backgrounded/suppressed.
@@ -896,6 +948,15 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
     if (!picked.canceled && picked.assets?.[0]?.uri) { const uri = await persistablePickedImage(picked.assets[0].uri); setExtraImages((prev) => [...prev, uri]); }
   };
   const shownImages = [...images, ...extraImages].filter((u: string) => !deletedImages.includes(u));
+  // Note image delete: own image or admin (legacy no-owner: note writer).
+  const noteOwners = getNoteImageOwners(patient.id);
+  const canDeleteNoteImage = (uri: string): boolean => {
+    if (extraImages.includes(uri)) return true;
+    if (String(user.role).toLowerCase() === "admin") return true;
+    const owner = noteOwners[noteImageContentHash(uri)];
+    if (owner) return canDeleteImage(user as any, owner as any);
+    return editable;
+  };
   const deleteImage = (uri: string) => Alert.alert("Delete note image?", "This image will be removed from this note page.", [
     { text: "Cancel", style: "cancel" },
     { text: "Delete", style: "destructive", onPress: () => {
@@ -1042,7 +1103,7 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
               <Pressable onPress={() => onZoom(shownImages, i)} accessibilityLabel="Open note image, pinch to zoom">
                 <Image source={{ uri }} style={styles.photo} resizeMode="cover" />
               </Pressable>
-              {editable && (
+              {canDeleteNoteImage(uri) && (
                 <Pressable testID="note-image-delete" accessibilityLabel="Delete note image" onPress={() => deleteImage(uri)}
                   style={{ position: "absolute", top: 4, right: 4, width: 26, height: 26, borderRadius: 13, backgroundColor: "rgba(0,0,0,0.55)", alignItems: "center", justifyContent: "center" }}>
                   <Ionicons name="close" size={16} color="#fff" />

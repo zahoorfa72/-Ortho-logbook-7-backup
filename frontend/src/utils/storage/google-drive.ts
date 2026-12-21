@@ -8,7 +8,7 @@ import { storage } from "@/src/utils/storage";
 import { db, initializeDatabase } from "@/src/db/database";
 import { archiveEligiblePatientImages, archivePatientImagesForPatient, getLocalPatientImageArchives, getPatientArchivePdfBytes, getPatientImageArchive, installPatientImageArchivePdf, localPatientPdfInfo, removePatientImageArchive, setPatientImageArchiveDriveState, type PatientImageArchive } from "@/src/utils/storage/patient-image-archive";
 import { setDriveSyncState } from "@/src/utils/storage/drive-sync-status";
-import { decidePatientPdfUpload, isPatientPdfConfirmedOnDrive } from "@/src/utils/patient-image-policy";
+import { decidePatientPdfUpload, isPatientPdfConfirmedOnDrive, mergeNoteImageDriveEntries, type NoteImageDriveEntry } from "@/src/utils/patient-image-policy";
 
 const LAST_DRIVE_BACKUP_KEY = "ortho_drive_last_successful_backup";
 const LAST_DRIVE_CONTENT_HASH_KEY = "ortho_drive_last_uploaded_content_hash";
@@ -2505,7 +2505,72 @@ export async function downloadPatientImageArchiveForPatient(
   }
 }
 
-async function uploadContent(backupText: string, existingId?: string, onProgress?: (stage: string) => void, fileName: string = BACKUP_NAME) {
+// ------------------------------------------------------------------
+// Note-page images: separate from patient photos/PDF. Bytes live ONLY in
+// this per-patient Drive file (plus Drive backup photoAssets); Supabase
+// sync carries only refs (id+hash+owner). Other users download this file
+// when opening the patient, so note images show for everyone, exact.
+function noteImagesFileName(patientId: string): string {
+  return "Note Images - " + String(patientId || "").replace(/[^a-zA-Z0-9-]/g, "").slice(-24) + ".json";
+}
+async function findNoteImagesFile(patientId: string): Promise<any | null> {
+  const name = noteImagesFileName(patientId);
+  const q = encodeURIComponent("name = '" + escapeDriveQuery(name) + "' and trashed = false");
+  const response = await driveRequest(DRIVE_API + "?q=" + q +
+    "&spaces=drive&pageSize=20&orderBy=modifiedTime%20desc&includeItemsFromAllDrives=true&supportsAllDrives=true&fields=files(id,name,mimeType,size,modifiedTime,parents,appProperties)");
+  const data = await response.json();
+  const files = (Array.isArray(data.files) ? data.files : []).filter((f: any) =>
+    f?.id && String(f.name || "") === name &&
+    (!f.appProperties?.orthoPatientId || String(f.appProperties.orthoPatientId) === String(patientId).slice(0, 100)));
+  return files[0] || null;
+}
+export async function downloadNoteImagesFromDrive(patientId: string): Promise<NoteImageDriveEntry[]> {
+  const file = await findNoteImagesFile(patientId);
+  if (!file?.id) return [];
+  const token = await freshAccessToken(await accessToken());
+  const response = await fetchWithTimeout(
+    DRIVE_API + "/" + encodeURIComponent(String(file.id)) + "?alt=media&supportsAllDrives=true",
+    { headers: { Authorization: "Bearer " + token } }, 60000);
+  if (!response.ok) throw new Error("Note images download failed (HTTP " + response.status + ").");
+  const parsed = JSON.parse(await response.text());
+  return mergeNoteImageDriveEntries([], Array.isArray(parsed?.entries) ? parsed.entries : []);
+}
+async function noteImageDataUri(uri: string): Promise<string> {
+  const value = String(uri || "");
+  if (/^data:image\//i.test(value)) return value;
+  if (/^(file|content):\/\//i.test(value)) {
+    const base64 = await FileSystem.readAsStringAsync(value, { encoding: FileSystem.EncodingType.Base64 });
+    const ext = (value.split("?")[0].split(".").pop() || "jpg").toLowerCase();
+    const mime = ext === "png" ? "image/png" : ext === "webp" ? "image/webp" : "image/jpeg";
+    return "data:" + mime + ";base64," + base64;
+  }
+  return "";
+}
+export async function uploadNoteImagesToDrive(
+  patientId: string,
+  entries: (NoteImageDriveEntry & { uri?: string })[],
+): Promise<NoteImageDriveEntry[]> {
+  if (!entries.length) return downloadNoteImagesFromDrive(patientId).catch(() => []);
+  const prepared: NoteImageDriveEntry[] = [];
+  for (const entry of entries) {
+    const dataUri = entry.deletedAt ? "" : (entry.dataUri || await noteImageDataUri(entry.uri || ""));
+    if (!entry.deletedAt && !dataUri) continue;
+    prepared.push({ ...entry, uri: undefined, dataUri } as NoteImageDriveEntry);
+  }
+  if (!prepared.length) throw new Error("Note image bytes could not be read on this phone.");
+  const existingFile = await findNoteImagesFile(patientId).catch(() => null);
+  const existing = existingFile ? await downloadNoteImagesFromDrive(patientId).catch(() => []) : [];
+  const merged = mergeNoteImageDriveEntries(existing, prepared);
+  const folder = await getOrCreatePatientImagePdfFolder();
+  const text = JSON.stringify({ version: 1, patientId, entries: merged });
+  await uploadContent(text, existingFile?.id ? String(existingFile.id) : undefined, undefined,
+    noteImagesFileName(patientId),
+    { parents: existingFile?.id ? undefined : [String(folder.id)],
+      appProperties: { orthoPatientId: String(patientId).slice(0, 100), orthoKind: "note-images" } });
+  return merged;
+}
+
+async function uploadContent(backupText: string, existingId?: string, onProgress?: (stage: string) => void, fileName: string = BACKUP_NAME, extraMetadata?: Record<string, any>) {
   let token = await freshAccessToken(await accessToken());
   // The native uploader receives a file URI, not the backup string. Use it for
   // every payload size so large photo backups avoid TextEncoder's extra full-size
@@ -2585,7 +2650,7 @@ async function uploadContent(backupText: string, existingId?: string, onProgress
           "X-Upload-Content-Type": "application/json",
           "X-Upload-Content-Length": String(totalBytes),
         },
-        body: JSON.stringify({ name: fileName, mimeType: "application/json" }),
+        body: JSON.stringify({ name: fileName, mimeType: "application/json", ...(extraMetadata || {}) }),
       }, 30000);
     } catch (error: any) {
       throw new Error("Could not start Google Drive upload session. " + (error?.message || "Check network access and retry."));
@@ -2600,7 +2665,7 @@ async function uploadContent(backupText: string, existingId?: string, onProgress
           "X-Upload-Content-Type": "application/json",
           "X-Upload-Content-Length": String(totalBytes),
         },
-        body: JSON.stringify({ name: fileName, mimeType: "application/json" }),
+        body: JSON.stringify({ name: fileName, mimeType: "application/json", ...(extraMetadata || {}) }),
       }, 30000);
     }
     if (!initResponse.ok) {
@@ -2632,7 +2697,7 @@ async function uploadContent(backupText: string, existingId?: string, onProgress
         );
       }
       const boundary = "ortho_logbook_drive_" + Date.now().toString(36);
-      const metadata = JSON.stringify({ name: fileName, mimeType: "application/json" });
+      const metadata = JSON.stringify({ name: fileName, mimeType: "application/json", ...(extraMetadata || {}) });
       const body = "--" + boundary + "\r\n" +
         "Content-Type: application/json; charset=UTF-8\r\n" +
         "\r\n" + metadata + "\r\n" +

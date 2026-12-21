@@ -717,7 +717,10 @@ export function resolveNotePageImages(input: {
     else if (/^data:image\//i.test(uri)) resolved = uri; // exact bytes travel with the record (Drive backup restore)
     if (!resolved && (refId || refHash)) {
       const mapped = (refId && localMap[refId]) || (refHash && localMap[refHash]) || "";
-      if (mapped && (photos.includes(mapped) || /^data:image\//i.test(mapped))) resolved = mapped;
+      // Exact identity map is proof by itself: note images are NOT patient
+      // photos any more, so a mapped note URI legitimately is absent from
+      // the patient photo list. Never substitute by index instead.
+      if (mapped) resolved = mapped;
     }
     const liveMeta = liveImageMeta(meta);
     if (!resolved && (refId || refHash) && liveMeta.length === photos.length) {
@@ -726,7 +729,9 @@ export function resolveNotePageImages(input: {
       if (idx >= 0) resolved = photos[idx];
     }
     // Intentionally deleted image: never show it in a note again.
-    if (resolved && meta.some((e) => isDeletedImageMeta(e) &&
+    // A "note-separation" tombstone only removes the image from patient
+    // photos/Edit Patient; the note image itself is still alive.
+    if (resolved && meta.some((e) => isDeletedImageMeta(e) && e.source !== "note-separation" &&
       ((!!refId && e.id === refId) || (!!refHash && e.hash === refHash)))) resolved = "";
     if (resolved && !out.includes(resolved)) out.push(resolved);
   }
@@ -750,4 +755,75 @@ export function dedupeExactImageUris(photos: string[] | null | undefined): strin
     out.push(uri);
   }
   return out;
+}
+
+export type NoteImageDriveEntry = {
+  id: string; hash: string; dataUri?: string;
+  addedById?: string; addedByName?: string; addedByEmail?: string; addedAt?: string;
+  deletedAt?: string; deletedById?: string; deletedByEmail?: string;
+};
+
+/** Merge Drive note-image entries by exact id/hash. A tombstone wins over
+ * a live copy (delete must not resurrect); a live entry with bytes wins
+ * over one without. Patient photos are never involved. */
+export function mergeNoteImageDriveEntries(
+  existing: NoteImageDriveEntry[] | null | undefined,
+  incoming: NoteImageDriveEntry[] | null | undefined,
+): NoteImageDriveEntry[] {
+  const byKey = new Map<string, NoteImageDriveEntry>();
+  for (const entry of [...(existing || []), ...(incoming || [])]) {
+    if (!entry || (!clean(entry.id) && !clean(entry.hash))) continue;
+    const key = clean(entry.id) ? "id:" + clean(entry.id) : "hash:" + clean(entry.hash);
+    const prev = byKey.get(key);
+    if (!prev) { byKey.set(key, { ...entry }); continue; }
+    if (entry.deletedAt && !prev.deletedAt) byKey.set(key, { ...prev, ...entry, dataUri: "" });
+    else if (!prev.deletedAt && entry.dataUri && !prev.dataUri) byKey.set(key, { ...prev, ...entry });
+    else if (!prev.deletedAt && entry.addedById && !prev.addedById) byKey.set(key, { ...entry, dataUri: prev.dataUri || entry.dataUri });
+  }
+  return [...byKey.values()];
+}
+
+/**
+ * Heal images that older builds attached BOTH to a note page and to the
+ * patient photos (so they showed in Edit Patient and could not be removed
+ * there). A photo referenced by a note page (exact URI, ref id, or ref
+ * content hash) leaves the patient photo list; its meta becomes a
+ * "note-separation" tombstone so auto-download/sync never re-adds it to
+ * patient photos, while the note keeps showing it by exact identity.
+ * Unreferenced patient photos are untouched.
+ */
+export function separateNoteImagesFromPhotos(input: {
+  photos?: string[] | null;
+  meta?: PatientImageMeta[] | null;
+  noteRefs?: NoteImageRef[] | null;
+  noteUris?: string[] | null;
+}): { photos: string[]; meta: PatientImageMeta[]; removed: { uri: string; ref: NoteImageRef; meta: PatientImageMeta | null }[] } {
+  const photos = dedupeExactImageUris(input.photos || []);
+  const meta = [...(input.meta || [])];
+  const refs = (input.noteRefs || []).filter((r) => r && (clean(r.id) || clean(r.hash)));
+  const noteUris = new Set((input.noteUris || []).filter(Boolean));
+  if (!refs.length && !noteUris.size) return { photos, meta, removed: [] };
+  const live = liveImageMeta(meta);
+  const aligned = live.length === photos.length;
+  const removed: { uri: string; ref: NoteImageRef; meta: PatientImageMeta | null }[] = [];
+  const kept: string[] = [];
+  photos.forEach((uri, index) => {
+    const uriHash = noteImageContentHash(uri);
+    const entry = (aligned ? live[index] : undefined) ||
+      meta.find((e) => e.hash && (e.hash === uriHash)) || null;
+    const ref = refs.find((r) =>
+      (clean(r.id) && entry && entry.id === clean(r.id)) ||
+      (clean(r.hash) && (clean(r.hash) === uriHash || (entry && entry.hash === clean(r.hash)))));
+    if (ref || noteUris.has(uri)) {
+      removed.push({ uri, ref: ref || { id: entry?.id || "", hash: entry?.hash || uriHash }, meta: entry });
+    } else kept.push(uri);
+  });
+  if (!removed.length) return { photos, meta, removed };
+  const removedIds = new Set(removed.map((r) => r.meta?.id).filter(Boolean));
+  const removedHashes = new Set(removed.map((r) => r.ref.hash).filter(Boolean));
+  const nextMeta = meta.map((entry) =>
+    (removedIds.has(entry.id) || (entry.hash && removedHashes.has(entry.hash))) && !isDeletedImageMeta(entry)
+      ? { ...entry, source: "note-separation", deletedAt: new Date().toISOString() }
+      : entry);
+  return { photos: kept, meta: nextMeta, removed };
 }
