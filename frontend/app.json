@@ -3,7 +3,7 @@
     "name": "Ortho Logbook",
     "slug": "ortho",
     "owner": "department-of-orthopaedic-1",
-    "version": "1.6.20",
+    "version": "1.6.22",
     "orientation": "portrait",
     "icon": "./assets/images/ortho-logo-app-padded.png",
     "scheme": "frontend",
@@ -26,7 +26,7 @@
         "NSSpeechRecognitionUsageDescription": "Allow Ortho Logbook to use speech recognition for voice notes.",
         "ITSAppUsesNonExemptEncryption": false
       },
-      "buildNumber": "48"
+      "buildNumber": "50"
     },
     "android": {
       "adaptiveIcon": {
@@ -35,7 +35,7 @@
       },
       "package": "com.orthologbook.com",
       "softwareKeyboardLayoutMode": "resize",
-      "versionCode": 49,
+      "versionCode": 51,
       "edgeToEdgeEnabled": true
     },
     "web": {

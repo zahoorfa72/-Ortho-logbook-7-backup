@@ -25,6 +25,7 @@ import { convert as convertPdfPagesToImages } from "@/src/utils/pdf-to-image";
 import { db, initializeDatabase } from "@/src/db/database";
 import {
   PATIENT_IMAGE_META_KEY,
+  dedupeExactImageUris,
   isAdminUser,
   isRecentPatientForAutoDownload,
   isTombstoned,
@@ -47,6 +48,7 @@ import {
   readPatientPhotoRow,
 } from "@/src/utils/storage/patient-image-archive";
 import { downloadPatientImageArchiveForPatient, ensurePatientImagePdfOnDrive } from "@/src/utils/storage/google-drive";
+import { getNoteImageLocalMap, recordNoteImageLocalMap } from "@/src/department/dept-store";
 import {
   currentImageUser,
   writeLocalPatientPhotos,
@@ -101,7 +103,7 @@ async function readablePhotoCount(photos: string[]): Promise<number> {
   return count;
 }
 
-async function persistImportedPage(sourceUri: string): Promise<string> {
+async function persistImportedPage(sourceUri: string, stableKey = ""): Promise<string> {
   if (Platform.OS === "web") {
     // Browser has no documentDirectory; the rendered page is already a
     // JPEG data URI from pdf.js. Store that URI in the patient row
@@ -118,8 +120,16 @@ async function persistImportedPage(sourceUri: string): Promise<string> {
   const directory = String(FileSystem.documentDirectory || "") + "patient-photos/";
   if (!FileSystem.documentDirectory) throw new Error("Private phone storage is unavailable for patient photos.");
   await FileSystem.makeDirectoryAsync(directory, { intermediates: true });
-  const filename = "patient-photo-" + Date.now() + "-" + Math.random().toString(36).slice(2, 10) + ".jpg";
+  // Deterministic name from the page content hash: re-importing the same
+  // Drive page lands on the SAME local file/URI, so it can never become
+  // a second copy in the patient file.
+  const safeKey = stableKey.replace(/[^a-zA-Z0-9]/g, "").slice(-40);
+  const filename = safeKey
+    ? "patient-photo-" + safeKey + ".jpg"
+    : "patient-photo-" + Date.now() + "-" + Math.random().toString(36).slice(2, 10) + ".jpg";
   const target = directory + filename;
+  const existingInfo = await FileSystem.getInfoAsync(target).catch(() => null);
+  if (existingInfo?.exists && Number((existingInfo as any).size || 0) >= 32) return target;
   // Bound the render size like the form's persistPhoto does for uploads.
   try {
     const normalized = await ImageManipulator.manipulateAsync(sourceUri, [], {
@@ -186,6 +196,14 @@ async function doImportPatientImagesFromDrive(
   // Which metadata entries are already present locally (by original hash
   // or by the seen-map link from a previous import)?
   const presentMetaIds = new Set<string>();
+  // Exact identity map: an image attached on this device (web data URI)
+  // is present even though its Drive PDF render hashes differently.
+  // Without this, import added the render beside the original = duplicate.
+  const identityMap = getNoteImageLocalMap(id);
+  for (const entry of meta) {
+    const mapped = identityMap[entry.id];
+    if (mapped && photos.includes(mapped)) presentMetaIds.add(entry.id);
+  }
   for (const uri of photos) {
     const hash = await hashPatientImage(uri).catch(() => "");
     if (!hash) continue;
@@ -271,9 +289,11 @@ async function doImportPatientImagesFromDrive(
       sourceStamp: downloaded.sourceStamp, alreadyUpToDate: true,
     };
   }
+  // Idempotent reopen: this exact Drive PDF was already imported on this
+  // device. Auto-download must add nothing again, however often the link,
+  // app or patient is opened. (Manual download still restores missing.)
   if (options.mode === "auto" && downloaded.sourceStamp &&
-      downloaded.sourceStamp === local.lastImportedStamp &&
-      presentCount >= Math.min(expectedCount || presentCount, downloaded.imageCount)) {
+      downloaded.sourceStamp === local.lastImportedStamp && presentCount > 0) {
     return {
       patientId: id, imported: 0, importedUris: [], skippedExpired: 0, photos,
       sourceStamp: downloaded.sourceStamp, alreadyUpToDate: true,
@@ -355,9 +375,15 @@ async function doImportPatientImagesFromDrive(
       if (metaId && metaByIndex.length === 0 && legacyStartIndex === 0) continue;
     }
     preserved.push(uri);
+    if (metaId) recordNoteImageLocalMap(id, [{ id: metaId, uri }]);
   }
   const importedUris: string[] = [];
   const importedSeen: { hash: string; metaId: string }[] = [];
+  const presentHashes = new Map<string, string>();
+  for (const uri of preserved) {
+    const h = await hashPatientImage(uri).catch(() => "");
+    if (h && !presentHashes.has(h)) presentHashes.set(h, uri);
+  }
   let skippedExpired = 0;
   const excludePages = new Set(options.excludePageIndexes || []);
   for (let index = legacyStartIndex; index < pages.length; index++) {
@@ -379,13 +405,34 @@ async function doImportPatientImagesFromDrive(
       skippedExpired++;
       continue;
     }
-    const uri = await persistImportedPage(pages[index].uri);
-    importedUris.push(uri);
+    const pageHash = await hashPatientImage(pages[index].uri).catch(() => "");
+    // This exact page was imported before (seen by page hash) or is
+    // already in the patient file: skip it, map identity to kept copy.
+    if (pageHash && (presentHashes.has(pageHash) || local.seen[pageHash])) {
+      const kept = presentHashes.get(pageHash);
+      if (entry?.id && kept) recordNoteImageLocalMap(id, [{ id: entry.id, uri: kept }]);
+      continue;
+    }
+    const uri = await persistImportedPage(pages[index].uri, pageHash);
     const hash = await hashPatientImage(uri).catch(() => "");
+    // Exact duplicate of an image already here (or of an earlier PDF
+    // page): do not add it again. Map its identity to the kept copy.
+    if (hash && presentHashes.has(hash)) {
+      if (entry?.id) recordNoteImageLocalMap(id, [{ id: entry.id, uri: presentHashes.get(hash)! }]);
+      continue;
+    }
+    if (hash) presentHashes.set(hash, uri);
+    if (pageHash) presentHashes.set(pageHash, uri);
+    importedUris.push(uri);
     if (hash) importedSeen.push({ hash, metaId: entry?.id || "" });
+    if (pageHash && pageHash !== hash) importedSeen.push({ hash: pageHash, metaId: entry?.id || "" });
+    // Exact identity for note pages: this imported page IS metadata entry
+    // `entry` (PDF page order = metadata order at upload). Record it so a
+    // synced note page shows this image, never whatever sits at an index.
+    if (entry?.id) recordNoteImageLocalMap(id, [{ id: entry.id, uri }]);
   }
 
-  const mergedPhotos = [...preserved, ...importedUris];
+  const mergedPhotos = dedupeExactImageUris([...preserved, ...importedUris]);
   if (importedUris.length || mergedPhotos.length !== photos.length) {
     writeLocalPatientPhotos(id, mergedPhotos);
   }
