@@ -89,7 +89,7 @@ test("patient PDF download accepts the named subfolder but rejects files outside
   assert.ok(helper.includes("parent.parents.map(String).includes(String(rootFolderId))"),
     "a PDF in a subfolder of the root folder should be accepted");
   const downloadFn = fn(googleDrive, "export async function downloadPatientImageArchiveForPatient(");
-  assert.ok(downloadFn.includes("isPatientPdfInsideRootFolder(remote, String(folder.id))"),
+  assert.ok(downloadFn.includes("insideAnyTree(remote)"),
     "the download guard should use the folder-tree check");
   assert.ok(downloadFn.includes("!insideTree"),
     "a PDF outside the tree must still be rejected");

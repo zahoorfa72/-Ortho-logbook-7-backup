@@ -15,7 +15,15 @@ export default function Root({ children }: PropsWithChildren) {
         <meta name="apple-mobile-web-app-status-bar-style" content="default" />
         <meta name="apple-mobile-web-app-title" content="Ortho Logbook" />
         <link rel="apple-touch-icon" href="icon-512.png" />
-        <script dangerouslySetInnerHTML={{ __html: "if('serviceWorker' in navigator){navigator.serviceWorker.register('coi-serviceworker.js').then(function(){if(!navigator.serviceWorker.controller && !sessionStorage.getItem('coi-reloaded')){sessionStorage.setItem('coi-reloaded','1');location.reload();}}).catch(function(){});}" }} />
+        {/* No service worker: a stale SW/loader served mixed bundle parts,
+            which made expo-router route modules undefined on patient open.
+            Unregister any old SW and clear its caches once per load. */}
+        <script dangerouslySetInnerHTML={{ __html: "try{if('serviceWorker' in navigator){navigator.serviceWorker.getRegistrations().then(function(rs){rs.forEach(function(r){r.unregister();});}).catch(function(){});}if(window.caches){caches.keys().then(function(ks){ks.forEach(function(k){caches.delete(k);});}).catch(function(){});}}catch(e){}" }} />
+        {/* Web SQLite (sql.js) preloaded before the app bundle runs;
+            database.web.ts reads window.__ORTHO_WEB_DB__. The root layout
+            waits for __ORTHO_WEB_DB_READY__ before initializing. */}
+        <script src="https://cdn.jsdelivr.net/npm/sql.js@1.10.3/dist/sql-wasm.js" />
+        <script dangerouslySetInnerHTML={{ __html: "window.__ORTHO_WEB_DB_READY__=(async()=>{const SQL=await initSqlJs({locateFile:f=>'https://cdn.jsdelivr.net/npm/sql.js@1.10.3/dist/'+f});const idb=await new Promise((res,rej)=>{const r=indexedDB.open('ortho-web-db',1);r.onupgradeneeded=()=>r.result.createObjectStore('db');r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)});const saved=await new Promise(res=>{const t=idb.transaction('db','readonly').objectStore('db').get('main');t.onsuccess=()=>res(t.result||null);t.onerror=()=>res(null)});window.__ORTHO_WEB_DB__=saved?new SQL.Database(new Uint8Array(saved)):new SQL.Database();let timer=null;window.__ORTHO_WEB_DB_PERSIST__=()=>{clearTimeout(timer);timer=setTimeout(()=>{try{const b=window.__ORTHO_WEB_DB__.export();idb.transaction('db','readwrite').objectStore('db').put(b.buffer,'main')}catch(e){}},300)};})();" }} />
         <meta httpEquiv="X-UA-Compatible" content="IE=edge" />
         <meta
           name="viewport"

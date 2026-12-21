@@ -58,7 +58,7 @@ test("web patient PDF: generated, stored IndexedDB, uploaded/downloaded as bytes
   assert.match(d,/getPatientArchivePdfBytes/);
   assert.match(d,/localPatientPdfInfo/);
 });
-test("version 1.6.7/36",()=>{
+test("version 1.6.8/37",()=>{
   const app=JSON.parse(read("frontend/app.json")).expo;
-  assert.equal(app.version,"1.6.7"); assert.equal(app.android.versionCode,36);
+  assert.equal(app.version,"1.6.8"); assert.equal(app.android.versionCode,37);
 });
