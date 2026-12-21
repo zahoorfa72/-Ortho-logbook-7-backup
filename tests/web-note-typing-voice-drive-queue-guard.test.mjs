@@ -7,7 +7,7 @@ const webDb = readFileSync("frontend/src/db/database.web.ts", "utf8");
 const auto = readFileSync("frontend/src/utils/storage/drive-auto-backup.ts", "utf8");
 const app = JSON.parse(readFileSync("frontend/app.json", "utf8"));
 test("web note typing small on line, no black box, options in flow", () => {
-  assert.equal(app.expo.version, "1.6.28");
+  assert.equal(app.expo.version, "1.6.29");
   assert.match(page, /fontSize: 15, lineHeight: lineH/);
   assert.match(page, /outlineStyle: "none"/);
   assert.match(page, /whiteSpace: "pre-wrap"/);

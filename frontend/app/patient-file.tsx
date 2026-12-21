@@ -757,6 +757,43 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
     if (!draft.trim() && !pen.length) setStartLine(next);
   };
   const paperScrollRef = useRef<ScrollView>(null);
+  // Pinch zoom in/out on the note page with two fingers (read/write
+  // both). One finger keeps pen/eraser/tap-line exactly as before;
+  // two-finger drag pans while zoomed. Zoom is view-only, never saved.
+  const [paperZoom, setPaperZoom] = useState(1);
+  const [paperPan, setPaperPan] = useState({ x: 0, y: 0 });
+  const pinchRef = useRef<{ dist: number; zoom: number; cx: number; cy: number; panX: number; panY: number; at: number } | null>(null);
+  const pinchTouches = (e: any) => {
+    const touches = e?.nativeEvent?.touches || e?.touches || [];
+    return Array.isArray(touches) ? touches : [];
+  };
+  const onPaperTouchStart = (e: any) => {
+    const t = pinchTouches(e);
+    if (t.length !== 2) return;
+    const [a, b] = t;
+    pinchRef.current = {
+      dist: Math.max(1, Math.hypot(a.pageX - b.pageX, a.pageY - b.pageY)),
+      zoom: paperZoom, cx: (a.pageX + b.pageX) / 2, cy: (a.pageY + b.pageY) / 2,
+      panX: paperPan.x, panY: paperPan.y, at: Date.now(),
+    };
+  };
+  const onPaperTouchMove = (e: any) => {
+    const t = pinchTouches(e);
+    const start = pinchRef.current;
+    if (t.length !== 2 || !start) return;
+    const [a, b] = t;
+    const dist = Math.max(1, Math.hypot(a.pageX - b.pageX, a.pageY - b.pageY));
+    const zoom = Math.max(1, Math.min(3, start.zoom * (dist / start.dist)));
+    setPaperZoom(zoom);
+    if (zoom <= 1.01) setPaperPan({ x: 0, y: 0 });
+    else setPaperPan({
+      x: Math.max(-pageW * (zoom - 1), Math.min(0, start.panX + (a.pageX + b.pageX) / 2 - start.cx)),
+      y: Math.max(-pageH * (zoom - 1), Math.min(0, start.panY + (a.pageY + b.pageY) / 2 - start.cy)),
+    });
+    start.at = Date.now();
+  };
+  const onPaperTouchEnd = () => { if (pinchRef.current) pinchRef.current.at = Date.now(); };
+  const pinchJustUsed = () => !!pinchRef.current && Date.now() - pinchRef.current.at < 350;
   const currentTypingLine = noteTypingLineIndex(draft, startLine, Math.max(18, Math.floor((pageW - 52) / 8.5)));
   // Lines run with typing: scroll paper so current line stays visible
   // above keyboard/input, moving one line at a time as text wraps.
@@ -1061,23 +1098,26 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
           openFull(editable ? "type" : "read");
         }}>
       <View testID="note-page-paper-viewport"
+        onTouchStart={onPaperTouchStart} onTouchMove={onPaperTouchMove} onTouchEnd={onPaperTouchEnd}
         onLayout={(e) => { const h = e.nativeEvent.layout.height; paperViewportHRef.current = h; if (fullOpen && Math.abs(h - fullPaperH) > 2) setFullPaperH(h); }}
         style={fullOpen
           ? { flex: 1, minHeight: 34 * 4, backgroundColor: "#FFFDF4", overflow: "hidden" }
           : { height: paperViewportH, backgroundColor: "#FFFDF4", borderWidth: 1, borderColor: "#D8DEC9", borderRadius: 12, overflow: "hidden", shadowColor: "#334155", shadowOpacity: 0.14, shadowRadius: 10, shadowOffset: { width: 0, height: 4 }, elevation: 4 }}>
         <ScrollView ref={paperScrollRef} testID="note-page-paper-scroll" nestedScrollEnabled
           style={Platform.OS === "web" && (mode === "pen" || mode === "eraser") ? ({ touchAction: "none" } as any) : undefined}
-          scrollEnabled={mode !== "pen" && mode !== "eraser"} showsVerticalScrollIndicator={false}
+          scrollEnabled={mode !== "pen" && mode !== "eraser" && paperZoom <= 1.01} showsVerticalScrollIndicator={false}
           contentContainerStyle={undefined}
           keyboardShouldPersistTaps="handled">
           <View ref={paperRef} onLayout={measurePaper} testID="note-page-paper"
             style={{ height: pageH, width: pageW, backgroundColor: "#FFFDF4",
+              transform: [{ translateX: paperPan.x }, { translateY: paperPan.y }, { scale: paperZoom }],
+              transformOrigin: "0 0",
               // Web: browser must not scroll/zoom the page while writing;
               // without touch-action:none Chrome steals the pen gesture.
               ...(Platform.OS === "web" && (mode === "pen" || mode === "eraser")
                 ? ({ touchAction: "none", userSelect: "none" } as any) : {}) }}
             onTouchEnd={(e) => {
-              if (mode === "pen" || mode === "eraser") return;
+              if (mode === "pen" || mode === "eraser" || pinchJustUsed()) return;
               const tp = touchPoint(e);
               selectLine(Math.floor(tp.y / lineH));
               // Direct letter typing: tap a line, page opens with Only

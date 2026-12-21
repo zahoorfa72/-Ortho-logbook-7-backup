@@ -578,9 +578,41 @@ export function autoAdjustHandwriting(
   const commonScale = Math.max(0.05, Math.min(2.2,
     carried && words.length <= 2 ? carried : targetH / Math.max(1, medianH)));
 
+  // A merged sentence-as-one-word (joined finger writing, e.g. "My name
+  // is..." written big) must NOT shrink to fit one line — that made
+  // letters tiny and unreadable. Split a too-wide word into chunks at
+  // stroke boundaries and wrap chunks line-by-line at the SAME readable
+  // common scale, shape/spacing preserved.
+  const splitWords: Word[] = [];
+  for (const word of words) {
+    if ((word.maxX - word.minX) * commonScale <= usableW || word.strokes.length < 2) {
+      splitWords.push(word); continue;
+    }
+    let chunk: Stroke[] = [];
+    let cMinX = Infinity, cMaxX = -Infinity, cMinY = Infinity, cMaxY = -Infinity;
+    const flush = (gapBeforePx: number, lineBreak: boolean) => {
+      if (!chunk.length) return;
+      splitWords.push({ strokes: chunk, minX: cMinX, maxX: cMaxX, minY: cMinY, maxY: cMaxY, lineBreak, gapBeforePx });
+      chunk = []; cMinX = Infinity; cMaxX = -Infinity; cMinY = Infinity; cMaxY = -Infinity;
+    };
+    let first = true;
+    for (const stroke of word.strokes) {
+      const b = strokeBoxPx(stroke, pageW, pageH);
+      const nextW = Math.max(cMaxX, b.maxX) - Math.min(cMinX, b.minX);
+      if (chunk.length && nextW * commonScale > usableW) {
+        flush(first ? word.gapBeforePx : Math.max(0, b.minX - cMaxX), first ? word.lineBreak : false);
+        first = false;
+      }
+      chunk.push(stroke);
+      cMinX = Math.min(cMinX, b.minX); cMaxX = Math.max(cMaxX, b.maxX);
+      cMinY = Math.min(cMinY, b.minY); cMaxY = Math.max(cMaxY, b.maxY);
+    }
+    flush(first ? word.gapBeforePx : wordSpace, first ? word.lineBreak : false);
+  }
+
   const out: Stroke[] = [];
   let firstWord = true;
-  for (const word of words) {
+  for (const word of splitWords) {
     const wPx = Math.max(1, word.maxX - word.minX);
     const hPx = Math.max(1, word.maxY - word.minY);
     // Uniform scale only (shape preserved exactly). Common scale for
