@@ -9,7 +9,7 @@ test("local ortho-voice only, no third-party speech, version 1.6.6/35",()=>{
   assert.equal(pkg.dependencies["expo-speech-recognition"],undefined);
   assert.doesNotMatch(read("yarn.lock"),/expo-speech-recognition@/);
   const app=JSON.parse(read("frontend/app.json")).expo;
-  assert.equal(app.version,"1.6.10"); assert.equal(app.android.versionCode,39);
+  assert.equal(app.version,"1.6.11"); assert.equal(app.android.versionCode,40);
   assert.match(JSON.stringify(app.plugins),/with-ortho-voice/);
   assert.equal(fs.existsSync("frontend/modules/ortho-voice/android/src/main/java/expo/modules/orthovoice/OrthoVoiceModule.kt"),true);
   assert.equal(fs.existsSync("frontend/plugins/with-ortho-voice.js"),true);

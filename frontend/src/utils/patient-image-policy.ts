@@ -570,7 +570,7 @@ export function classifyPatientImageDownloadError(
   message: string | null | undefined,
 ): PatientImageDownloadErrorKind {
   const text = clean(message);
-  if (/not connected|authorization expired|reconnect.*google|connect.*google.*account|sign.?in required/i.test(text)) {
+  if (/not connected|authorization expired|renew drive access|reconnect.*google|connect.*google.*account|sign.?in required/i.test(text)) {
     return "google-not-connected";
   }
   if (/no verified image pdf|no .*pdf for this exact patient/i.test(text)) return "no-drive-pdf";

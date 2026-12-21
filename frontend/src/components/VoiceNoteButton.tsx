@@ -101,7 +101,8 @@ export function VoiceNoteButton({ onLive, onFinal, onStart, language: languagePr
     if (moduleRef.current === undefined) moduleRef.current = loadSpeechModule();
     const speech = moduleRef.current;
     if (!speech) {
-      Alert.alert("Voice", "Direct voice needs the new APK installed once. Tap a line and type until then.");
+      if (Platform.OS === "web") setNote("Voice is not supported in this browser. Tap a line and type, or open in Chrome.");
+      else Alert.alert("Voice", "Direct voice needs the new APK installed once. Tap a line and type until then.");
       return;
     }
     if (Platform.OS === "android") {
@@ -134,7 +135,8 @@ export function VoiceNoteButton({ onLive, onFinal, onStart, language: languagePr
     subsRef.current.push(speech.addListener("volumechange", (event: any) => setLevel(voiceLevel01(event?.value))));
     subsRef.current.push(speech.addListener("error", (event: any) => {
       const code = String(event?.error || "");
-      if (code && code !== "aborted" && code !== "no-speech" && !spokenRef.current.trim()) {
+      if (code === "no-speech") return; // keep listening; Chrome pauses between words
+      if (code && code !== "aborted" && !spokenRef.current.trim()) {
         setNote(code === "not-allowed"
           ? "Microphone permission needed — allow it, then tap mic again."
           : code === "network"
@@ -154,7 +156,8 @@ export function VoiceNoteButton({ onLive, onFinal, onStart, language: languagePr
     try {
       if (typeof speech.isAvailable === "function" && !speech.isAvailable()) {
         cleanup();
-        Alert.alert("Voice", "Speech recognition is not available on this phone. Tap a line and type.");
+        if (Platform.OS === "web") setNote("Speech recognition is not available in this browser. Tap a line and type.");
+        else Alert.alert("Voice", "Speech recognition is not available on this phone. Tap a line and type.");
         return;
       }
       speech.start(String(picked.locale || "en-PK"));
@@ -162,9 +165,10 @@ export function VoiceNoteButton({ onLive, onFinal, onStart, language: languagePr
     } catch (e: any) {
       cleanup();
       const detail = String(e?.message || e || "");
-      Alert.alert("Voice", /permission/i.test(detail)
-        ? "Microphone permission is needed. Allow microphone for Ortho Logbook in phone Settings, then tap mic again."
-        : "Voice could not start on this phone. Tap a line and type.");
+      const voiceMsg = /permission|not-allowed/i.test(detail)
+        ? "Microphone permission is needed. Allow microphone for this site/app, then tap mic again."
+        : "Voice could not start. Tap a line and type.";
+      if (Platform.OS === "web") setNote(voiceMsg); else Alert.alert("Voice", voiceMsg);
     }
   };
 

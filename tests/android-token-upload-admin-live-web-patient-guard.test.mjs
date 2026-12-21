@@ -12,7 +12,7 @@ const read = (rel) => readFileSync(join(root, rel), "utf8");
 test("expired Drive token is cleared and refreshed on every upload path", () => {
   const s = read("frontend/src/utils/storage/google-drive.ts");
   assert.match(s, /clearCachedAccessToken/);
-  assert.match(s, /freshAccessToken\(token\)/);
+  assert.match(s, /freshAccessToken\(token, true\)/);
   assert.match(s, /authRefreshed/);
   // verify polls Drive metadata instead of instant incomplete failure
   assert.match(s, /attempt < 6/);
@@ -45,9 +45,9 @@ test("web patient-form route has no native-only top-level imports", () => {
   assert.doesNotMatch(read("frontend/src/utils/problem-report.ts"), /try \{ previousHandler/);
 });
 
-test("version 1.6.10 / 38", () => {
+test("version 1.6.11 / 38", () => {
   const app = JSON.parse(read("frontend/app.json")).expo;
-  assert.equal(app.version, "1.6.10");
-  assert.equal(app.android.versionCode, 39);
+  assert.equal(app.version, "1.6.11");
+  assert.equal(app.android.versionCode, 40);
   assert.equal(app.ios.buildNumber, "38");
 });

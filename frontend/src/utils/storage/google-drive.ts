@@ -188,13 +188,18 @@ async function resolveAccessToken(): Promise<string> {
   if (!current) {
     throw new Error("Google Drive is not connected in this app. Open Settings → Google Drive and connect your account once, then retry.");
   }
+  const savedEmail = current?.user?.email || "";
   try {
     const tokens = await GoogleSignin.getTokens();
     if (!tokens.accessToken) throw new Error("Google did not return a Drive access token. Reconnect Google Drive from Settings.");
     return tokens.accessToken;
   } catch (error: any) {
     if (error?.code === statusCodes.SIGN_IN_REQUIRED || error?.code === "NO_SAVED_CREDENTIAL_FOUND") {
-      throw new Error("Google Drive authorization expired. Reconnect it once from Settings → Google Drive, then retry.");
+      // Account is saved/connected (Settings shows it); only the short
+      // Drive token needs renewal, which needs one tap in the browser.
+      throw new Error(savedEmail
+        ? "Google connected: " + savedEmail + ". Tap Connect Google once to renew Drive access, then retry."
+        : "Google Drive authorization expired. Reconnect it once from Settings → Google Drive, then retry.");
     }
     throw error;
   }
@@ -215,7 +220,14 @@ async function accessToken(): Promise<string> {
 // keeps returning it. Clearing the cache first is what forces a fresh
 // token; retrying with accessToken() alone reuses the same dead token
 // and the upload fails with the same token error forever.
-async function freshAccessToken(staleToken?: string): Promise<string> {
+async function freshAccessToken(staleToken?: string, force = false): Promise<string> {
+  // Web: clearing a still-valid token forces a GIS renewal popup, which
+  // browsers block outside a tap — that made auto backup/PDF upload fail
+  // with a token error while Settings showed Google connected. Only a
+  // real 401 (force) clears the token; pre-upload keeps the valid one.
+  if (!force && Platform.OS === "web" && GoogleSignin.hasValidAccessToken?.()) {
+    return accessToken();
+  }
   try { await GoogleSignin.clearCachedAccessToken?.(staleToken); } catch {}
   return accessToken();
 }
@@ -267,7 +279,7 @@ async function driveRequest(url: string, init: RequestInit = {}, authRetried = f
     // only the token, renew silently for the same saved account, retry
     // once. A 401 means Drive did not process the request, so retrying
     // even a write cannot duplicate it. No account chooser here.
-    await freshAccessToken(token);
+    await freshAccessToken(token, true);
     return driveRequest(url, init, true);
   }
   if (!response.ok) {
@@ -892,7 +904,7 @@ async function uploadResumable(sessionUrl: string, initialToken: string, bytes: 
     } catch (error: any) {
       if (!authRefreshed && /HTTP 401|unauthorized|invalid.*token|token.*expired/i.test(String(error?.message || error || ""))) {
         authRefreshed = true;
-        token = await freshAccessToken(token);
+        token = await freshAccessToken(token, true);
         continue;
       }
       // A timed-out request may still have reached Drive. Ask Drive for its
@@ -1004,7 +1016,7 @@ async function uploadNativeBackground(
       const detail = String(status.error || "Google Drive background upload failed.");
       if (authRetry < 1 && /HTTP 401|authorization expired|unauthorized/i.test(detail)) {
         onProgress?.("Refreshing Google authorization and resuming the existing upload…");
-        const refreshedToken = await freshAccessToken(token);
+        const refreshedToken = await freshAccessToken(token, true);
         return uploadNativeBackground(sessionUrl, refreshedToken, fileUri, totalBytes, onProgress, authRetry + 1, taskLabel);
       }
       throw new Error(detail + " Your local data is unchanged; retry when connected.");
@@ -1626,7 +1638,7 @@ async function uploadPatientPdf(archive: PatientImageArchive, folderId: string, 
   if (transferStatus === 401) {
     // Token died mid-upload: clear cache, fresh token, retry transfer once
     // on the same resumable session (no duplicate PDF).
-    token = await freshAccessToken(token);
+    token = await freshAccessToken(token, true);
     if (Platform.OS === "web") {
       const bytes = await getPatientArchivePdfBytes(archive.localUri);
       const put = await fetchWithTimeout(sessionUrl, {
@@ -2420,7 +2432,7 @@ async function uploadContent(backupText: string, existingId?: string, onProgress
       throw new Error("Could not start Google Drive upload session. " + (error?.message || "Check network access and retry."));
     }
     if (initResponse.status === 401) {
-      token = await freshAccessToken(token);
+      token = await freshAccessToken(token, true);
       initResponse = await fetchWithTimeout(target, {
         method: existingId ? "PATCH" : "POST",
         headers: {

@@ -2,7 +2,7 @@ import { RouteErrorBoundary } from "@/src/components/error-boundary";
 export const ErrorBoundary = RouteErrorBoundary;
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Alert, Image, Modal, PanResponder, Pressable, ScrollView, Text, TextInput, View, useWindowDimensions,
+  Alert, Image, Modal, PanResponder, Platform, Pressable, ScrollView, Text, TextInput, View, useWindowDimensions,
 } from "react-native";
 import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -37,6 +37,7 @@ import {
   importPatientImagesFromDrive,
   uploadMergedPatientImagePdf,
 } from "@/src/utils/storage/patient-image-download";
+import { getConnectedGoogleAccount } from "@/src/utils/storage/google-drive";
 
 const SECTIONS = ["Overview", "Timeline", "Vitals", "Pre-op", "Post-op", "Follow-up", "Labs", "Notes", "Reviews", "Dosage", "Orders", "Operations", "DC Card"] as const;
 type Section = (typeof SECTIONS)[number];
@@ -74,21 +75,25 @@ export default function PatientFileScreen() {
       try {
         const result = await importPatientImagesFromDrive(patientId, { mode: "auto", user: deptUser as any });
         if (!cancelled && (result.status === "google-not-connected" || result.status === "drive-unavailable")) {
-          setDriveImageNotice(
-            "Patient images may be in Google Drive, but Google is not connected on this phone. " +
-            "Tap here to connect the clinic Google account (one-time per phone, no admin permission needed), " +
-            "then images auto-download to this file.",
-          );
+          const connectedEmail = getConnectedGoogleAccount();
+          setDriveImageNotice(connectedEmail
+            ? "Google connected: " + connectedEmail + ". Tap here to renew Drive access once, then images auto-download to this file."
+            : "Patient images may be in Google Drive, but Google is not connected on this phone. " +
+              "Tap here to connect the clinic Google account (one-time per phone, no admin permission needed), " +
+              "then images auto-download to this file.");
         }
         if (!cancelled && result.imported > 0) {
           toast("Downloaded " + result.imported + " image(s) from this patient's Drive PDF.", "success");
           reload();
         }
       } catch {
-        if (!cancelled) setDriveImageNotice(
-          "Patient images may be in Google Drive, but Google is not connected on this phone. " +
-          "Tap here to connect the clinic Google account (one-time per phone, no admin permission needed).",
-        );
+        if (!cancelled) {
+          const connectedEmail = getConnectedGoogleAccount();
+          setDriveImageNotice(connectedEmail
+            ? "Google connected: " + connectedEmail + ". Tap here to renew Drive access once, then images auto-download."
+            : "Patient images may be in Google Drive, but Google is not connected on this phone. " +
+              "Tap here to connect the clinic Google account (one-time per phone, no admin permission needed).");
+        }
       }
     })();
     return () => { cancelled = true; };
@@ -433,7 +438,11 @@ function LinedNotePages({ patient, pages: allPages, category, user, onChanged }:
   };
   const createPage = () => {
     setCreating(true); setPageIndex(pages.length);
-    setTimeout(() => pagerRef.current?.scrollTo({ x: pages.length * pageWidth, animated: true }), 50);
+    // Web horizontal ScrollView scrollTo can no-op before the new page
+    // mounts, leaving the blank page off-screen ("create not work").
+    const target = pages.length * pageWidth;
+    [50, 200, 500].forEach((ms) => setTimeout(() =>
+      pagerRef.current?.scrollTo({ x: target, animated: Platform.OS !== "web" }), ms));
   };
   const afterSaveNew = () => { setCreating(false); setPageIndex(pages.length); onChanged(); };
   return (
@@ -460,7 +469,8 @@ function LinedNotePages({ patient, pages: allPages, category, user, onChanged }:
         scrollEnabled={!writing}
         testID="note-pages-pager" keyboardShouldPersistTaps="handled"
         onLayout={(e) => setPageWidth(e.nativeEvent.layout.width)}
-        onMomentumScrollEnd={(e) => setPageIndex(pageIndexFromSwipe(e.nativeEvent.contentOffset.x, pageWidth, total))}>
+        onMomentumScrollEnd={(e) => setPageIndex(pageIndexFromSwipe(e.nativeEvent.contentOffset.x, pageWidth, total))}
+        onScrollEndDrag={(e) => setPageIndex(pageIndexFromSwipe(e.nativeEvent.contentOffset.x, pageWidth, total))}>
         {pages.map((page: DeptRecord) => (
           <View key={`${selectedCategory}-${page.id}`} style={{ width: pageWidth }}>
             <LinedNotePage patient={patient} page={page} user={user} width={pageWidth}
@@ -723,6 +733,8 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
   const pan = useMemo(() => PanResponder.create({
     onStartShouldSetPanResponder: () => modeRef.current === "pen" || modeRef.current === "eraser",
     onMoveShouldSetPanResponder: () => modeRef.current === "pen" || modeRef.current === "eraser",
+    onStartShouldSetPanResponderCapture: () => modeRef.current === "pen" || modeRef.current === "eraser",
+    onMoveShouldSetPanResponderCapture: () => modeRef.current === "pen" || modeRef.current === "eraser",
     onPanResponderGrant: (event) => {
       measurePaper();
       cancelAdjustTimer();
@@ -866,7 +878,11 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
           contentContainerStyle={fullOpen ? { paddingBottom: insideOverlayH } : undefined}
           keyboardShouldPersistTaps="handled">
           <View ref={paperRef} onLayout={measurePaper} testID="note-page-paper"
-            style={{ height: pageH, width: pageW, backgroundColor: "#FFFDF4" }}
+            style={{ height: pageH, width: pageW, backgroundColor: "#FFFDF4",
+              // Web: browser must not scroll/zoom the page while writing;
+              // without touch-action:none Chrome steals the pen gesture.
+              ...(Platform.OS === "web" && (mode === "pen" || mode === "eraser")
+                ? ({ touchAction: "none", userSelect: "none" } as any) : {}) }}
             onTouchEnd={(e) => {
               if (mode === "pen" || mode === "eraser") return;
               const tp = touchPoint(e);

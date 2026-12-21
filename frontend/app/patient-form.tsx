@@ -37,7 +37,7 @@ import { uniqueTempName } from "@/src/utils/unique-temp-name";
 import { formatInventoryLabel } from "@/src/utils/inventory-label";
 import { removeDuplicateProcedureAliases } from "@/src/utils/procedure-names";
 import { createPatientImagePdfFile, getPatientImageArchive } from "@/src/utils/storage/patient-image-archive";
-import { deletePatientImagePdfFromDrive } from "@/src/utils/storage/google-drive";
+import { deletePatientImagePdfFromDrive, getConnectedGoogleAccount } from "@/src/utils/storage/google-drive";
 import {
   PATIENT_IMAGE_META_KEY,
   canDeleteImage,
@@ -1002,6 +1002,19 @@ export default function PatientForm() {
   // record never depends on the gallery app or a temporary URI.
   const persistPhoto = async (sourceUri: string) => {
     if (!sourceUri) return sourceUri;
+    if (Platform.OS === "web") {
+      // Browser has no document/cache directory: expo-file-system throws
+      // "makeDirectoryAsync is not available on web". Web photos are kept
+      // as data URIs in the patient row (PDF-only in Drive, never backup).
+      if (/^data:image\//i.test(sourceUri)) return sourceUri;
+      const blob = await (await fetch(sourceUri)).blob();
+      return await new Promise<string>((resolve, reject) => {
+        const reader = new (globalThis as any).FileReader();
+        reader.onload = () => resolve(String(reader.result || ""));
+        reader.onerror = () => reject(new Error("This photo could not be saved in the browser."));
+        reader.readAsDataURL(blob);
+      });
+    }
     let sourceTempUri = "";
     let orientationTempUri = "";
     if (/^data:image\//i.test(sourceUri)) {
@@ -1369,6 +1382,12 @@ export default function PatientForm() {
 
   const savePhotoToDevice = async (uri: string) => {
     if (!uri) return;
+    if (Platform.OS === "web") {
+      const a = (globalThis as any).document.createElement("a");
+      a.href = uri; a.download = "patient-photo.jpg"; a.click();
+      toast("Patient photo downloaded.", "success");
+      return;
+    }
     setPhotoBusy(true);
     try {
       let localUri = uri;
@@ -1520,11 +1539,12 @@ export default function PatientForm() {
         if (result.status === "google-not-connected" || result.status === "drive-unavailable") {
           // Honest visible banner, never silent "No photos yet": images
           // may be in Drive, this phone just cannot fetch them yet.
-          setDriveImageNotice(
-            "Patient images may be in Google Drive, but Google is not connected on this phone. " +
-            "Tap here to connect the clinic Google account (one-time per phone, no admin permission needed), " +
-            "then images auto-download to this file.",
-          );
+          const connectedEmail = getConnectedGoogleAccount();
+          setDriveImageNotice(connectedEmail
+            ? "Google connected: " + connectedEmail + ". Tap here to renew Drive access once, then images auto-download to this file."
+            : "Patient images may be in Google Drive, but Google is not connected on this phone. " +
+              "Tap here to connect the clinic Google account (one-time per phone, no admin permission needed), " +
+              "then images auto-download to this file.");
         } else if (result.imported > 0) {
           setDriveImageNotice("");
         }
@@ -1591,6 +1611,14 @@ export default function PatientForm() {
 
   const downloadPatientPhotosToDevice = async () => {
     if (photoBusy) return;
+    if (Platform.OS === "web") {
+      p.photos.forEach((uri: string, i: number) => {
+        const a = (globalThis as any).document.createElement("a");
+        a.href = uri; a.download = "patient-image-" + (i + 1) + ".jpg"; a.click();
+      });
+      toast(p.photos.length + " patient image(s) downloaded.", "success");
+      return;
+    }
     if (!p.photos.length) { toast("This patient has no images to download.", "error"); return; }
     setPhotoBusy(true);
     let saved = 0;
@@ -1755,6 +1783,7 @@ export default function PatientForm() {
     Image.getSize(uri, (width, height) => setEditingPhotoDimensions({ width, height }), () => setEditingPhotoDimensions(null));
   };
   const materializeImageUri = async (uri: string) => {
+    if (Platform.OS === "web") return uri;
     if (!uri.startsWith("data:image/")) return uri;
     const match = uri.match(/^data:image\/([^;]+);base64,([\s\S]+)$/i);
     if (!match?.[2]) throw new Error("The embedded photo data is invalid.");
@@ -1806,6 +1835,17 @@ export default function PatientForm() {
     try {
       const match = String(message.dataUrl || "").match(/^data:image\/jpeg;base64,([\s\S]+)$/);
       if (!match?.[1]) throw new Error("The corrected image data was empty.");
+      if (Platform.OS === "web") {
+        setEditingPhotoUri(String(message.dataUrl));
+        loadEditingPhotoDimensions(String(message.dataUrl));
+        setCropRect(null);
+        setPerspectiveMode(false);
+        setPerspectiveHtml("");
+        toast(message.action === "trim"
+          ? "White margins trimmed and text contrast gently improved. Original stays unchanged until Save changes."
+          : "Perspective correction applied to this existing patient photo. Tap Save changes to keep it.", "success");
+        return;
+      }
       const directory = String(FileSystem.cacheDirectory || FileSystem.documentDirectory || "");
       if (!directory) throw new Error("Photo storage is not available.");
       const destination = directory + uniqueTempName("patient-perspective-", "jpg");

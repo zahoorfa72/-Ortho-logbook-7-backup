@@ -150,6 +150,7 @@ const webGoogleSignin = {
     return webEmail ? { user: { email: webEmail } } : null;
   },
   hasPreviousSignIn() { return !!webEmail; },
+  hasValidAccessToken() { return tokenStillValid(); },
   async getTokens() {
     if (!tokenStillValid()) await requestTokenOnce("");
     return { accessToken: webAccessToken, idToken: "" };
