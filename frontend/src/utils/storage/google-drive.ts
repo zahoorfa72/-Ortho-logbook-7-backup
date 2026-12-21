@@ -6,7 +6,7 @@ import { exportUnencryptedBackup, exportUnencryptedBackupData, exportIncremental
 import { markBackupTaken } from "@/src/utils/backup-reminder";
 import { storage } from "@/src/utils/storage";
 import { db, initializeDatabase } from "@/src/db/database";
-import { archiveEligiblePatientImages, archivePatientImagesForPatient, getLocalPatientImageArchives, getPatientImageArchive, installPatientImageArchivePdf, removePatientImageArchive, setPatientImageArchiveDriveState, type PatientImageArchive } from "@/src/utils/storage/patient-image-archive";
+import { archiveEligiblePatientImages, archivePatientImagesForPatient, getLocalPatientImageArchives, getPatientArchivePdfBytes, getPatientImageArchive, installPatientImageArchivePdf, localPatientPdfInfo, removePatientImageArchive, setPatientImageArchiveDriveState, type PatientImageArchive } from "@/src/utils/storage/patient-image-archive";
 import { setDriveSyncState } from "@/src/utils/storage/drive-sync-status";
 import { decidePatientPdfUpload } from "@/src/utils/patient-image-policy";
 
@@ -224,7 +224,7 @@ async function fetchWithTimeout(url: string, init: RequestInit = {}, timeoutMs =
   }
 }
 
-async function driveRequest(url: string, init: RequestInit = {}) {
+async function driveRequest(url: string, init: RequestInit = {}, authRetried = false) {
   const token = await accessToken();
   const extraHeaders = init.headers && typeof init.headers === "object" && !Array.isArray(init.headers)
     ? Object.entries(init.headers as Record<string, unknown>)
@@ -252,6 +252,14 @@ async function driveRequest(url: string, init: RequestInit = {}) {
   }
   if (!response) {
     throw new Error("Google Drive connection failed after retrying. Check internet access and Google account permission, then retry. " + String(lastNetworkError?.message || ""));
+  }
+  if (response.status === 401 && !authRetried) {
+    // Token expired/revoked mid-session (web tokens live ~1 hour): drop
+    // only the token, renew silently for the same saved account, retry
+    // once. A 401 means Drive did not process the request, so retrying
+    // even a write cannot duplicate it. No account chooser here.
+    try { await GoogleSignin.clearCachedAccessToken?.(token); } catch {}
+    return driveRequest(url, init, true);
   }
   if (!response.ok) {
     let message = `Google Drive request failed (HTTP ${response.status}).`;
@@ -1497,7 +1505,7 @@ async function verifyPatientPdf(fileId: string): Promise<any> {
   return item;
 }
 async function uploadPatientPdf(archive: PatientImageArchive, folderId: string, existing?: any): Promise<any> {
-  const info = await FileSystem.getInfoAsync(archive.localUri);
+  const info = await localPatientPdfInfo(archive.localUri);
   if (!info.exists) throw new Error("Patient PDF is missing: " + archive.fileName);
   const size = Number(info.size || 0);
   if (size < 8) throw new Error("Patient PDF is empty: " + archive.fileName);
@@ -1540,15 +1548,32 @@ async function uploadPatientPdf(archive: PatientImageArchive, folderId: string, 
   }
   const sessionUrl = response.headers.get("Location");
   if (!sessionUrl) throw new Error("Google Drive did not provide a patient PDF upload session.");
-  const transfer = await FileSystem.uploadAsync(sessionUrl, archive.localUri, {
-    httpMethod: "PUT", uploadType: FileSystem.FileSystemUploadType.BINARY_CONTENT,
-    headers: { Authorization: "Bearer " + token, "Content-Type": "application/pdf",
-      "Content-Length": String(size), "Content-Range": "bytes 0-" + String(size - 1) + "/" + String(size) },
-  });
-  if (Number(transfer.status) < 200 || Number(transfer.status) >= 300) {
-    throw new Error("Google Drive rejected patient PDF " + archive.fileName + " (HTTP " + transfer.status + ").");
+  let transferStatus = 0;
+  let transferBody = "";
+  if (Platform.OS === "web") {
+    const bytes = await getPatientArchivePdfBytes(archive.localUri);
+    if (!bytes || bytes.length !== size) throw new Error("Patient PDF bytes could not be read in the browser: " + archive.fileName);
+    const put = await fetchWithTimeout(sessionUrl, {
+      method: "PUT",
+      headers: { Authorization: "Bearer " + token, "Content-Type": "application/pdf",
+        "Content-Range": "bytes 0-" + String(size - 1) + "/" + String(size) },
+      body: bytes as any,
+    }, 120000);
+    transferStatus = put.status;
+    transferBody = await put.text().catch(() => "");
+  } else {
+    const transfer = await FileSystem.uploadAsync(sessionUrl, archive.localUri, {
+      httpMethod: "PUT", uploadType: FileSystem.FileSystemUploadType.BINARY_CONTENT,
+      headers: { Authorization: "Bearer " + token, "Content-Type": "application/pdf",
+        "Content-Length": String(size), "Content-Range": "bytes 0-" + String(size - 1) + "/" + String(size) },
+    });
+    transferStatus = Number(transfer.status);
+    transferBody = String(transfer.body || "");
   }
-  const uploaded = transfer.body ? (() => { try { return JSON.parse(transfer.body); } catch { return {}; } })() : {};
+  if (transferStatus < 200 || transferStatus >= 300) {
+    throw new Error("Google Drive rejected patient PDF " + archive.fileName + " (HTTP " + transferStatus + ").");
+  }
+  const uploaded = transferBody ? (() => { try { return JSON.parse(transferBody); } catch { return {}; } })() : {};
   const id = String(uploaded.id || existing?.id || "");
   if (!id) throw new Error("Google Drive did not return an ID for patient PDF " + archive.fileName + ".");
   await ensureDriveFileInFolder(id, folderId);
@@ -1594,7 +1619,7 @@ export async function ensurePatientImagePdfOnDrive(patientId: string, onProgress
       String(rootFolder.id),
     );
     const folderId = String(namedFolder.id);
-    const local = await FileSystem.getInfoAsync(archive.localUri);
+    const local = await localPatientPdfInfo(archive.localUri);
     if (!local.exists || Number(local.size || 0) < 8) throw new Error("The patient's local PDF is missing or empty.");
     let remote: any = null;
     if (archive.driveFileId) {
@@ -2027,7 +2052,7 @@ async function downloadPatientImageArchivesFromDrive(backup: any, onProgress?: (
     onProgress?.("No patient PDFs from the latest 48 hours need restoring. Older patient PDFs remain in Google Drive and can be downloaded manually from that patient's record.");
     return;
   }
-  if (!FileSystem.cacheDirectory) {
+  if (Platform.OS !== "web" && !FileSystem.cacheDirectory) {
     onProgress?.("Patient PDFs skipped: temporary phone storage is unavailable. Patient and inventory data can still be restored.");
     return;
   }
@@ -2063,19 +2088,30 @@ async function downloadPatientImageArchivesFromDrive(backup: any, onProgress?: (
         onProgress?.("Skipping missing or invalid patient PDF: " + fileName + ". Other backup data will still restore.");
         continue;
       }
-      const target = FileSystem.cacheDirectory + "ortho-patient-pdf-restore-" + Date.now() + "-" + i + ".pdf";
+      const target = (FileSystem.cacheDirectory || "") + "ortho-patient-pdf-restore-" + Date.now() + "-" + i + ".pdf";
       onProgress?.("Downloading recent patient PDF " + i + "/" + refs.size + ": " + fileName);
       try {
-        const result = await FileSystem.downloadAsync(DRIVE_API + "/" + encodeURIComponent(String(remote.id)) + "?alt=media",
-          target, { headers: { Authorization: "Bearer " + token } });
-        const info = await FileSystem.getInfoAsync(result.uri);
-        if (Number(result.status || 0) < 200 || Number(result.status || 0) >= 300 ||
-            !info.exists || Number(info.size || 0) < 8 || Number(info.size || 0) !== Number(remote.size || 0)) {
-          throw new Error("download was incomplete or size verification failed");
+        if (Platform.OS === "web") {
+          const res = await fetchWithTimeout(DRIVE_API + "/" + encodeURIComponent(String(remote.id)) + "?alt=media",
+            { headers: { Authorization: "Bearer " + token } }, 120000);
+          const bytes = new Uint8Array(await res.arrayBuffer());
+          if (!res.ok || bytes.length < 8 || bytes.length !== Number(remote.size || 0)) {
+            throw new Error("download was incomplete or size verification failed");
+          }
+          const uri = (globalThis as any).URL.createObjectURL(new (globalThis as any).Blob([bytes], { type: "application/pdf" }));
+          downloaded.push({ ref: { ...ref, driveFileId: String(remote.id) }, uri, id: String(remote.id) });
+        } else {
+          const result = await FileSystem.downloadAsync(DRIVE_API + "/" + encodeURIComponent(String(remote.id)) + "?alt=media",
+            target, { headers: { Authorization: "Bearer " + token } });
+          const info = await FileSystem.getInfoAsync(result.uri);
+          if (Number(result.status || 0) < 200 || Number(result.status || 0) >= 300 ||
+              !info.exists || Number(info.size || 0) < 8 || Number(info.size || 0) !== Number(remote.size || 0)) {
+            throw new Error("download was incomplete or size verification failed");
+          }
+          downloaded.push({ ref: { ...ref, driveFileId: String(remote.id) }, uri: result.uri, id: String(remote.id) });
         }
-        downloaded.push({ ref: { ...ref, driveFileId: String(remote.id) }, uri: result.uri, id: String(remote.id) });
       } catch (error: any) {
-        try { await FileSystem.deleteAsync(target, { idempotent: true }); } catch {}
+        if (Platform.OS !== "web") try { await FileSystem.deleteAsync(target, { idempotent: true }); } catch {}
         onProgress?.("Skipping patient PDF " + fileName + ": " + String(error?.message || error) + ". Other backup data will still restore.");
       }
     }
@@ -2092,7 +2128,10 @@ async function downloadPatientImageArchivesFromDrive(backup: any, onProgress?: (
       }
     }
   } finally {
-    for (const item of downloaded) { try { await FileSystem.deleteAsync(item.uri, { idempotent: true }); } catch {} }
+    for (const item of downloaded) {
+      if (Platform.OS === "web") { try { (globalThis as any).URL.revokeObjectURL(item.uri); } catch {} }
+      else try { await FileSystem.deleteAsync(item.uri, { idempotent: true }); } catch {}
+    }
   }
 }
 
@@ -2140,17 +2179,30 @@ export async function downloadPatientImageArchiveForPatient(
       !insideTree) {
     throw new Error("No verified image PDF for this exact patient ID was found. No other patient's images were downloaded.");
   }
-  if (!FileSystem.cacheDirectory) throw new Error("Temporary phone storage is unavailable.");
+  if (Platform.OS !== "web" && !FileSystem.cacheDirectory) throw new Error("Temporary phone storage is unavailable.");
   onProgress?.("Downloading archived images for " + String(patient.name || "this patient") + "…");
-  const target = FileSystem.cacheDirectory + "ortho-patient-pdf-" + Date.now() + ".pdf";
+  const target = (FileSystem.cacheDirectory || "") + "ortho-patient-pdf-" + Date.now() + ".pdf";
   try {
-    const result = await FileSystem.downloadAsync(DRIVE_API + "/" + encodeURIComponent(String(remote.id)) + "?alt=media",
-      target, { headers: { Authorization: "Bearer " + token } });
-    const info = await FileSystem.getInfoAsync(result.uri);
-    if (Number(result.status || 0) < 200 || Number(result.status || 0) >= 300 ||
-        !info.exists || Number(info.size || 0) < 8 || Number(info.size || 0) !== Number(remote.size || 0)) {
-      throw new Error("The patient's PDF download was incomplete. Try again when the connection is stable.");
+    let resultUri = target;
+    if (Platform.OS === "web") {
+      const res = await fetchWithTimeout(DRIVE_API + "/" + encodeURIComponent(String(remote.id)) + "?alt=media",
+        { headers: { Authorization: "Bearer " + token } }, 120000);
+      const bytes = new Uint8Array(await res.arrayBuffer());
+      if (!res.ok || bytes.length < 8 || bytes.length !== Number(remote.size || 0)) {
+        throw new Error("The patient's PDF download was incomplete. Try again when the connection is stable.");
+      }
+      resultUri = (globalThis as any).URL.createObjectURL(new (globalThis as any).Blob([bytes], { type: "application/pdf" }));
+    } else {
+      const result = await FileSystem.downloadAsync(DRIVE_API + "/" + encodeURIComponent(String(remote.id)) + "?alt=media",
+        target, { headers: { Authorization: "Bearer " + token } });
+      const info = await FileSystem.getInfoAsync(result.uri);
+      if (Number(result.status || 0) < 200 || Number(result.status || 0) >= 300 ||
+          !info.exists || Number(info.size || 0) < 8 || Number(info.size || 0) !== Number(remote.size || 0)) {
+        throw new Error("The patient's PDF download was incomplete. Try again when the connection is stable.");
+      }
+      resultUri = result.uri;
     }
+    const result = { uri: resultUri };
     await installPatientImageArchivePdf({
       patientId, patientName: String(patient.name || local?.patientName || "Patient"),
       mrNo: String(patient.mrNo || local?.mrNo || ""), fileName: String(remote.name),
@@ -2174,7 +2226,7 @@ export async function downloadPatientImageArchiveForPatient(
       imageCount: Number(installed.imageCount || 0),
     };
   } finally {
-    await FileSystem.deleteAsync(target, { idempotent: true }).catch(() => {});
+    if (Platform.OS !== "web") await FileSystem.deleteAsync(target, { idempotent: true }).catch(() => {});
   }
 }
 

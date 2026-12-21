@@ -30,7 +30,7 @@ test("outside preview unchanged, version 1.6.6/35",()=>{
   const file=read("frontend/app/patient-file.tsx");
   assert.match(file,/height: paperViewportH, backgroundColor: "#FFFDF4", borderWidth: 1/);
   const app=JSON.parse(read("frontend/app.json")).expo;
-  assert.equal(app.version,"1.6.6"); assert.equal(app.android.versionCode,35);
+  assert.equal(app.version,"1.6.7"); assert.equal(app.android.versionCode,36);
 });
 test("mockup layout: two compact rows + Save Note inside page",()=>{
   const file=read("frontend/app/patient-file.tsx");

@@ -1,3 +1,5 @@
+import { RouteErrorBoundary } from "@/src/components/error-boundary";
+export const ErrorBoundary = RouteErrorBoundary;
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert, Image, Modal, PanResponder, Pressable, ScrollView, Text, TextInput, View, useWindowDimensions,

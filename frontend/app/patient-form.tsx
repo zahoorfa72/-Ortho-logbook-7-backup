@@ -1,3 +1,5 @@
+import { RouteErrorBoundary } from "@/src/components/error-boundary";
+export const ErrorBoundary = RouteErrorBoundary;
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import * as ImagePicker from "expo-image-picker";
@@ -14,7 +16,7 @@ import { detectScreeningStatuses } from "@/src/utils/screening-status";
 import { scanPatientDocuments } from "@/src/utils/document-scanner";
 import { buildPerspectiveWarpHtml } from "@/src/utils/perspective-warp";
 import { recordDiagnosticError } from "@/src/utils/problem-report";
-import { Alert, AppState, Image, InteractionManager, Modal, Pressable, ScrollView, Text, View } from "react-native";
+import { Alert, AppState, Image, InteractionManager, Modal, Platform, Pressable, ScrollView, Text, View } from "react-native";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Ionicons from "@react-native-vector-icons/ionicons";
 import { WebView } from "react-native-webview";
@@ -1554,6 +1556,14 @@ export default function PatientForm() {
         if (Array.isArray(parsed)) importedUris = parsed.filter((x: any) => typeof x === "string");
       } catch {}
       const uri = await createPatientImagePdfFile({ id: patientId, name: p.name, mrNo: p.mrNo }, p.photos, importedUris);
+      if (Platform.OS === "web") {
+        const a = (globalThis as any).document.createElement("a");
+        a.href = uri;
+        a.download = String(p.name || "Patient") + " image PDF.pdf";
+        a.click();
+        toast("Patient image PDF created and downloaded.", "success");
+        return;
+      }
       if (!(await Sharing.isAvailableAsync())) throw new Error("PDF sharing is not available on this device.");
       await Sharing.shareAsync(uri, { mimeType: "application/pdf", UTI: "com.adobe.pdf", dialogTitle: "Save " + String(p.name || "Patient") + " image PDF" });
       toast("Patient image PDF created and verified.", "success");

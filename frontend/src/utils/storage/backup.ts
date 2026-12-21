@@ -4,6 +4,7 @@ import * as ImageManipulator from "expo-image-manipulator";
 import * as SecureStore from "@/src/utils/secure-store";
 import nacl from "tweetnacl";
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import { Platform } from "react-native";
 import { db, initializeDatabase, markInventoryResetDone } from "@/src/db/database";
 import { storage } from "@/src/utils/storage";
 import type { BrandingConfig } from "@/src/theme";
@@ -174,6 +175,17 @@ async function embedPhoto(uri:string, cache?: Map<string,string>, profile: "pati
   const assetRef = assets ? BACKUP_PHOTO_REF_PREFIX + photoSourceSignature({ photo_uri: uri }) : "";
   const cached = cache?.get(cacheKey);
   if (cached) return cached;
+  if (Platform.OS === "web" && /^data:image\//i.test(uri)) {
+    const assets0 = (cache as BackupPhotoCache | undefined)?.assets;
+    if (assets0) {
+      const ref = BACKUP_PHOTO_REF_PREFIX + photoSourceSignature({ photo_uri: uri });
+      if (!assets0.has(ref)) assets0.set(ref, uri);
+      cache?.set(cacheKey, ref);
+      return ref;
+    }
+    cache?.set(cacheKey, uri);
+    return uri;
+  }
   const remember = (value: string) => {
     if (assets) {
       if (!assets.has(assetRef)) assets.set(assetRef, value);
@@ -1136,8 +1148,32 @@ let pendingDeltaCacheText: string | null = null;
 
 type DriveDeltaCache = { baselineKey: string; tables: Record<string, any>; photoSources?: Record<string, string> };
 
+function webIdbDelta(mode: "get" | "put", value?: string): Promise<any> {
+  return new Promise((resolve) => {
+    try {
+      const req = (globalThis as any).indexedDB.open("ortho-web-files", 1);
+      req.onupgradeneeded = () => { try { req.result.createObjectStore("files"); } catch {} };
+      req.onerror = () => resolve(null);
+      req.onsuccess = () => {
+        try {
+          const store = req.result.transaction("files", mode === "put" ? "readwrite" : "readonly").objectStore("files");
+          const op = mode === "put" ? store.put(value, "drive-delta-cache-v1") : store.get("drive-delta-cache-v1");
+          op.onsuccess = () => resolve(op.result ?? null);
+          op.onerror = () => resolve(null);
+        } catch { resolve(null); }
+      };
+    } catch { resolve(null); }
+  });
+}
 async function readDeltaCache(): Promise<DriveDeltaCache | null> {
  try {
+  if (Platform.OS === "web") {
+    const raw = await webIdbDelta("get");
+    if (!raw) return null;
+    const parsed = JSON.parse(String(raw));
+    if (!parsed || typeof parsed.baselineKey !== "string" || !parsed.tables || typeof parsed.tables !== "object") return null;
+    return parsed;
+  }
   if (!DELTA_CACHE_PATH) return null;
   const info = await LegacyFileSystem.getInfoAsync(DELTA_CACHE_PATH);
   if (!info.exists) return null;
@@ -1148,7 +1184,7 @@ async function readDeltaCache(): Promise<DriveDeltaCache | null> {
 }
 
 export async function commitIncrementalSnapshotCache(baselineKey?: string): Promise<void> {
- if (!DELTA_CACHE_PATH) return;
+ if (Platform.OS !== "web" && !DELTA_CACHE_PATH) return;
  let textToSave = pendingDeltaCacheText;
  try {
   if (!textToSave) {
@@ -1164,7 +1200,8 @@ export async function commitIncrementalSnapshotCache(baselineKey?: string): Prom
    parsed.baselineKey = baselineKey;
    textToSave = JSON.stringify(parsed);
   }
-  await LegacyFileSystem.writeAsStringAsync(DELTA_CACHE_PATH, textToSave);
+  if (Platform.OS === "web") await webIdbDelta("put", textToSave);
+  else await LegacyFileSystem.writeAsStringAsync(DELTA_CACHE_PATH, textToSave);
   pendingDeltaCacheText = null;
  } catch (error) {
   // Cache failure is not a backup failure. The next sync safely falls back

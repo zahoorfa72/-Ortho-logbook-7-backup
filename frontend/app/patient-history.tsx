@@ -1,3 +1,5 @@
+import { RouteErrorBoundary } from "@/src/components/error-boundary";
+export const ErrorBoundary = RouteErrorBoundary;
 import { useQuery } from "@tanstack/react-query";
 import { router,useLocalSearchParams } from "expo-router";
 import { ScrollView,Text,View,Pressable } from "react-native";

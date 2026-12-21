@@ -1,8 +1,7 @@
 // Master H2 rebuild loop is blocked in google-drive baseline; do not reseed full tables on open.
-import * as SQLite from "expo-sqlite";
 import * as BackgroundTask from "expo-background-task";
 import * as TaskManager from "expo-task-manager";
-import { AppState, InteractionManager } from "react-native";
+import { AppState, InteractionManager, Platform } from "react-native";
 import {
   backupIncrementalToGoogleDrive,
   getConnectedGoogleAccount,
@@ -11,7 +10,7 @@ import {
 } from "@/src/utils/storage/google-drive";
 import { setDriveSyncState, setDriveSyncRefreshHandler } from "@/src/utils/storage/drive-sync-status";
 import { storage } from "@/src/utils/storage";
-import { db } from "@/src/db/database";
+import { db, addDatabaseChangeListener } from "@/src/db/database";
 
 const DEBOUNCE_MS = 1800;
 const INVENTORY_DEBOUNCE_MS = 1200;
@@ -88,6 +87,7 @@ TaskManager.defineTask(BACKGROUND_SYNC_TASK, async ({ error }) => {
 });
 
 async function registerBackgroundSyncTask() {
+  if (Platform.OS === "web") return; // tab-open timers + foreground resume cover web
   if (backgroundTaskRegistered) return;
   backgroundTaskRegistered = true;
   try {
@@ -422,7 +422,7 @@ export function startAutomaticDriveBackup() {
     await persistPendingTables();
     if (pendingTables.size) scheduleBackup();
   });
-  const subscription = SQLite.addDatabaseChangeListener((event: any) => {
+  const subscription = addDatabaseChangeListener((event: any) => {
     const entityType = String(event?.tableName || "");
     const changedTable = tableMap[entityType];
     if (!changedTable) return;

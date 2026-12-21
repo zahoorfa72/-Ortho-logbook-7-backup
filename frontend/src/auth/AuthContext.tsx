@@ -1,10 +1,9 @@
 import React, { createContext, useContext, useEffect, useState } from "react";
 import { InteractionManager } from "react-native";
-import * as SQLite from "expo-sqlite";
 import * as Crypto from "expo-crypto";
 import { queryClient } from "@/src/query-client";
 import { storage } from "@/src/utils/storage";
-import { db, initializeDatabase } from "@/src/db/database";
+import { db, initializeDatabase, addDatabaseChangeListener } from "@/src/db/database";
 import { linkOrthoLocalAccountToCloud, resumeOrthoCloudSession, signInOrthoCloudUser, logoutOrthoCloudSession } from "@/src/auth/supabase-auth";
 import { supabase, ORTHO_SUPABASE_CONFIGURED } from "@/src/lib/supabase";
 
@@ -107,7 +106,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     // React to actual profile/permission writes instead of polling SQLite every
     // five seconds. This removes constant synchronous database work from the
     // UI thread while keeping permission changes visible immediately.
-    const subscription = SQLite.addDatabaseChangeListener((event: any) => {
+    const subscription = addDatabaseChangeListener((event: any) => {
       if (String(event?.tableName || "") !== "users") return;
       refreshLocalPermissions();
     });

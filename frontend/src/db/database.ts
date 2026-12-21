@@ -2,6 +2,9 @@ import * as SQLite from "expo-sqlite";
 import { HOLD_INVENTORY_RESET } from "@/src/data/hold-inventory-reset";
 
 export const db = SQLite.openDatabaseSync("ortho-logbook.db", { enableChangeListener: true });
+export function addDatabaseChangeListener(listener: (event: { tableName: string }) => void) {
+  return SQLite.addDatabaseChangeListener(listener as any);
+}
 
 function addColumn(table: string, column: string, definition: string) {
   try { db.execSync(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`); } catch {}
