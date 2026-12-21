@@ -591,6 +591,40 @@ export function attachNoteImage(patientId: string, uri: string, user?: DeptUser)
   return ref;
 }
 
+/** Every live note image whose bytes exist on THIS device (payload data
+ * URI or device-local identity map), for re-upload to the Drive
+ * note-images file. Images added before that file existed, or while
+ * Google was disconnected, were never uploaded, so other users could
+ * not see them; opening/saving now heals that. Deleted refs excluded. */
+export function collectLocalNoteImages(patientId: string): { id: string; hash: string; uri: string; addedById: string; addedByName: string; addedByEmail: string; addedAt: string }[] {
+  try {
+    const localMap = getNoteImageLocalMap(patientId);
+    const owners = getNoteImageOwners(patientId);
+    const dead = getNoteImageTombstones(patientId);
+    const isDead = (id: string, hash: string) => dead.some((d) => (id && d.id === id) || (hash && d.hash === hash));
+    const out = new Map<string, any>();
+    for (const page of listUnifiedNotePages(patientId)) {
+      const uris: string[] = Array.isArray(page.payload.imageUris) ? page.payload.imageUris : [];
+      const refs: any[] = Array.isArray(page.payload.imageRefs) ? page.payload.imageRefs : [];
+      uris.forEach((uri, i) => {
+        const ref = refs[i] || {};
+        const id = String(ref.id || ""), hash = String(ref.hash || "");
+        if ((!id && !hash) || isDead(id, hash)) return;
+        const local = (id && localMap[id]) || (hash && localMap[hash]) ||
+          (/^(data:image\/|file:|content:|blob:)/i.test(String(uri || "")) ? String(uri) : "");
+        if (!local) return;
+        const owner = owners[id] || owners[hash] || null;
+        out.set(id ? "id:" + id : "hash:" + hash, {
+          id, hash, uri: local,
+          addedById: owner?.addedById || "", addedByName: owner?.addedByName || "",
+          addedByEmail: owner?.addedByEmail || "", addedAt: owner?.addedAt || "",
+        });
+      });
+    }
+    return [...out.values()];
+  } catch { return []; }
+}
+
 const NOTE_IMAGE_TOMBSTONE_PREFIX = "note_image_tombstones_v1:";
 /** Deleted note-image refs remembered on this device, so the heal below
  * can remove the old patient-photo copy even after the note page no
