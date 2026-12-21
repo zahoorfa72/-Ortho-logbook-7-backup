@@ -2538,6 +2538,17 @@ export async function downloadNoteImagesFromDrive(patientId: string): Promise<No
 async function noteImageDataUri(uri: string): Promise<string> {
   const value = String(uri || "");
   if (/^data:image\//i.test(value)) return value;
+  if (/^blob:/i.test(value)) {
+    // Web picker image not yet converted: read its bytes now, or the
+    // upload silently had nothing and other users never saw it.
+    try {
+      const blob = await (await fetch(value)).blob();
+      const buf = new Uint8Array(await blob.arrayBuffer());
+      let bin = ""; const CH = 0x8000;
+      for (let i = 0; i < buf.length; i += CH) bin += String.fromCharCode(...buf.subarray(i, i + CH));
+      return "data:" + (blob.type || "image/jpeg") + ";base64," + btoa(bin);
+    } catch { return ""; }
+  }
   if (/^(file|content):\/\//i.test(value)) {
     const base64 = await FileSystem.readAsStringAsync(value, { encoding: FileSystem.EncodingType.Base64 });
     const ext = (value.split("?")[0].split(".").pop() || "jpg").toLowerCase();

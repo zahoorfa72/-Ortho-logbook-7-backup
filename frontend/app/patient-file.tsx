@@ -27,7 +27,7 @@ import { REVIEW_QUICK_REPLIES, reviewQuickReplyText, templatesForCategory, templ
 import { ZoomableImageViewer } from "@/src/components/ZoomableImageViewer";
 import {
   activeAdmissionForPatient, addDosage, addLabReport,
-  attachPhotoToPatient, attachNoteImage, separateNoteImagesForPatient, applyDeletedNoteImages, recordNoteImageLocalMap, recordNoteImageOwners, removeNoteImageLocalMap, getNoteImageOwners, dischargePatient, getDeptRecord, getPatientForDepartment,
+  attachPhotoToPatient, attachNoteImage, collectLocalNoteImages, separateNoteImagesForPatient, applyDeletedNoteImages, recordNoteImageLocalMap, recordNoteImageOwners, removeNoteImageLocalMap, getNoteImageOwners, dischargePatient, getDeptRecord, getPatientForDepartment,
   listDeptRecords, listDepartmentUsers, replyReview, requestReview, stopDosage,
   addVitals, addOrder, addTask, addOperation, completeDeptEntry,
   addNotePage, deleteNotePage, deletePatientHistory, transferPatient, updateNotePage, userCanDelete, listUnifiedNotePages, getNoteImageLocalMap, getPatientImageMetaForPatient, type DeptRecord, type DeptUser,
@@ -129,6 +129,14 @@ export default function PatientFileScreen() {
             })));
             if (cleared) { queueOrthoRecordSync("patients", patientId); queueDriveBackupForTable("patients"); }
           }
+          // Heal: note images added before the Drive note-images file
+          // existed (or while Google was disconnected) never uploaded,
+          // so other users could not see them. Upload every local live
+          // note image missing from Drive, exact identity only.
+          const inDrive = new Set(live.flatMap((e) => [e.id, e.hash].filter(Boolean)));
+          const missing = collectLocalNoteImages(patientId).filter((e) =>
+            !(e.id && inDrive.has(e.id)) && !(e.hash && inDrive.has(e.hash)));
+          if (missing.length) await uploadNoteImagesToDrive(patientId, missing).catch(() => {});
           if ((live.length || dead.length) && !cancelled) reload();
         } catch { /* Google not connected yet: note text still opens */ }
         const result = await importPatientImagesFromDrive(patientId, { mode: "auto", user: deptUser as any });
@@ -926,10 +934,14 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
         // Bytes go to the Drive note-images file ONLY (never patient
         // photos/PDF, never Supabase). Deleted note images tombstone
         // there so other users stop seeing them and they never return.
+        // Upload ALL note images with local bytes, not only new ones:
+        // an earlier failed/pre-Drive-file upload left other users
+        // unable to see existing note images.
         const newEntries = entries
-          .filter((entry) => extraImages.includes(entry.uri))
           .map((entry, i) => ({ id: imageRefs[entries.indexOf(entry)]?.id || "", hash: imageRefs[entries.indexOf(entry)]?.hash || "",
-            uri: entry.uri, addedById: user.id, addedByName: user.name, addedByEmail: user.email }));
+            uri: getNoteImageLocalMap(patient.id)[imageRefs[entries.indexOf(entry)]?.id || ""] ||
+              getNoteImageLocalMap(patient.id)[imageRefs[entries.indexOf(entry)]?.hash || ""] || entry.uri,
+            addedById: user.id, addedByName: user.name, addedByEmail: user.email }));
         const deletedEntries = (isNew ? [] : existingRefs
           .filter((ref: any) => ref && (ref.id || ref.hash) &&
             !imageRefs.some((r) => (r.id && r.id === ref.id) || (r.hash && r.hash === ref.hash)))
