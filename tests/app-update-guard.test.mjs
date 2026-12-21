@@ -89,7 +89,12 @@ test("expo-updates installed and configured for manual in-app checks", () => {
   assert.match(PACKAGE_JSON.dependencies["expo-updates"], /^~57\./);
   assert.equal(APP_JSON.expo.updates.checkAutomatically, "NEVER");
   assert.equal(APP_JSON.expo.updates.fallbackToCacheTimeout, 0);
-  assert.deepEqual(APP_JSON.expo.runtimeVersion, { policy: "appVersion" });
+  // Runtime pinned to the installed 1.6.5 APK (2026-12-21): the appVersion
+  // policy made every version bump unreachable by older APKs, so Check for
+  // updates on 1.6.5 phones could never receive 1.6.6+ JS. Bump this string
+  // only together with a native change and a new APK on every phone.
+  assert.equal(APP_JSON.expo.runtimeVersion, "1.6.5");
+  assert.equal(APP_JSON.expo.updates.requestHeaders["expo-channel-name"], "production");
   assert.ok(APP_JSON.expo.plugins.includes("expo-updates"));
   assert.equal(EAS_JSON.build.production.channel, "production");
   assert.equal(EAS_JSON.build.preview.channel, "preview");
