@@ -7,7 +7,6 @@ import * as CameraPermissions from "expo-camera";
 import { CameraView } from "expo-camera";
 import * as ImageManipulator from "expo-image-manipulator";
 import * as Sharing from "expo-sharing";
-import { Asset, requestPermissionsAsync } from "expo-media-library";
 import * as FileSystem from "expo-file-system/legacy";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { recognizeText } from "@/src/utils/ocr";
@@ -61,6 +60,27 @@ import {
   uploadMergedPatientImagePdf,
 } from "@/src/utils/storage/patient-image-download";
 import { fontFamily, fontSize, makeStyles, radius, spacing, useTheme } from "@/src/theme";
+// expo-media-library has no web native module (ExpoMediaLibraryNext):
+// importing it at module load killed the whole patient-form route on web
+// ("Cannot destructure property 'ErrorBoundary' of undefined").
+// Load it only when saving to the gallery on Android/iOS; on web,
+// download the image through the browser instead.
+async function saveImageToDeviceGallery(uri: string): Promise<void> {
+  if (Platform.OS === "web") {
+    const a = document.createElement("a");
+    a.href = uri;
+    a.download = "patient-photo.jpg";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    return;
+  }
+  const MediaLibrary = require("expo-media-library");
+  const permission = await MediaLibrary.requestPermissionsAsync(true, ["photo"]);
+  if (!permission.granted) throw new Error("Photo permission is required to save the picture to your device.");
+  await MediaLibrary.Asset.create(uri);
+}
+
 const LAB_OCR_PIPELINE_VERSION = "row-safe-2026-11-04-v16-qualitative-screening-results";
 const CUSTOM_SCREENING_BOXES_KEY = "ortho_custom_screening_boxes_v1";
 type CustomScreeningBox = { id: string; label: string };
@@ -1360,12 +1380,7 @@ export default function PatientForm() {
         localUri = `${directory}${uniqueTempName("patient-photo-", "jpg")}`;
         await FileSystem.writeAsStringAsync(localUri, match[1], { encoding: FileSystem.EncodingType.Base64 });
       }
-      const permission = await requestPermissionsAsync(true, ["photo"]);
-      if (!permission.granted) {
-        toast("Photo permission is required to save the picture to your device.", "error");
-        return;
-      }
-      await Asset.create(localUri);
+      await saveImageToDeviceGallery(localUri);
       toast("Patient photo saved to your device.", "success");
     } catch (e: any) {
       toast(e?.message || "Could not save the patient photo.", "error");
@@ -1581,8 +1596,6 @@ export default function PatientForm() {
     let saved = 0;
     const temporaryUris: string[] = [];
     try {
-      const permission = await requestPermissionsAsync(true, ["photo"]);
-      if (!permission.granted) throw new Error("Photo permission is required to save patient images to your device.");
       for (let i = 0; i < p.photos.length; i++) {
         let localUri = p.photos[i];
         if (localUri.startsWith("data:image/")) {
@@ -1596,7 +1609,7 @@ export default function PatientForm() {
           temporaryUris.push(localUri);
           await FileSystem.writeAsStringAsync(localUri, match[1], { encoding: FileSystem.EncodingType.Base64 });
         }
-        await Asset.create(localUri);
+        await saveImageToDeviceGallery(localUri);
         saved++;
       }
       toast(saved + " patient image" + (saved === 1 ? "" : "s") + " saved to your device gallery.", "success");

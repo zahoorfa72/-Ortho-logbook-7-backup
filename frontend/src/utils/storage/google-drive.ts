@@ -211,6 +211,15 @@ async function accessToken(): Promise<string> {
   return accessTokenInFlight;
 }
 
+// A cached access token can be expired while GoogleSignin.getTokens()
+// keeps returning it. Clearing the cache first is what forces a fresh
+// token; retrying with accessToken() alone reuses the same dead token
+// and the upload fails with the same token error forever.
+async function freshAccessToken(staleToken?: string): Promise<string> {
+  try { await GoogleSignin.clearCachedAccessToken?.(staleToken); } catch {}
+  return accessToken();
+}
+
 async function fetchWithTimeout(url: string, init: RequestInit = {}, timeoutMs = 30000): Promise<Response> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -258,7 +267,7 @@ async function driveRequest(url: string, init: RequestInit = {}, authRetried = f
     // only the token, renew silently for the same saved account, retry
     // once. A 401 means Drive did not process the request, so retrying
     // even a write cannot duplicate it. No account chooser here.
-    try { await GoogleSignin.clearCachedAccessToken?.(token); } catch {}
+    await freshAccessToken(token);
     return driveRequest(url, init, true);
   }
   if (!response.ok) {
@@ -867,7 +876,9 @@ function queryUploadOffset(sessionUrl: string, token: string, total: number): Pr
   });
 }
 
-async function uploadResumable(sessionUrl: string, token: string, bytes: Uint8Array, onProgress?: (stage: string) => void) {
+async function uploadResumable(sessionUrl: string, initialToken: string, bytes: Uint8Array, onProgress?: (stage: string) => void) {
+  let token = initialToken;
+  let authRefreshed = false;
   let offset = 0;
   let result: any = null;
   let consecutiveFailures = 0;
@@ -879,6 +890,11 @@ async function uploadResumable(sessionUrl: string, token: string, bytes: Uint8Ar
       chunkResult = await uploadChunk(sessionUrl, token, bytes, offset, end, bytes.length);
       consecutiveFailures = 0;
     } catch (error: any) {
+      if (!authRefreshed && /HTTP 401|unauthorized|invalid.*token|token.*expired/i.test(String(error?.message || error || ""))) {
+        authRefreshed = true;
+        token = await freshAccessToken(token);
+        continue;
+      }
       // A timed-out request may still have reached Drive. Ask Drive for its
       // committed byte range instead of blindly restarting or resending data.
       let status: { done: boolean; nextOffset: number; result?: any };
@@ -988,7 +1004,7 @@ async function uploadNativeBackground(
       const detail = String(status.error || "Google Drive background upload failed.");
       if (authRetry < 1 && /HTTP 401|authorization expired|unauthorized/i.test(detail)) {
         onProgress?.("Refreshing Google authorization and resuming the existing upload…");
-        const refreshedToken = await accessToken();
+        const refreshedToken = await freshAccessToken(token);
         return uploadNativeBackground(sessionUrl, refreshedToken, fileUri, totalBytes, onProgress, authRetry + 1, taskLabel);
       }
       throw new Error(detail + " Your local data is unchanged; retry when connected.");
@@ -1048,12 +1064,21 @@ async function verifyUploadedFile(
     return match;
   }
 
-  const response = await driveRequest(`${DRIVE_API}/${encodeURIComponent(fileId)}?fields=id,name,size,modifiedTime,mimeType,trashed`);
-  const file = await response.json();
-  if (!file?.id || file.trashed === true || Number(file.size) !== expectedBytes || file.name !== expectedName) {
-    throw new Error("Google Drive received an incomplete or mismatched backup file. The upload is not marked successful; local data is safe. Retry when connected.");
+  // Drive metadata can lag a just-finished resumable PATCH: an immediate
+  // read may still report the previous file size, which read as
+  // "incomplete or mismatched" even though the upload completed.
+  // Poll briefly for the committed size before declaring failure.
+  let file: any = null;
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const response = await driveRequest(`${DRIVE_API}/${encodeURIComponent(fileId)}?fields=id,name,size,modifiedTime,mimeType,trashed`);
+    file = await response.json();
+    if (file?.id && file.trashed !== true && Number(file.size) === expectedBytes && file.name === expectedName) return file;
+    if (attempt < 5) await new Promise<void>(resolve => setTimeout(resolve, 1000 * (attempt + 1)));
   }
-  return file;
+  throw new Error(
+    "Google Drive received an incomplete or mismatched backup file (expected " + expectedBytes +
+    " bytes, Drive reports " + String(file?.size ?? "unknown") + "). The upload is not marked successful; local data is safe. Retry when connected.",
+  );
 }
 
 async function writeBackupTextInChunks(uri: string, content: string, chunkChars = 64 * 1024): Promise<void> {
@@ -1200,7 +1225,9 @@ async function uploadStagedJsonFile(uri: string, totalBytes: number, existingId?
     } catch (error: any) {
       lastError = error;
       const message = String(error?.message || error || "");
-      if (attempt > 0 || /HTTP 40[013]|permission|invalid_grant|missing the safe large-backup file writer/i.test(message)) throw error;
+      if (/HTTP 401|unauthorized/i.test(message) && attempt === 0) {
+        try { await GoogleSignin.clearCachedAccessToken?.(token); } catch {}
+      } else if (attempt > 0 || /HTTP 40[03]|permission|invalid_grant|missing the safe large-backup file writer/i.test(message)) throw error;
       // A timed-out response can arrive after Drive commits the file. Reuse it
       // only after exact filename and byte-size verification.
       try {
@@ -1535,7 +1562,7 @@ async function uploadPatientPdf(archive: PatientImageArchive, folderId: string, 
   if (!info.exists) throw new Error("Patient PDF is missing: " + archive.fileName);
   const size = Number(info.size || 0);
   if (size < 8) throw new Error("Patient PDF is empty: " + archive.fileName);
-  const token = await accessToken();
+  let token = await freshAccessToken(await accessToken());
   const fields = "id,name,mimeType,size,modifiedTime,parents,appProperties";
   const target = existing?.id
     ? DRIVE_UPLOAD + "/" + encodeURIComponent(String(existing.id)) + "?uploadType=resumable&fields=" + fields
@@ -1595,6 +1622,30 @@ async function uploadPatientPdf(archive: PatientImageArchive, folderId: string, 
     });
     transferStatus = Number(transfer.status);
     transferBody = String(transfer.body || "");
+  }
+  if (transferStatus === 401) {
+    // Token died mid-upload: clear cache, fresh token, retry transfer once
+    // on the same resumable session (no duplicate PDF).
+    token = await freshAccessToken(token);
+    if (Platform.OS === "web") {
+      const bytes = await getPatientArchivePdfBytes(archive.localUri);
+      const put = await fetchWithTimeout(sessionUrl, {
+        method: "PUT",
+        headers: { Authorization: "Bearer " + token, "Content-Type": "application/pdf",
+          "Content-Range": "bytes 0-" + String(size - 1) + "/" + String(size) },
+        body: bytes as any,
+      }, 120000);
+      transferStatus = put.status;
+      transferBody = await put.text().catch(() => "");
+    } else {
+      const transfer = await FileSystem.uploadAsync(sessionUrl, archive.localUri, {
+        httpMethod: "PUT", uploadType: FileSystem.FileSystemUploadType.BINARY_CONTENT,
+        headers: { Authorization: "Bearer " + token, "Content-Type": "application/pdf",
+          "Content-Length": String(size), "Content-Range": "bytes 0-" + String(size - 1) + "/" + String(size) },
+      });
+      transferStatus = Number(transfer.status);
+      transferBody = String(transfer.body || "");
+    }
   }
   if (transferStatus < 200 || transferStatus >= 300) {
     throw new Error("Google Drive rejected patient PDF " + archive.fileName + " (HTTP " + transferStatus + ").");
@@ -2284,7 +2335,7 @@ export async function downloadPatientImageArchiveForPatient(
 }
 
 async function uploadContent(backupText: string, existingId?: string, onProgress?: (stage: string) => void, fileName: string = BACKUP_NAME) {
-  const token = await accessToken();
+  let token = await freshAccessToken(await accessToken());
   // The native uploader receives a file URI, not the backup string. Use it for
   // every payload size so large photo backups avoid TextEncoder's extra full-size
   // allocation and can continue on a foreground service while Android is busy.
@@ -2367,6 +2418,19 @@ async function uploadContent(backupText: string, existingId?: string, onProgress
       }, 30000);
     } catch (error: any) {
       throw new Error("Could not start Google Drive upload session. " + (error?.message || "Check network access and retry."));
+    }
+    if (initResponse.status === 401) {
+      token = await freshAccessToken(token);
+      initResponse = await fetchWithTimeout(target, {
+        method: existingId ? "PATCH" : "POST",
+        headers: {
+          Authorization: "Bearer " + token,
+          "Content-Type": "application/json; charset=UTF-8",
+          "X-Upload-Content-Type": "application/json",
+          "X-Upload-Content-Length": String(totalBytes),
+        },
+        body: JSON.stringify({ name: fileName, mimeType: "application/json" }),
+      }, 30000);
     }
     if (!initResponse.ok) {
       let message = "Google Drive could not start upload (HTTP " + initResponse.status + ").";

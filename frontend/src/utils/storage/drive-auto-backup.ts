@@ -366,6 +366,12 @@ async function runBackup(options: { verifyPatientPdfs?: boolean } = {}): Promise
   }
 }
 
+export async function getGoogleConnectionStatus(): Promise<string | null> {
+  const current = getConnectedGoogleAccount();
+  if (current) return current;
+  try { return await restoreGoogleAccountSilently(); } catch { return null; }
+}
+
 export function triggerAutomaticDriveBackup(tableName: typeof ALL_SYNC_TABLES[number] | "branding" | "appSettings" = "branding") {
   scheduleBackup(tableName);
 }

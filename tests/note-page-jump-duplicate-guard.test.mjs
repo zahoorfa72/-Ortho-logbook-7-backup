@@ -29,5 +29,5 @@ test("stable viewport, fixed header, no keyboard jump",()=>{
 
 test("version 1.6.6/35",()=>{
   const app=JSON.parse(read("frontend/app.json")).expo;
-  assert.equal(app.version,"1.6.8"); assert.equal(app.android.versionCode,37);
+  assert.equal(app.version,"1.6.9"); assert.equal(app.android.versionCode,38);
 });

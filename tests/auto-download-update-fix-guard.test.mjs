@@ -124,8 +124,8 @@ test("update errors: only genuine network failures mention internet", () => {
 
 test("channel embedded for Gradle APK; publish workflow main-only with EXPO_TOKEN", () => {
   const app = JSON.parse(read("frontend/app.json"));
-  assert.equal(app.expo.version,"1.6.8");
-  assert.equal(app.expo.android.versionCode,37);
+  assert.equal(app.expo.version,"1.6.9");
+  assert.equal(app.expo.android.versionCode,38);
   assert.equal(app.expo.updates.checkAutomatically, "NEVER");
   assert.deepEqual(app.expo.updates.requestHeaders, { "expo-channel-name": "production" });
 
@@ -158,10 +158,10 @@ test("channel embedded for Gradle APK; publish workflow main-only with EXPO_TOKE
 test("pills reset below header, still movable with saved position", () => {
   const sync = read("frontend/src/components/supabase-sync-status.tsx");
   const drive = read("frontend/src/utils/storage/drive-sync-status.tsx");
-  assert.match(sync, /ortho_sync_pill_position_v2/);
+  assert.match(sync, /ortho_sync_pill_position_v3/);
   assert.match(sync, /y: insets\.top \+ 54/);
-  assert.match(drive, /ortho_drive_pill_position_v2/);
-  assert.match(drive, /y: insets\.top \+ 54/);
+  assert.match(drive, /ortho_drive_pill_position_v3/);
+  assert.match(drive, /y: insets\.top \+ 94/);
   const pill = read("frontend/src/components/movable-overlay-pill.tsx");
   assert.match(pill, /AsyncStorage\.setItem\(storageKey/);
 });

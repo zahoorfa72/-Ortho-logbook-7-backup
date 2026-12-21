@@ -210,7 +210,7 @@ export function SupabaseSyncStatus() {
 
   return (
     <MovableOverlayPill
-      storageKey="ortho_sync_pill_position_v2"
+      storageKey="ortho_sync_pill_position_v3"
       defaultPosition={{ x: Math.max(8, width - 178), y: insets.top + 54 }}
       onTap={() => { void refresh(); void checkConnection(); }}
       style={{
