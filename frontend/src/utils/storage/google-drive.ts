@@ -1424,28 +1424,93 @@ async function getOrCreatePatientImagePdfFolder(): Promise<any> {
   return created;
 }
 
-/** Subfolder under Patient Image PDFs named with the patient name (and MR when present). */
-async function getOrCreatePatientNamedPdfFolder(patientName: string, mrNo: string, parentFolderId: string): Promise<any> {
+/** Subfolder under Patient Image PDFs named with the patient name (and MR when present).
+ *  One patient = ONE folder, forever: the folder is tagged with the patient
+ *  ID (appProperties.orthoPatientId) and found by that ID first, so editing
+ *  the patient name/MR renames the same folder instead of creating another
+ *  one. Exact-name duplicate folders left by older builds are healed: their
+ *  PDFs move into the canonical folder and the empty duplicates are trashed. */
+async function listPatientPdfFolders(parentFolderId: string, query: string): Promise<any[]> {
+  const q = encodeURIComponent(
+    "'" + escapeDriveQuery(parentFolderId) + "' in parents and " + query +
+    " and mimeType = '" + DRIVE_FOLDER_MIME + "' and trashed = false"
+  );
+  const listed = await driveRequest(DRIVE_API + "?q=" + q +
+    "&spaces=drive&pageSize=50&orderBy=createdTime&includeItemsFromAllDrives=true&supportsAllDrives=true&fields=files(id,name,mimeType,parents,appProperties,createdTime)");
+  const data = await listed.json();
+  return Array.isArray(data?.files)
+    ? data.files.filter((f: any) => f?.id && f.mimeType === DRIVE_FOLDER_MIME)
+    : [];
+}
+async function healDuplicatePatientPdfFolders(canonicalId: string, extras: any[]): Promise<void> {
+  for (const extra of extras) {
+    if (!extra?.id || String(extra.id) === String(canonicalId)) continue;
+    try {
+      const q = encodeURIComponent("'" + escapeDriveQuery(String(extra.id)) + "' in parents and trashed = false");
+      const listed = await driveRequest(DRIVE_API + "?q=" + q +
+        "&spaces=drive&pageSize=100&includeItemsFromAllDrives=true&supportsAllDrives=true&fields=files(id,name,mimeType,parents)");
+      const data = await listed.json();
+      const children = Array.isArray(data?.files) ? data.files.filter((f: any) => f?.id) : [];
+      let movedAll = true;
+      for (const child of children) {
+        try { await ensureDriveFileInFolder(String(child.id), String(canonicalId)); }
+        catch { movedAll = false; }
+      }
+      // Only trash the duplicate folder once it is empty — never lose a PDF.
+      if (movedAll) {
+        await driveRequest(DRIVE_API + "/" + encodeURIComponent(String(extra.id)) + "?supportsAllDrives=true",
+          { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ trashed: true }) })
+          .catch(() => {});
+      }
+    } catch { /* healing is best-effort; the canonical folder still works */ }
+  }
+}
+async function getOrCreatePatientNamedPdfFolder(patientName: string, mrNo: string, parentFolderId: string, patientId?: string): Promise<any> {
   const safe = (value: string) => String(value || "")
     .replace(/[\\/:*?"<>|]/g, " ")
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, 80) || "Patient";
   const folderName = safe(patientName) + (mrNo ? " - MR-" + safe(mrNo) : "");
-  const q = encodeURIComponent(
-    "'" + escapeDriveQuery(parentFolderId) + "' in parents and name = '" + escapeDriveQuery(folderName) +
-    "' and mimeType = '" + DRIVE_FOLDER_MIME + "' and trashed = false"
-  );
-  const listed = await driveRequest(DRIVE_API + "?q=" + q + "&spaces=drive&pageSize=5&fields=files(id,name,mimeType,parents)");
-  const data = await listed.json();
-  const hit = Array.isArray(data?.files) ? data.files.find((f: any) => f?.id && f.mimeType === DRIVE_FOLDER_MIME) : null;
-  if (hit?.id) return hit;
-  const response = await driveRequest(DRIVE_API + "?fields=id,name,mimeType,parents", {
+  const pid = String(patientId || "").trim().slice(0, 100);
+  let candidates: any[] = [];
+  if (pid) {
+    candidates = await listPatientPdfFolders(parentFolderId,
+      "appProperties has { key='orthoPatientId' and value='" + escapeDriveQuery(pid) + "' }");
+  }
+  if (!candidates.length) {
+    candidates = await listPatientPdfFolders(parentFolderId,
+      "name = '" + escapeDriveQuery(folderName) + "'");
+    // Never adopt a folder already tagged for a different patient.
+    candidates = candidates.filter((f: any) => {
+      const owner = String(f.appProperties?.orthoPatientId || "");
+      return !owner || !pid || owner === pid;
+    });
+  }
+  if (candidates.length) {
+    const canonical = candidates[0];
+    await healDuplicatePatientPdfFolders(String(canonical.id), candidates.slice(1));
+    // Rename + tag the SAME folder when the name/MR changed; no new folder.
+    if (String(canonical.name || "") !== folderName ||
+        (pid && String(canonical.appProperties?.orthoPatientId || "") !== pid)) {
+      try {
+        const renamed = await driveRequest(
+          DRIVE_API + "/" + encodeURIComponent(String(canonical.id)) + "?supportsAllDrives=true&fields=id,name,mimeType,parents,appProperties",
+          { method: "PATCH", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ name: folderName, appProperties: pid ? { orthoPatientId: pid } : undefined }) });
+        const updated = await renamed.json();
+        if (updated?.id) return updated;
+      } catch { /* keep using the existing folder even if rename fails */ }
+    }
+    return canonical;
+  }
+  const response = await driveRequest(DRIVE_API + "?fields=id,name,mimeType,parents,appProperties", {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       name: folderName,
       mimeType: DRIVE_FOLDER_MIME,
       parents: [parentFolderId],
+      appProperties: pid ? { orthoPatientId: pid } : undefined,
     }),
   });
   const created = await response.json();
@@ -1706,6 +1771,7 @@ export async function ensurePatientImagePdfOnDrive(patientId: string, onProgress
       String(archive.patientName || "Patient"),
       String(archive.mrNo || ""),
       String(rootFolder.id),
+      String(archive.patientId || ""),
     );
     const folderId = String(namedFolder.id);
     const local = await localPatientPdfInfo(archive.localUri);
@@ -1754,13 +1820,13 @@ export async function ensurePatientImagePdfOnDrive(patientId: string, onProgress
         String(remote.appProperties?.orthoPatientId || "") === archive.patientId &&
         String(remote.appProperties?.orthoSourceStamp || "") === archive.sourceStamp) {
       await ensureDriveFileInFolder(String(remote.id), folderId);
-      await setPatientImageArchiveDriveState(archive.fileName, archive.sourceStamp, String(remote.id));
+      await setPatientImageArchiveDriveState(archive.fileName, archive.sourceStamp, String(remote.id), archive.patientId);
       return { fileId: String(remote.id), fileName: archive.fileName, url: "https://drive.google.com/file/d/" + encodeURIComponent(String(remote.id)) + "/view" };
     }
     onProgress?.("Uploading this patient's PDF to Google Drive…");
     try { setDriveSyncState({ phase: "uploading", updates: 1, source: "pdf", message: "Backing up patient PDF: " + String(archive.patientName || "patient") }); } catch {}
     const verified = await uploadPatientPdf(archive, folderId, remote);
-    await setPatientImageArchiveDriveState(archive.fileName, archive.sourceStamp, String(verified.id));
+    await setPatientImageArchiveDriveState(archive.fileName, archive.sourceStamp, String(verified.id), archive.patientId);
     try { setDriveSyncState({ phase: "success", updates: 0, source: "pdf", message: "Patient PDF updated in Drive · " + String(archive.patientName || "patient") }); } catch {}
     return { fileId: String(verified.id), fileName: archive.fileName, url: "https://drive.google.com/file/d/" + encodeURIComponent(String(verified.id)) + "/view" };
   }, onProgress);
@@ -1852,10 +1918,10 @@ export async function uploadPatientImageArchivesToDrive(
       onProgress?.("Patient PDFs unchanged; the main backup can continue.");
       return;
     }
-    let folderId = "";
+    let rootFolderId = "";
     try {
       const folder = await getOrCreatePatientImagePdfFolder();
-      folderId = String(folder.id);
+      rootFolderId = String(folder.id);
     } catch (error: any) {
       // A network/auth failure is not proof that the remote file was deleted.
       // Preserve last-known-good metadata; changed source stamps are already
@@ -1868,6 +1934,17 @@ export async function uploadPatientImageArchivesToDrive(
       const archive = archives[i];
       try {
         onProgress?.("Checking patient image PDF " + (i + 1) + "/" + archives.length + ": " + archive.patientName);
+        // Same ONE named folder the patient-save path uses. Uploading the
+        // backup pass into the root folder while patient save used the
+        // named folder made the two paths fight: loose root PDFs, moved
+        // files and duplicate folders on every modify.
+        const namedFolder = await getOrCreatePatientNamedPdfFolder(
+          String(archive.patientName || "Patient"),
+          String(archive.mrNo || ""),
+          rootFolderId,
+          String(archive.patientId || ""),
+        );
+        const folderId = String(namedFolder.id);
         let remote: any = null;
         if (archive.driveFileId) {
           try {
@@ -1877,7 +1954,8 @@ export async function uploadPatientImageArchivesToDrive(
         }
         if (!remote) remote = await findPatientPdfByPatientId(archive.patientId);
         if (!remote) remote = await findPatientPdfInFolder(archive.fileName, folderId);
-        if (!remote) remote = await findPatientPdfByIdSuffix(archive.patientId, folderId);
+        if (!remote) remote = await findPatientPdfInFolder(archive.fileName, rootFolderId);
+        if (!remote) remote = await findPatientPdfByIdSuffix(archive.patientId, rootFolderId);
         const local = archive.localUri ? await FileSystem.getInfoAsync(archive.localUri) : null;
         const localExists = !!local?.exists && Number(local?.size || 0) >= 8;
         const remoteMatchesArchive = !!remote &&
@@ -1886,14 +1964,14 @@ export async function uploadPatientImageArchivesToDrive(
           String(remote.appProperties?.orthoPatientId || "") === archive.patientId;
         if (remoteMatchesArchive && (!localExists || Number(remote.size || 0) === Number(local?.size || 0))) {
           await ensureDriveFileInFolder(String(remote.id), folderId);
-          await setPatientImageArchiveDriveState(archive.fileName, archive.sourceStamp, String(remote.id));
+          await setPatientImageArchiveDriveState(archive.fileName, archive.sourceStamp, String(remote.id), archive.patientId);
           continue;
         }
         if (!localExists) {
           // Clear the cached remote-confirmation flag. The following master
           // export will then embed available local patient photos instead of
           // writing a manifest reference to a Drive file that was not verified.
-          await setPatientImageArchiveDriveState(archive.fileName, archive.sourceStamp, "");
+          await setPatientImageArchiveDriveState(archive.fileName, archive.sourceStamp, "", archive.patientId);
           onProgress?.("Patient PDF not verified on Drive and no local PDF is available to upload: " + archive.fileName + ". The main patient data backup will continue.");
           continue;
         }
@@ -1906,7 +1984,7 @@ export async function uploadPatientImageArchivesToDrive(
         }
         onProgress?.("Uploading patient PDF " + (i + 1) + "/" + archives.length + ": " + archive.fileName);
         const verified = await uploadPatientPdf(archive, folderId, remote);
-        await setPatientImageArchiveDriveState(archive.fileName, archive.sourceStamp, String(verified.id));
+        await setPatientImageArchiveDriveState(archive.fileName, archive.sourceStamp, String(verified.id), archive.patientId);
       } catch (error: any) {
         // A failed request may be temporary; do not treat it as proof the old
         // remote file disappeared. New photo stamps still cannot enter the
@@ -1921,6 +1999,15 @@ export async function uploadPatientImageArchivesToDrive(
 let pendingPatientPdfRetry: Promise<number> | null = null;
 
 /** Counts patient PDFs whose local image archive has not been confirmed on Drive. */
+/** Patient IDs whose image PDF is not yet confirmed on Drive (card badge). */
+export async function getPendingPatientPdfPatientIds(): Promise<string[]> {
+  const archives = await getLocalPatientImageArchives();
+  return archives.filter((archive) =>
+    Number(archive.imageCount || 0) > 0 &&
+    (!archive.driveFileId || String(archive.driveSourceStamp || "") !== String(archive.sourceStamp || ""))
+  ).map((archive) => String(archive.patientId));
+}
+
 export async function getPendingPatientImagePdfUploadCount(): Promise<number> {
   const archives = await getLocalPatientImageArchives();
   return archives.filter((archive) =>
