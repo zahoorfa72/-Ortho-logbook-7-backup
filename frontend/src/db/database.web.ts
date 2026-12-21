@@ -24,12 +24,16 @@ export function addDatabaseChangeListener(listener: (event: { tableName: string 
   __changeListeners.add(listener);
   return { remove: () => { __changeListeners.delete(listener); } };
 }
+let __txTables: Set<string> | null = null;
 function __emitChanges(sql: string) {
-  if (!__changeListeners.size) return;
   const tables = new Set<string>();
   const re = /\b(?:insert(?:\s+or\s+\w+)?\s+into|replace\s+into|update(?:\s+or\s+\w+)?|delete\s+from)\s+["'`\[]?([a-zA-Z_][a-zA-Z0-9_]*)/gi;
   let m: any;
   while ((m = re.exec(String(sql || "")))) tables.add(String(m[1]).toLowerCase());
+  // Inside a transaction, collect tables and emit once after COMMIT:
+  // emitting never happened for transactional writes, so note saves in a
+  // transaction never queued the Drive backup on web.
+  if (__txTables) { tables.forEach((t) => __txTables!.add(t)); return; }
   for (const tableName of tables) {
     for (const listener of Array.from(__changeListeners)) {
       try { listener({ tableName }); } catch {}
@@ -45,9 +49,19 @@ export const db = {
     return { changes: __rawDb().getRowsModified?.() ?? 0, lastInsertRowId: 0 };
   },
   withTransactionSync(fn: () => any) {
+    const outer = __txTables;
+    if (!outer) __txTables = new Set<string>();
     __rawDb().exec("BEGIN");
-    try { const r = fn(); __rawDb().exec("COMMIT"); __persist(); return r; }
-    catch (e) { try { __rawDb().exec("ROLLBACK"); } catch {} throw e; }
+    try {
+      const r = fn(); __rawDb().exec("COMMIT"); __persist();
+      if (!outer) { const tables = __txTables; __txTables = null; tables?.forEach((tableName) => {
+        for (const listener of Array.from(__changeListeners)) { try { listener({ tableName }); } catch {} }
+      }); }
+      return r;
+    } catch (e) {
+      if (!outer) __txTables = null;
+      try { __rawDb().exec("ROLLBACK"); } catch {} throw e;
+    }
   },
 } as any;
 

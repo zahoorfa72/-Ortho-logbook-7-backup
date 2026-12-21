@@ -142,6 +142,12 @@ async function loadPendingTables() {
   await pendingTablesLoadPromise;
 }
 
+/** Explicitly queue a Drive backup for a table (note save/delete). */
+export function queueDriveBackupForTable(tableName: string) {
+  const mapped = tableMap[tableName] || tableName;
+  void loadPendingTables().then(() => scheduleBackup(mapped));
+}
+
 function scheduleBackup(tableName?: string) {
   if (disposed) return;
   // A bulk write fires the change listener once per row. Persisting the

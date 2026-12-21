@@ -21,6 +21,8 @@ function loadSpeechModule(): any | null {
     if (!Recognition) return null;
     const listeners: Record<string, ((e: any) => void)[]> = {};
     let recognition: any = null;
+    let wantListening = false;
+    let lastLang = "en-PK";
     const emit = (name: string, event: any) => (listeners[name] || []).forEach((fn) => { try { fn(event); } catch {} });
     return {
       isAvailable: () => true,
@@ -29,6 +31,8 @@ function loadSpeechModule(): any | null {
         return { remove: () => { listeners[name] = (listeners[name] || []).filter((f) => f !== fn); } };
       },
       start: (lang: string) => {
+        wantListening = true;
+        lastLang = lang || "en-PK";
         recognition = new Recognition();
         recognition.lang = lang || "en-PK";
         recognition.interimResults = true;
@@ -44,12 +48,27 @@ function loadSpeechModule(): any | null {
           }
           if (interim) emit("result", { isFinal: false, results: [{ transcript: interim }] });
         };
-        recognition.onerror = (event: any) => emit("error", { error: String(event?.error || "unknown") });
-        recognition.onend = () => emit("end", {});
+        recognition.onerror = (event: any) => {
+          const code = String(event?.error || "unknown");
+          // no-speech is a pause, not a stop: onend restarts below.
+          if (code !== "no-speech") wantListening = false;
+          emit("error", { error: code });
+        };
+        recognition.onend = () => {
+          // Chrome ends recognition on every pause even continuous=true.
+          // Restart until the user taps stop, so the under-page mic and
+          // inside mic keep hearing instead of dying on first pause.
+          if (wantListening) {
+            try { recognition.start(); return; } catch {}
+            setTimeout(() => { if (wantListening) { try { recognition.start(); } catch { emit("end", {}); } } }, 250);
+            return;
+          }
+          emit("end", {});
+        };
         recognition.start();
       },
-      stop: () => { try { recognition?.stop(); } catch {} },
-      abort: () => { try { recognition?.abort(); } catch {} },
+      stop: () => { wantListening = false; try { recognition?.stop(); } catch {} },
+      abort: () => { wantListening = false; try { recognition?.abort(); } catch {} },
     };
   }
   try {
@@ -78,6 +97,7 @@ export function VoiceNoteButton({ onLive, onFinal, onStart, language: languagePr
   const [note, setNote] = useState("");
   const [review, setReview] = useState<{ original: string; english: string } | null>(null);
   const spokenRef = useRef("");
+  const interimRef = useRef("");
   const moduleRef = useRef<any | null>(undefined);
   const subsRef = useRef<{ remove: () => void }[]>([]);
   const languageRef = useRef(language); languageRef.current = language;
@@ -89,7 +109,7 @@ export function VoiceNoteButton({ onLive, onFinal, onStart, language: languagePr
 
   const finish = () => {
     setListening(false); setLevel(0); cleanup();
-    const transcript = spokenRef.current.trim();
+    const transcript = (spokenRef.current.trim() || interimRef.current.trim());
     if (!transcript) { cbRef.current.onLive(""); return; }
     if (languageRef.current === "english") { cbRef.current.onFinal(transcript); return; }
     const t = translateMedicalTranscript(transcript, languageRef.current);
@@ -120,7 +140,7 @@ export function VoiceNoteButton({ onLive, onFinal, onStart, language: languagePr
     setNote(picked.fallback && langId === "sindhi"
       ? "Sindhi not supported on this phone — Urdu voice used, check English after stop."
       : "");
-    spokenRef.current = ""; setReview(null);
+    spokenRef.current = ""; interimRef.current = ""; setReview(null);
     cbRef.current.onStart?.();
     subsRef.current.push(speech.addListener("result", (event: any) => {
       const transcript = String(event?.results?.[0]?.transcript || "").trim();
@@ -129,7 +149,8 @@ export function VoiceNoteButton({ onLive, onFinal, onStart, language: languagePr
         spokenRef.current = spokenRef.current ? `${spokenRef.current} ${transcript}` : transcript;
         cbRef.current.onLive(spokenRef.current);
       } else {
-        cbRef.current.onLive(spokenRef.current ? `${spokenRef.current} ${transcript}` : transcript);
+        interimRef.current = spokenRef.current ? `${spokenRef.current} ${transcript}` : transcript;
+        cbRef.current.onLive(interimRef.current);
       }
     }));
     subsRef.current.push(speech.addListener("volumechange", (event: any) => setLevel(voiceLevel01(event?.value))));

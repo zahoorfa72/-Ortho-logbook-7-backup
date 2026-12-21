@@ -39,6 +39,7 @@ import {
   uploadMergedPatientImagePdf,
 } from "@/src/utils/storage/patient-image-download";
 import { getConnectedGoogleAccount } from "@/src/utils/storage/google-drive";
+import { queueDriveBackupForTable } from "@/src/utils/storage/drive-auto-backup";
 
 const SECTIONS = ["Overview", "Timeline", "Vitals", "Pre-op", "Post-op", "Follow-up", "Labs", "Notes", "Reviews", "Dosage", "Orders", "Operations", "DC Card"] as const;
 type Section = (typeof SECTIONS)[number];
@@ -806,7 +807,8 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
         void uploadMergedPatientImagePdf(patient.id).catch((e: any) =>
           toast("Note image saved on this phone. Drive PDF upload is waiting: " + String(e?.message || e), "info"));
       }
-      toast("Note page saved.", "success"); setFullOpen(false);
+      queueDriveBackupForTable("dept_records");
+      toast("Note page saved. Drive backup queued.", "success"); setFullOpen(false);
       setExtraImages([]); setDeletedImages([]); setMode("read");
       if (isNew) { setPen([]); penRef.current = []; resetHandwritingAdjust(); setDraft(""); setStartLine(0); setSelectedLine(0); setTypeStyle("letters"); setNextFollowUpDate(""); basePenRef.current = []; }
       else { if (typeStyle === "hand") setDraft(""); basePenRef.current = flushedPen; }
@@ -891,7 +893,7 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
         <ScrollView ref={paperScrollRef} testID="note-page-paper-scroll" nestedScrollEnabled
           style={Platform.OS === "web" && (mode === "pen" || mode === "eraser") ? ({ touchAction: "none" } as any) : undefined}
           scrollEnabled={mode !== "pen" && mode !== "eraser"} showsVerticalScrollIndicator={false}
-          contentContainerStyle={fullOpen ? { paddingBottom: insideOverlayH } : undefined}
+          contentContainerStyle={undefined}
           keyboardShouldPersistTaps="handled">
           <View ref={paperRef} onLayout={measurePaper} testID="note-page-paper"
             style={{ height: pageH, width: pageW, backgroundColor: "#FFFDF4",
@@ -920,7 +922,7 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
                 below is the only copy (no duplicate box under the page);
                 when not typing, this paper text is the only copy. */}
             {typeStyle === "letters" && !!draft && mode !== "type" && (
-              <Text pointerEvents="none" testID="note-page-typed-letters" style={{ position: "absolute", left: 42, top: startLine * lineH + 3, right: 10, fontSize: 17, lineHeight: lineH, color: "#1E2A22" }}>{draft}</Text>
+              <Text pointerEvents="none" testID="note-page-typed-letters" style={{ position: "absolute", left: 42, top: startLine * lineH + 3, right: 10, fontSize: 15, lineHeight: lineH, color: "#1E2A22" }}>{draft}</Text>
             )}
             {editable && mode === "type" && (
               <TextInput ref={typeInputRef} value={draft} onChangeText={onDraftChange} autoFocus={fullOpen} multiline
@@ -928,11 +930,17 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
                 placeholder={typeStyle === "hand" ? "Type here — becomes handwriting…" : "Type letters here…"}
                 placeholderTextColor="#8A978C" returnKeyType="done" onSubmitEditing={finishTyping}
                 textAlignVertical="top" underlineColorAndroid="transparent"
-                style={{ position: "absolute", left: 42, top: startLine * lineH + 3, right: 10,
+                style={{ position: "absolute", left: 42, top: startLine * lineH + 3, width: Math.max(120, pageW - 52),
                   height: Math.max(lineH, (contentLines - startLine) * lineH), padding: 0, margin: 0,
-                  fontSize: 17, lineHeight: lineH, includeFontPadding: false,
+                  fontSize: 15, lineHeight: lineH, includeFontPadding: false,
                   color: typeStyle === "hand" ? "transparent" : "#1E2A22",
-                  backgroundColor: "transparent" }} />
+                  backgroundColor: "transparent", borderWidth: 0,
+                  // Web textarea defaults (dark box, huge text, no wrap on
+                  // the ruled line) must never show: small letters on the
+                  // selected line, wrapping inside the paper width.
+                  ...(Platform.OS === "web" ? ({ outlineStyle: "none", resize: "none", overflow: "hidden",
+                    whiteSpace: "pre-wrap", wordBreak: "break-word", caretColor: "#2F5D46",
+                    WebkitAppearance: "none", appearance: "none" } as any) : {}) }} />
             )}
             {!pen.length && !draft && mode !== "type" && (
               <Text pointerEvents="none" style={{ position: "absolute", left: 42, top: selectedLine * lineH + 4, color: "#8A978C", fontSize: 15 }}>
@@ -949,7 +957,7 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
       <View testID={fullOpen ? "note-inside-overlay" : undefined}
         onLayout={fullOpen ? (e) => { const h = e.nativeEvent.layout.height; if (Math.abs(h - insideOverlayH) > 2) setInsideOverlayH(h); } : undefined}
         style={fullOpen
-          ? { position: "absolute", left: 0, right: 0, bottom: 0, gap: 6, maxHeight: "55%",
+          ? { flexShrink: 0, gap: 6, maxHeight: "55%",
               backgroundColor: "#FFFDF4", borderTopWidth: 1, borderTopColor: "#D8DEC9",
               paddingHorizontal: 10, paddingTop: 6, paddingBottom: 6 }
           : { gap: spacing.sm }}>
@@ -1086,7 +1094,7 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
                 onPress={() => Alert.alert("Delete note page?", "This note page will be deleted.", [
                   { text: "Cancel", style: "cancel" },
                   { text: "Delete", style: "destructive", onPress: () => {
-                    try { deleteNotePage(page.id, user); toast("Note page deleted.", "success"); setFullOpen(false); onChanged(); }
+                    try { deleteNotePage(page.id, user); queueDriveBackupForTable("dept_records"); toast("Note page deleted. Drive backup queued.", "success"); setFullOpen(false); onChanged(); }
                     catch (e: any) { toast(String(e?.message || "Delete failed."), "error"); }
                   } },
                 ])}>
@@ -1189,7 +1197,7 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
           onPress={() => Alert.alert("Delete note page?", "This note page will be deleted.", [
             { text: "Cancel", style: "cancel" },
             { text: "Delete", style: "destructive", onPress: () => {
-              try { deleteNotePage(page.id, user); toast("Note page deleted.", "success"); onChanged(); }
+              try { deleteNotePage(page.id, user); queueDriveBackupForTable("dept_records"); toast("Note page deleted. Drive backup queued.", "success"); onChanged(); }
               catch (e: any) { toast(String(e?.message || "Delete failed."), "error"); }
             } },
           ])}>
@@ -1207,7 +1215,8 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
           the status bar and keyboard cannot push the page up/down.
           Android resize shrinks this view once; paper flexes inside. */}
       <View testID="note-page-fullscreen"
-        style={{ flex: 1, backgroundColor: "#FFFDF4", paddingTop: insets.top, paddingBottom: insets.bottom }}>
+        style={{ flex: 1, backgroundColor: "#FFFDF4", paddingTop: insets.top, paddingBottom: insets.bottom,
+          ...(Platform.OS === "web" ? ({ height: "100dvh", maxHeight: "100dvh" } as any) : {}) }}>
         {editor}
       </View>
     </Modal>
