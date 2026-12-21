@@ -7,9 +7,9 @@ const app = JSON.parse(read("frontend/app.json")).expo;
 const eas = JSON.parse(read("frontend/eas.json"));
 
 test("iOS version/buildNumber in sync, permissions declared", () => {
-  assert.equal(app.version, "1.6.5");
-  assert.equal(app.android.versionCode, 34);
-  assert.equal(app.ios.buildNumber, "34");
+  assert.equal(app.version, "1.6.6");
+  assert.equal(app.android.versionCode, 35);
+  assert.equal(app.ios.buildNumber, "35");
   assert.equal(app.ios.bundleIdentifier, "com.orthologbook.com");
   const plist = app.ios.infoPlist;
   for (const key of [
