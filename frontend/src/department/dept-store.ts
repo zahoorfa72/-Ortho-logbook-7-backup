@@ -16,6 +16,7 @@ import {
   parsePatientImageMeta,
   serializePatientImageMeta,
   separateNoteImagesFromPhotos,
+  type DeletedNoteImageRef,
   type NoteImageRef,
   type PatientImageMeta,
 } from "@/src/utils/patient-image-policy";
@@ -590,10 +591,38 @@ export function attachNoteImage(patientId: string, uri: string, user?: DeptUser)
   return ref;
 }
 
+const NOTE_IMAGE_TOMBSTONE_PREFIX = "note_image_tombstones_v1:";
+/** Deleted note-image refs remembered on this device, so the heal below
+ * can remove the old patient-photo copy even after the note page no
+ * longer references the image (delete-from-note left it in Edit Patient). */
+export function getNoteImageTombstones(patientId: string): DeletedNoteImageRef[] {
+  try {
+    initializeDatabase();
+    const row = db.getFirstSync<any>("SELECT value FROM app_meta WHERE key=? LIMIT 1",
+      [NOTE_IMAGE_TOMBSTONE_PREFIX + patientId]);
+    const parsed = row?.value ? JSON.parse(String(row.value)) : [];
+    return Array.isArray(parsed) ? parsed.filter((r: any) => r && (r.id || r.hash)) : [];
+  } catch { return []; }
+}
+export function recordNoteImageTombstones(patientId: string, refs: DeletedNoteImageRef[]) {
+  try {
+    if (!patientId || !refs.length) return;
+    initializeDatabase();
+    const map = new Map<string, DeletedNoteImageRef>();
+    for (const ref of [...getNoteImageTombstones(patientId), ...refs]) {
+      if (!ref || (!ref.id && !ref.hash)) continue;
+      map.set(ref.id ? "id:" + ref.id : "hash:" + ref.hash, { ...ref });
+    }
+    db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES(?,?)",
+      [NOTE_IMAGE_TOMBSTONE_PREFIX + patientId, JSON.stringify([...map.values()])]);
+  } catch {}
+}
+
 /** Heal note images older builds also put in patient photos. Returns the
- * removed entries (uri + owner) so the caller can upload them to the
- * Drive note-images file and sync the patient row. */
-export function separateNoteImagesForPatient(patientId: string): { uri: string; ref: NoteImageRef; owner: NoteImageOwner | null }[] {
+ * removed entries (uri + owner) so the caller can upload live ones to
+ * the Drive note-images file and sync the patient row. Entries with
+ * deleted=true were deleted from the note: never upload them live. */
+export function separateNoteImagesForPatient(patientId: string): { uri: string; ref: NoteImageRef; owner: NoteImageOwner | null; deleted?: boolean }[] {
   try {
     initializeDatabase();
     const refs: NoteImageRef[] = [];
@@ -606,7 +635,12 @@ export function separateNoteImagesForPatient(patientId: string): { uri: string; 
         if (typeof uri === "string" && uri) uris.push(uri);
       }
     }
-    if (!refs.length && !uris.length) return [];
+    // Note-owner refs are exact note-image identity too (recorded at
+    // attach / Drive download), even if the page payload lost its refs.
+    for (const owner of Object.values(getNoteImageOwners(patientId))) {
+      if (owner.id || owner.hash) refs.push({ id: owner.id || "", hash: owner.hash || "" });
+    }
+    const deletedRefs = getNoteImageTombstones(patientId);
     const row = db.getFirstSync<any>("SELECT photos_json, photo_uri, custom_data_json FROM patients WHERE id=? LIMIT 1", [patientId]);
     if (!row) return [];
     let photos: string[] = [];
@@ -615,13 +649,19 @@ export function separateNoteImagesForPatient(patientId: string): { uri: string; 
     let customData: Record<string, string> = {};
     try { const parsed = JSON.parse(String(row.custom_data_json || "{}")); if (parsed && typeof parsed === "object") customData = parsed; } catch {}
     const result = separateNoteImagesFromPhotos({
-      photos, meta: parsePatientImageMeta(customData[PATIENT_IMAGE_META_KEY]), noteRefs: refs, noteUris: uris,
+      photos, meta: parsePatientImageMeta(customData[PATIENT_IMAGE_META_KEY]),
+      noteRefs: refs, noteUris: uris, deletedRefs,
     });
     if (!result.removed.length) return [];
     customData[PATIENT_IMAGE_META_KEY] = serializePatientImageMeta(result.meta);
     db.runSync("UPDATE patients SET photos_json=?, photo_uri=?, custom_data_json=?, updated_at=? WHERE id=?",
       [JSON.stringify(result.photos), result.photos[0] || "", JSON.stringify(customData), nowIso(), patientId]);
     const out = result.removed.map((entry) => {
+      if (entry.deleted) {
+        // Deleted from the note: drop local identity, never re-upload.
+        removeNoteImageLocalMap(patientId, [entry.ref]);
+        return { uri: entry.uri, ref: entry.ref, owner: null, deleted: true };
+      }
       recordNoteImageLocalMap(patientId, [{ ...entry.ref, uri: entry.uri }]);
       const owner: NoteImageOwner | null = entry.meta ? {
         id: entry.ref.id || entry.meta.id, hash: entry.ref.hash || entry.meta.hash,
@@ -633,6 +673,16 @@ export function separateNoteImagesForPatient(patientId: string): { uri: string; 
     });
     return out;
   } catch { return []; }
+}
+
+/** A note image was deleted (here, or a Drive tombstone arrived):
+ * remember it and remove any old patient-photo copy + tombstone the
+ * synced meta, so Edit Patient clears on this and every other device.
+ * Returns how many patient-photo copies were removed. */
+export function applyDeletedNoteImages(patientId: string, deletedRefs: DeletedNoteImageRef[]): number {
+  recordNoteImageTombstones(patientId, deletedRefs);
+  removeNoteImageLocalMap(patientId, deletedRefs);
+  return separateNoteImagesForPatient(patientId).filter((e) => e.deleted).length;
 }
 
 export function attachPhotoToPatient(patientId: string, uri: string, user?: DeptUser): NoteImageRef {

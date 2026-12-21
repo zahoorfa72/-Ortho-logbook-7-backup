@@ -37,7 +37,9 @@ import { uniqueTempName } from "@/src/utils/unique-temp-name";
 import { formatInventoryLabel } from "@/src/utils/inventory-label";
 import { removeDuplicateProcedureAliases } from "@/src/utils/procedure-names";
 import { createPatientImagePdfFile, getPatientImageArchive } from "@/src/utils/storage/patient-image-archive";
-import { deletePatientImagePdfFromDrive, getConnectedGoogleAccount } from "@/src/utils/storage/google-drive";
+import { deletePatientImagePdfFromDrive, downloadNoteImagesFromDrive, getConnectedGoogleAccount } from "@/src/utils/storage/google-drive";
+import { queueDriveBackupForTable } from "@/src/utils/storage/drive-auto-backup";
+import { queueOrthoRecordSync } from "@/src/utils/sync/supabase-local-sync";
 import {
   PATIENT_IMAGE_META_KEY,
   canDeleteImage,
@@ -57,7 +59,7 @@ import {
   patientImageUserKey,
 } from "@/src/utils/storage/patient-image-local";
 import { expirePatientImagesForUser } from "@/src/utils/storage/patient-image-expiry";
-import { separateNoteImagesForPatient } from "@/src/department/dept-store";
+import { applyDeletedNoteImages, getNoteImageOwners, separateNoteImagesForPatient } from "@/src/department/dept-store";
 import {
   importPatientImagesFromDrive,
   uploadMergedPatientImagePdf,
@@ -1485,9 +1487,20 @@ export default function PatientForm() {
         // creator and the real adder got no delete button.
         const fnvHash = noteImageContentHash(uri);
         const liveMeta = liveImageMeta(meta);
-        const entry = meta.find((candidate) => candidate.hash && (candidate.hash === hash || candidate.hash === fnvHash)) ||
+        const metaEntry = meta.find((candidate) => candidate.hash && (candidate.hash === hash || candidate.hash === fnvHash)) ||
           meta.find((candidate) => seen?.metaId && candidate.id === seen.metaId) ||
           (liveMeta.length === p.photos.length ? liveMeta[photoIndex] : undefined);
+        // Exact note-owner identity beats any fallback: a note pic's
+        // owner is who added it in the note (e.g. Dr. Rizwan), never
+        // the patient creator. Owner also gets the delete button.
+        const noteOwners = id ? getNoteImageOwners(String(id)) : {};
+        const noteOwner = noteOwners[fnvHash] || (hash ? noteOwners[hash] : undefined) ||
+          (metaEntry ? noteOwners[metaEntry.id] : undefined);
+        const entry = noteOwner && (!metaEntry || !metaEntry.addedById && !metaEntry.addedByEmail)
+          ? { id: noteOwner.id, hash: noteOwner.hash, addedById: noteOwner.addedById,
+              addedByName: noteOwner.addedByName, addedByEmail: noteOwner.addedByEmail,
+              addedAt: noteOwner.addedAt, source: "note" }
+          : metaEntry;
         if (entry) {
           byUri[uri] = entry;
         } else if (!savedUris.has(uri) && user) {
@@ -1535,7 +1548,26 @@ export default function PatientForm() {
       try {
         // Note images must not sit in Edit Patient: heal older mixed
         // images out before expiry/import (tombstone stops re-adding).
-        if (separateNoteImagesForPatient(String(id)).length) {
+        // Drive note tombstones too: pics deleted from the note by
+        // owner/admin clear here even if this device never opened the
+        // patient file after the delete.
+        try {
+          const dead = (await downloadNoteImagesFromDrive(String(id))).filter((e) => e.deletedAt);
+          if (dead.length) applyDeletedNoteImages(String(id), dead.map((e) => ({
+            id: e.id, hash: e.hash, deletedById: e.deletedById || "", deletedByEmail: e.deletedByEmail || "",
+            addedById: e.addedById || "", addedByName: e.addedByName || "",
+            addedByEmail: e.addedByEmail || "", addedAt: e.addedAt || "",
+          })));
+        } catch { /* Google not connected: local tombstones still heal */ }
+        const separated = separateNoteImagesForPatient(String(id));
+        if (separated.length) {
+          const removedUris = new Set(separated.map((e) => e.uri));
+          setP(previous => {
+            const photos = previous.photos.filter((uri: string) => !removedUris.has(uri));
+            return { ...previous, photos, photoUri: photos[0] || "" };
+          });
+          queueOrthoRecordSync("patients", String(id));
+          queueDriveBackupForTable("patients");
           await Promise.all([
             qc.invalidateQueries({ queryKey: ["patient-detail", id] }),
             qc.invalidateQueries({ queryKey: ["patients"] }),

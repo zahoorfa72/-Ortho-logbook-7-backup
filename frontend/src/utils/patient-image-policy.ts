@@ -171,6 +171,11 @@ export function legacyImageMeta(patient: {
 }
 
 export function imageOwnerLabel(meta: PatientImageMeta | null | undefined): string {
+  // Legacy fallback meta borrows the patient creator only so the creator/
+  // admin can delete it. It is NOT proof the creator added the image
+  // (Rizwan's note pics showed "Added by Zahoor" though Zahoor never
+  // added them), so never label it with the creator's name.
+  if (clean(meta?.source) === "legacy") return "unknown (older image)";
   const name = clean(meta?.addedByName);
   if (name) return name;
   const email = clean(meta?.addedByEmail);
@@ -792,38 +797,81 @@ export function mergeNoteImageDriveEntries(
  * patient photos, while the note keeps showing it by exact identity.
  * Unreferenced patient photos are untouched.
  */
+export type DeletedNoteImageRef = NoteImageRef & {
+  deletedById?: string; deletedByEmail?: string;
+  addedById?: string; addedByName?: string; addedByEmail?: string; addedAt?: string;
+};
 export function separateNoteImagesFromPhotos(input: {
   photos?: string[] | null;
   meta?: PatientImageMeta[] | null;
   noteRefs?: NoteImageRef[] | null;
   noteUris?: string[] | null;
-}): { photos: string[]; meta: PatientImageMeta[]; removed: { uri: string; ref: NoteImageRef; meta: PatientImageMeta | null }[] } {
+  // Note images the owner/admin already deleted from the note. Older
+  // builds also left a copy in patient photos, and deleting from the
+  // note never removed that copy (Rizwan deleted 3 note pics, they
+  // stayed in Edit Patient). A deleted ref removes the patient-photo
+  // copy too and tombstones it "note-deleted" so sync/import on every
+  // device keeps it gone. Exact id/hash only, never index.
+  deletedRefs?: DeletedNoteImageRef[] | null;
+}): { photos: string[]; meta: PatientImageMeta[]; removed: { uri: string; ref: NoteImageRef; meta: PatientImageMeta | null; deleted?: boolean }[] } {
   const photos = dedupeExactImageUris(input.photos || []);
   const meta = [...(input.meta || [])];
   const refs = (input.noteRefs || []).filter((r) => r && (clean(r.id) || clean(r.hash)));
+  const deletedRefs = (input.deletedRefs || []).filter((r) => r && (clean(r.id) || clean(r.hash)));
   const noteUris = new Set((input.noteUris || []).filter(Boolean));
-  if (!refs.length && !noteUris.size) return { photos, meta, removed: [] };
   const live = liveImageMeta(meta);
   const aligned = live.length === photos.length;
-  const removed: { uri: string; ref: NoteImageRef; meta: PatientImageMeta | null }[] = [];
+  const matches = (r: NoteImageRef, entry: PatientImageMeta | null, uriHash: string) =>
+    (clean(r.id) && entry && entry.id === clean(r.id)) ||
+    (clean(r.hash) && (clean(r.hash) === uriHash || (entry && entry.hash === clean(r.hash))));
+  const removed: { uri: string; ref: NoteImageRef; meta: PatientImageMeta | null; deleted?: boolean; deletedRef?: DeletedNoteImageRef }[] = [];
   const kept: string[] = [];
   photos.forEach((uri, index) => {
     const uriHash = noteImageContentHash(uri);
-    const entry = (aligned ? live[index] : undefined) ||
-      meta.find((e) => e.hash && (e.hash === uriHash)) || null;
-    const ref = refs.find((r) =>
-      (clean(r.id) && entry && entry.id === clean(r.id)) ||
-      (clean(r.hash) && (clean(r.hash) === uriHash || (entry && entry.hash === clean(r.hash)))));
-    if (ref || noteUris.has(uri)) {
+    const entry = meta.find((e) => e.hash && e.hash === uriHash) ||
+      (aligned ? live[index] : undefined) || null;
+    const deadRef = deletedRefs.find((r) => matches(r, entry, uriHash));
+    // A synced note tombstone whose photo copy is still here (union sync
+    // re-added the photo, or this device never healed): remove the copy.
+    const tombstoned = !!entry && isDeletedImageMeta(entry) &&
+      (entry.source === "note-separation" || entry.source === "note-deleted") &&
+      entry.hash === uriHash;
+    const ref = refs.find((r) => matches(r, entry, uriHash));
+    if (deadRef || tombstoned) {
+      removed.push({
+        uri, deleted: true, deletedRef: deadRef,
+        ref: { id: deadRef?.id || entry?.id || "", hash: deadRef?.hash || entry?.hash || uriHash },
+        meta: entry,
+      });
+    } else if (ref || noteUris.has(uri)) {
       removed.push({ uri, ref: ref || { id: entry?.id || "", hash: entry?.hash || uriHash }, meta: entry });
     } else kept.push(uri);
   });
   if (!removed.length) return { photos, meta, removed };
-  const removedIds = new Set(removed.map((r) => r.meta?.id).filter(Boolean));
-  const removedHashes = new Set(removed.map((r) => r.ref.hash).filter(Boolean));
-  const nextMeta = meta.map((entry) =>
-    (removedIds.has(entry.id) || (entry.hash && removedHashes.has(entry.hash))) && !isDeletedImageMeta(entry)
-      ? { ...entry, source: "note-separation", deletedAt: new Date().toISOString() }
-      : entry);
+  const now = new Date().toISOString();
+  const nextMeta = meta.map((entry) => {
+    const hit = removed.find((r) =>
+      (r.meta && r.meta.id === entry.id) || (entry.hash && r.ref.hash === entry.hash));
+    if (!hit || isDeletedImageMeta(entry)) return entry;
+    return hit.deleted
+      ? { ...entry, source: "note-deleted", deletedAt: now,
+          deletedById: hit.deletedRef?.deletedById || entry.deletedById || "",
+          deletedByEmail: hit.deletedRef?.deletedByEmail || entry.deletedByEmail || "" }
+      : { ...entry, source: "note-separation", deletedAt: now };
+  });
+  // Deleted note pic with no meta entry at all: append its tombstone
+  // (owner = the note adder when known, never the patient creator) so
+  // the delete syncs and Drive import never re-adds it.
+  for (const r of removed) {
+    if (!r.deleted || r.meta) continue;
+    if (nextMeta.some((e) => (r.ref.id && e.id === r.ref.id) || (r.ref.hash && e.hash === r.ref.hash))) continue;
+    nextMeta.push({
+      id: r.ref.id || r.ref.hash, hash: r.ref.hash,
+      addedById: clean(r.deletedRef?.addedById), addedByName: clean(r.deletedRef?.addedByName),
+      addedByEmail: cleanEmail(r.deletedRef?.addedByEmail), addedAt: clean(r.deletedRef?.addedAt),
+      source: "note-deleted", deletedAt: now,
+      deletedById: clean(r.deletedRef?.deletedById), deletedByEmail: cleanEmail(r.deletedRef?.deletedByEmail),
+    });
+  }
   return { photos: kept, meta: nextMeta, removed };
 }
