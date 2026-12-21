@@ -347,6 +347,8 @@ export default function Logbook() {
   const toast = useToast();
   const queryClient = useQueryClient();
   const [query, setQuery] = useState("");
+  const [debouncedQuery, setDebouncedQuery] = useState("");
+  useEffect(() => { const t = setTimeout(() => setDebouncedQuery(query), 300); return () => clearTimeout(t); }, [query]);
   const [procedureFilter, setProcedureFilter] = useState<"all" | "missing">("all");
   const [patientSort, setPatientSort] = useState<"date-desc" | "date-asc" | "name-asc" | "name-desc" | "mr-asc" | "mr-desc">("date-desc");
   const [selectMode, setSelectMode] = useState(false);
@@ -538,9 +540,9 @@ export default function Logbook() {
     hasNextPage,
     isFetchingNextPage,
   } = useInfiniteQuery<PatientListPageResponse>({
-    queryKey: ["patients-paged", query, patientSort, procedureFilter],
+    queryKey: ["patients-paged", debouncedQuery, patientSort, procedureFilter],
     queryFn: ({ pageParam }) =>
-      api.get(`/patients?paged=1&limit=100&offset=${pageParam}&search=${encodeURIComponent(query.trim())}&sort=${patientSort}&procedure=${procedureFilter}`),
+      api.get(`/patients?paged=1&limit=50&offset=${pageParam}&search=${encodeURIComponent(debouncedQuery.trim())}&sort=${patientSort}&procedure=${procedureFilter}`),
     initialPageParam: 0,
     getNextPageParam: (lastPage, allPages) => {
       const loaded = allPages.reduce((n, p) => n + (Array.isArray(p.rows) ? p.rows.length : 0), 0);
@@ -1132,6 +1134,7 @@ export default function Logbook() {
   // as returned — no JS regrouping, search-index building or re-sorting
   // over 600+ rows on every keystroke.
   const filtered = data;
+  const filteredRows = useMemo(() => filtered.filter(item => !!item && typeof item === "object"), [filtered]);
   // PDF export needs the full list, not just the loaded pages, so it fetches
   // it on demand (the unpaged endpoint is unchanged for other callers).
   // This is a user-initiated export, not the every-render list load.
@@ -1395,7 +1398,7 @@ export default function Logbook() {
         </View>
       ) : (
         <FlatList
-          data={filtered.filter(item => !!item && typeof item === "object")}
+          data={filteredRows}
           keyExtractor={(item) => String(item.id || item.mrNo || "patient-row")}
           // Keep the visible patient list responsive on lower-memory Android
           // phones. The default render window can mount many expensive lab

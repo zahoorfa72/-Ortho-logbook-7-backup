@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useFonts } from "expo-font";
+import { useFonts, loadAsync as loadFontAsync } from "expo-font";
 import { Stack } from "expo-router";
 import { Appearance, AppState, InteractionManager, KeyboardAvoidingView, LogBox, Platform, Pressable, StatusBar, Text, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
@@ -145,8 +145,14 @@ function DatabaseBootstrap({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     if (!ready) return;
-    const stopBackup = startAutomaticDriveBackup();
-    return stopBackup;
+    // Web: let the first screen paint and become tappable before the
+    // Drive backup/PDF retry machinery starts scanning queues.
+    let stopBackup: (() => void) | null = null;
+    const t = Platform.OS === "web"
+      ? setTimeout(() => { stopBackup = startAutomaticDriveBackup(); }, 4000)
+      : null;
+    if (Platform.OS !== "web") stopBackup = startAutomaticDriveBackup();
+    return () => { if (t) clearTimeout(t); stopBackup?.(); };
   }, [ready]);
 
   const bootDark = Appearance.getColorScheme() === "dark";
@@ -167,15 +173,36 @@ function DatabaseBootstrap({ children }: { children: React.ReactNode }) {
 
 export default function RootLayout() {
   useEffect(() => { installGlobalErrorCapture(); }, []);
+  const [deferredReady, setDeferredReady] = useState(Platform.OS !== "web");
+  useEffect(() => {
+    if (Platform.OS !== "web") return;
+    // Non-critical bootstrap (approval alert, low-stock runner) mounts a
+    // few seconds after first paint on web so login/list render first.
+    const t = setTimeout(() => setDeferredReady(true), 4000);
+    const idle = (globalThis as any).requestIdleCallback
+      ? (globalThis as any).requestIdleCallback(() => {
+          loadFontAsync({
+            "JetBrainsMono-Regular": require("../assets/fonts/JetBrainsMono-Regular.ttf"),
+            "JetBrainsMono-Medium": require("../assets/fonts/JetBrainsMono-Medium.ttf"),
+            "JetBrainsMono-Bold": require("../assets/fonts/JetBrainsMono-Bold.ttf"),
+          }).catch(() => {});
+        }, { timeout: 8000 })
+      : null;
+    return () => { clearTimeout(t); if (idle && (globalThis as any).cancelIdleCallback) (globalThis as any).cancelIdleCallback(idle); };
+  }, []);
 
   useFonts({
     "PlusJakartaSans-Regular": require("../assets/fonts/PlusJakartaSans-Regular.ttf"),
     "PlusJakartaSans-Medium": require("../assets/fonts/PlusJakartaSans-Medium.ttf"),
     "PlusJakartaSans-SemiBold": require("../assets/fonts/PlusJakartaSans-SemiBold.ttf"),
     "PlusJakartaSans-Bold": require("../assets/fonts/PlusJakartaSans-Bold.ttf"),
-    "JetBrainsMono-Regular": require("../assets/fonts/JetBrainsMono-Regular.ttf"),
-    "JetBrainsMono-Medium": require("../assets/fonts/JetBrainsMono-Medium.ttf"),
-    "JetBrainsMono-Bold": require("../assets/fonts/JetBrainsMono-Bold.ttf"),
+    // Mono fonts are 815 KB and rarely visible; on web they load after
+    // first paint (below) instead of competing with the app bundle.
+    ...(Platform.OS === "web" ? {} : {
+      "JetBrainsMono-Regular": require("../assets/fonts/JetBrainsMono-Regular.ttf"),
+      "JetBrainsMono-Medium": require("../assets/fonts/JetBrainsMono-Medium.ttf"),
+      "JetBrainsMono-Bold": require("../assets/fonts/JetBrainsMono-Bold.ttf"),
+    }),
     // Icon glyphs: without explicit registration the web build renders
     // tofu boxes because the icon font is never loaded in the browser.
     Ionicons: require("@react-native-vector-icons/ionicons/fonts/Ionicons.ttf"),
@@ -195,10 +222,10 @@ export default function RootLayout() {
               <KeyboardProvider>
                 <AuthProvider>
                   <ToastProvider>
-                    <LowStockAlertBootstrap />
+                    {deferredReady ? <LowStockAlertBootstrap /> : null}
                     <ThemedStatusBar />
                     
-                    <SupabaseChangeApprovalAlert />
+                    {deferredReady ? <SupabaseChangeApprovalAlert /> : null}
                     <AppUpdatePrompt />
 
                   <KeyboardAvoidingView
