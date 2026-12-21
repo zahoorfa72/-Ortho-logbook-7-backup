@@ -40,6 +40,7 @@ import {
 } from "@/src/utils/storage/patient-image-download";
 import { getConnectedGoogleAccount } from "@/src/utils/storage/google-drive";
 import { queueDriveBackupForTable } from "@/src/utils/storage/drive-auto-backup";
+import { onOrthoSyncApplied, queueOrthoRecordSync } from "@/src/utils/sync/supabase-local-sync";
 
 const SECTIONS = ["Overview", "Timeline", "Vitals", "Pre-op", "Post-op", "Follow-up", "Labs", "Notes", "Reviews", "Dosage", "Orders", "Operations", "DC Card"] as const;
 type Section = (typeof SECTIONS)[number];
@@ -59,6 +60,12 @@ export default function PatientFileScreen() {
   const [driveImageNotice, setDriveImageNotice] = useState("");
   const reload = useCallback(() => setRefresh((n) => n + 1), []);
   useFocusEffect(useCallback(() => { reload(); }, [reload]));
+  // Notes/reviews/labs synced from web or another phone must appear in an
+  // already-open patient file, not only after leaving and reopening it.
+  useEffect(() => {
+    const sub = onOrthoSyncApplied((types) => { if (types.includes("dept_records")) reload(); });
+    return () => sub.remove();
+  }, [reload]);
 
   const deptUser: DeptUser = useMemo(() => ({
     id: user?.id || "", email: user?.email || "", name: user?.name || "User", role: user?.role || "staff",
@@ -801,14 +808,17 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
         indexes.push(idx >= 0 ? idx : (patient.photos || []).length + indexes.length);
       }
       // Handwriting only is saved/shown: typed draft already became strokes.
-      if (isNew) addNotePage({ patient, title: noteCategoryLabel(noteCategory), text: typeStyle === "letters" ? draft.trim() : "", penStrokes: flushedPen, imageUris: allUris, imageIndexes: indexes, typeStyle, startLine, noteCategory, operationNoteDone: markOperationDone, nextFollowUpDate: noteCategory === "followup" ? nextFollowUpDate.trim() : "", user });
-      else updateNotePage({ id: page.id, title: noteCategoryLabel(noteCategory), text: typeStyle === "letters" ? draft.trim() : "", penStrokes: flushedPen, imageUris: allUris, imageIndexes: indexes, typeStyle, startLine, noteCategory, operationNoteDone: markOperationDone, nextFollowUpDate: noteCategory === "followup" ? nextFollowUpDate.trim() : "", user });
+      const savedNote = isNew ? addNotePage({ patient, title: noteCategoryLabel(noteCategory), text: typeStyle === "letters" ? draft.trim() : "", penStrokes: flushedPen, imageUris: allUris, imageIndexes: indexes, typeStyle, startLine, noteCategory, operationNoteDone: markOperationDone, nextFollowUpDate: noteCategory === "followup" ? nextFollowUpDate.trim() : "", user })
+        : updateNotePage({ id: page.id, title: noteCategoryLabel(noteCategory), text: typeStyle === "letters" ? draft.trim() : "", penStrokes: flushedPen, imageUris: allUris, imageIndexes: indexes, typeStyle, startLine, noteCategory, operationNoteDone: markOperationDone, nextFollowUpDate: noteCategory === "followup" ? nextFollowUpDate.trim() : "", user });
       if (extraImages.length) {
         void uploadMergedPatientImagePdf(patient.id).catch((e: any) =>
           toast("Note image saved on this phone. Drive PDF upload is waiting: " + String(e?.message || e), "info"));
       }
       queueDriveBackupForTable("dept_records");
-      toast("Note page saved. Drive backup queued.", "success"); setFullOpen(false);
+      // Push to Supabase now (web + Android): trigger+poll alone left web
+      // note edits unsynced when the tab was backgrounded/suppressed.
+      queueOrthoRecordSync("dept_records", String((savedNote as any)?.id || page.id));
+      toast("Note page saved. Sync + Drive backup queued.", "success"); setFullOpen(false);
       setExtraImages([]); setDeletedImages([]); setMode("read");
       if (isNew) { setPen([]); penRef.current = []; resetHandwritingAdjust(); setDraft(""); setStartLine(0); setSelectedLine(0); setTypeStyle("letters"); setNextFollowUpDate(""); basePenRef.current = []; }
       else { if (typeStyle === "hand") setDraft(""); basePenRef.current = flushedPen; }
@@ -1094,7 +1104,7 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
                 onPress={() => Alert.alert("Delete note page?", "This note page will be deleted.", [
                   { text: "Cancel", style: "cancel" },
                   { text: "Delete", style: "destructive", onPress: () => {
-                    try { deleteNotePage(page.id, user); queueDriveBackupForTable("dept_records"); toast("Note page deleted. Drive backup queued.", "success"); setFullOpen(false); onChanged(); }
+                    try { deleteNotePage(page.id, user); queueDriveBackupForTable("dept_records"); queueOrthoRecordSync("dept_records", page.id); toast("Note page deleted. Sync + Drive backup queued.", "success"); setFullOpen(false); onChanged(); }
                     catch (e: any) { toast(String(e?.message || "Delete failed."), "error"); }
                   } },
                 ])}>
@@ -1197,7 +1207,7 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
           onPress={() => Alert.alert("Delete note page?", "This note page will be deleted.", [
             { text: "Cancel", style: "cancel" },
             { text: "Delete", style: "destructive", onPress: () => {
-              try { deleteNotePage(page.id, user); queueDriveBackupForTable("dept_records"); toast("Note page deleted. Drive backup queued.", "success"); onChanged(); }
+              try { deleteNotePage(page.id, user); queueDriveBackupForTable("dept_records"); queueOrthoRecordSync("dept_records", page.id); toast("Note page deleted. Sync + Drive backup queued.", "success"); onChanged(); }
               catch (e: any) { toast(String(e?.message || "Delete failed."), "error"); }
             } },
           ])}>

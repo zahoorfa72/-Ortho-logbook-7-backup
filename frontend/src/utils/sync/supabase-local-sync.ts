@@ -1,4 +1,4 @@
-import { AppState } from "react-native";
+import { AppState, Platform } from "react-native";
 import { HOLD_INVENTORY_RESET } from "@/src/data/hold-inventory-reset";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { db } from "@/src/db/database";
@@ -127,6 +127,21 @@ const TABLES: Record<string, SyncTable> = {
 let runningWorkspace = "";
 let stopRealtime: (() => void) | null = null;
 let pollTimer: ReturnType<typeof setInterval> | null = null;
+// Screens showing dept_records (patient file notes/reviews/labs) are not
+// react-query screens: they read SQLite on focus only. When a pull applies
+// dept_records from another phone/web, notify them so an already-open
+// patient file shows the new note without leaving and reopening.
+const syncAppliedListeners = new Set<(entityTypes: string[]) => void>();
+export function onOrthoSyncApplied(listener: (entityTypes: string[]) => void) {
+  syncAppliedListeners.add(listener);
+  return { remove: () => { syncAppliedListeners.delete(listener); } };
+}
+function notifySyncApplied(entityTypes: string[]) {
+  if (!entityTypes.length) return;
+  for (const listener of Array.from(syncAppliedListeners)) {
+    try { listener(entityTypes); } catch {}
+  }
+}
 let appStateListener: { remove: () => void } | null = null;
 let syncInFlight: Promise<void> | null = null;
 let currentDeviceId = "";
@@ -1069,6 +1084,11 @@ async function pullApprovedChanges(workspaceId: string, deviceId: string) {
       }
     }
     const changedTypes = new Set(appliedEvents.map(event => String(event.entity_type)));
+    if (changedTypes.has("dept_records")) {
+      void queryClient.invalidateQueries({ queryKey: ["dept-records"] });
+      void queryClient.invalidateQueries({ queryKey: ["patient-file"] });
+      notifySyncApplied(["dept_records"]);
+    }
     if (changedTypes.has("patients") || changedTypes.has("patient_history") || changedTypes.has("patient_implants")) {
       void queryClient.invalidateQueries({ queryKey: ["patients"] });
       void queryClient.invalidateQueries({ queryKey: ["patients-paged"] });
@@ -1182,6 +1202,8 @@ async function applyWorkspaceRecordsSnapshot(workspaceId: string, initialRecords
   });
   void queryClient.invalidateQueries({ queryKey: ["patients"] });
   void queryClient.invalidateQueries({ queryKey: ["patients-paged"] });
+  void queryClient.invalidateQueries({ queryKey: ["dept-records"] });
+  notifySyncApplied(["dept_records", "patients"]);
   void queryClient.invalidateQueries({ queryKey: ["inventory"] });
   void queryClient.invalidateQueries({ queryKey: ["inventory-categories"] });
 }
@@ -1519,8 +1541,28 @@ export function startOrthoCloudSync(workspaceId: string, deviceId: string, role:
     void runSync(workspaceId, currentDeviceId, currentUserId);
   });
   pollTimer = setInterval(() => {
-    if (AppState.currentState === "active") void runSync(workspaceId, deviceId, userId);
-  }, 30_000);
+    // RN Web AppState can report non-active for a visible tab; on web the
+    // document visibility is the truth. A backgrounded-but-open clinic tab
+    // must still push note edits and pull other users' changes.
+    const webVisible = Platform.OS !== "web" ||
+      typeof document === "undefined" || document.visibilityState !== "hidden";
+    if (webVisible && (Platform.OS === "web" || AppState.currentState === "active")) {
+      void runSync(workspaceId, deviceId, userId);
+    }
+  }, 15_000);
+  if (Platform.OS === "web" && typeof window !== "undefined") {
+    const kick = () => { if (runningWorkspace === workspaceId) void runSync(workspaceId, deviceId, userId); };
+    window.addEventListener("online", kick);
+    window.addEventListener("focus", kick);
+    document.addEventListener("visibilitychange", kick);
+    const prevStop = stopRealtime;
+    stopRealtime = () => {
+      prevStop?.();
+      window.removeEventListener("online", kick);
+      window.removeEventListener("focus", kick);
+      document.removeEventListener("visibilitychange", kick);
+    };
+  }
   appStateListener = AppState.addEventListener("change", (state) => {
     if (state === "active") {
       // A phone can suspend networking while this app is in the background.
@@ -1565,6 +1607,52 @@ export function stopOrthoCloudSync() {
   // the restart plus one after it used to flip the phone offline.
   consecutiveSyncFailures = 0;
   consecutiveMissingMembership = 0;
+}
+
+/**
+ * Explicitly queue one local row for Supabase sync and start a pass now.
+ * Note create/edit/delete used to rely only on the SQLite trigger plus the
+ * 30s poll: if the trigger was suppressed (restore/migration flag) or the
+ * web tab was backgrounded, the note never left the browser and other
+ * phones never saw it. This reads the current row (tombstone included),
+ * inserts a pending outbox row unless an identical one is already pending,
+ * and kicks sync immediately. Safe to call when sync is not running yet:
+ * the row stays pending for the first pass after login.
+ */
+export function queueOrthoRecordSync(entityType: string, entityId: string) {
+  try {
+    const config = TABLES[entityType];
+    if (!config || !entityId) return;
+    const key = config.key[0];
+    const row = db.getFirstSync<any>(
+      `SELECT * FROM ${quoteIdentifier(entityType)} WHERE ${quoteIdentifier(key)}=? LIMIT 1`,
+      [entityId],
+    );
+    if (!row) return;
+    const payload: Record<string, any> = {};
+    for (const [name, value] of Object.entries(row)) {
+      if (!(config.omit || []).includes(name)) payload[name] = value;
+    }
+    const payloadJson = JSON.stringify(cleanPayload(payload));
+    const existing = db.getFirstSync<any>(
+      "SELECT id,payload_json FROM ortho_sync_outbox WHERE entity_type=? AND entity_id=? AND status='pending' ORDER BY id DESC LIMIT 1",
+      [entityType, entityId],
+    );
+    if (!existing || String(existing.payload_json) !== payloadJson) {
+      db.runSync(
+        "INSERT INTO ortho_sync_outbox(entity_type,entity_id,operation,payload_json,status,auto_approve,created_at) VALUES(?,?, 'upsert', ?, 'pending', 1, ?)",
+        [entityType, entityId, payloadJson, new Date().toISOString()],
+      );
+    }
+    // A row held back by an older build must not block the fresh edit.
+    db.runSync(
+      "UPDATE ortho_sync_outbox SET status='superseded' WHERE entity_type=? AND entity_id=? AND status IN ('blocked_payload','blocked_permission')",
+      [entityType, entityId],
+    );
+  } catch (error) {
+    console.warn("[ortho-supabase-sync] explicit record queue deferred:", error);
+  }
+  refreshOrthoCloudSync();
 }
 
 export function refreshOrthoCloudSync() {
