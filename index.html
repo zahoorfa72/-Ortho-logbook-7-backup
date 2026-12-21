@@ -23,7 +23,7 @@
         flex: 1;
       }
     </style>
-  <meta name="theme-color" content="#0f766e">
+  <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate"><meta http-equiv="Pragma" content="no-cache"><meta http-equiv="Expires" content="0"><meta name="ortho-web-loader" content="v22"><meta name="theme-color" content="#0f766e">
 <link rel="icon" href="/-Ortho-logbook-7-backup/favicon.ico"/><link rel="preload" href="/-Ortho-logbook-7-backup/_expo/static/css/native-tabs.module-12b5f0db404e921be61907f147e8f307.css" as="style">
 <link rel="stylesheet" href="/-Ortho-logbook-7-backup/_expo/static/css/native-tabs.module-12b5f0db404e921be61907f147e8f307.css"></head>
 
@@ -41,7 +41,7 @@ window.__ORTHO_WEB_DB_READY__=(async()=>{const SQL=await initSqlJs({locateFile:f
 </script>
 <script>(async()=>{try{if('serviceWorker' in navigator){for(const r of await navigator.serviceWorker.getRegistrations())await r.unregister();}if(window.caches){for(const k of await caches.keys())await caches.delete(k);}}catch(e){}
 await window.__ORTHO_WEB_DB_READY__;
-const ap=[];for(let i=0;i<5;i++){ap.push(await (await fetch("assets-part-"+i+".txt?v=21",{cache:"no-store"})).text());}
+const ap=[];for(let i=0;i<5;i++){ap.push(await (await fetch("assets-part-"+i+".txt?v=22",{cache:"no-store"})).text());}
 (0,eval)(ap.join(""));
 const A=self.__ORTHO_ASSETS__||{};
 let css="";
@@ -50,7 +50,7 @@ const st=document.createElement("style");st.textContent=css;document.head.append
 try{await document.fonts.load("20px Ionicons");}catch(e){}
 const fixImg=()=>{document.querySelectorAll("img").forEach(img=>{const src=img.getAttribute("src")||"";for(const k of Object.keys(A)){if(src.includes(k.split("/").pop())){img.src="data:image/png;base64,"+A[k];break;}}});};
 new MutationObserver(fixImg).observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:["src"]});
-const parts=[];for(let i=0;i<5;i++){parts.push(await (await fetch("entry-part-"+i+".txt?v=21",{cache:"no-store"})).text());}
+const parts=[];for(let i=0;i<5;i++){parts.push(await (await fetch("entry-part-"+i+".txt?v=22",{cache:"no-store"})).text());}
 const s=document.createElement("script");s.src=URL.createObjectURL(new Blob([parts.join("")],{type:"text/javascript"}));document.body.appendChild(s);
 })();</script>
 </body>
