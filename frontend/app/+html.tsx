@@ -38,6 +38,11 @@ export default function Root({ children }: PropsWithChildren) {
         <style
           dangerouslySetInnerHTML={{
             __html: `
+              /* Icon glyphs: exported font asset was missing on gh-pages
+                 (404), so every icon rendered as a tofu box. Load the
+                 exact Ionicons font from CDN as the family the icon
+                 component requests. */
+              @font-face { font-family: 'Ionicons'; src: url('https://cdn.jsdelivr.net/npm/@react-native-vector-icons/ionicons@13.1.4/fonts/Ionicons.ttf') format('truetype'); font-display: swap; }
               body > div:first-child { position: fixed !important; top: 0; left: 0; right: 0; bottom: 0; }
               [role="tablist"] [role="tab"] * { overflow: visible !important; }
               [role="heading"], [role="heading"] * { overflow: visible !important; }
