@@ -27,7 +27,7 @@ import { REVIEW_QUICK_REPLIES, reviewQuickReplyText, templatesForCategory, templ
 import { ZoomableImageViewer } from "@/src/components/ZoomableImageViewer";
 import {
   activeAdmissionForPatient, addDosage, addLabReport,
-  attachPhotoToPatient, attachNoteImage, separateNoteImagesForPatient, recordNoteImageLocalMap, recordNoteImageOwners, removeNoteImageLocalMap, getNoteImageOwners, dischargePatient, getDeptRecord, getPatientForDepartment,
+  attachPhotoToPatient, attachNoteImage, separateNoteImagesForPatient, applyDeletedNoteImages, recordNoteImageLocalMap, recordNoteImageOwners, removeNoteImageLocalMap, getNoteImageOwners, dischargePatient, getDeptRecord, getPatientForDepartment,
   listDeptRecords, listDepartmentUsers, replyReview, requestReview, stopDosage,
   addVitals, addOrder, addTask, addOperation, completeDeptEntry,
   addNotePage, deleteNotePage, deletePatientHistory, transferPatient, updateNotePage, userCanDelete, listUnifiedNotePages, getNoteImageLocalMap, getPatientImageMetaForPatient, type DeptRecord, type DeptUser,
@@ -101,7 +101,7 @@ export default function PatientFileScreen() {
           if (separated.length) {
             queueOrthoRecordSync("patients", patientId);
             queueDriveBackupForTable("patients");
-            await uploadNoteImagesToDrive(patientId, separated.map((e) => ({
+            await uploadNoteImagesToDrive(patientId, separated.filter((e) => !e.deleted).map((e) => ({
               id: e.ref.id, hash: e.ref.hash, uri: e.uri,
               addedById: e.owner?.addedById || "", addedByName: e.owner?.addedByName || "",
               addedByEmail: e.owner?.addedByEmail || "", addedAt: e.owner?.addedAt || "",
@@ -118,7 +118,17 @@ export default function PatientFileScreen() {
               addedByEmail: e.addedByEmail || "", addedAt: e.addedAt || "",
             })));
           }
-          if (dead.length) removeNoteImageLocalMap(patientId, dead);
+          if (dead.length) {
+            // Deleted from the note by owner/admin: also clear the old
+            // patient-photo copy in Edit Patient + tombstone synced
+            // meta so every device (incl. admin) clears it too.
+            const cleared = applyDeletedNoteImages(patientId, dead.map((e) => ({
+              id: e.id, hash: e.hash, deletedById: e.deletedById || "", deletedByEmail: e.deletedByEmail || "",
+              addedById: e.addedById || "", addedByName: e.addedByName || "",
+              addedByEmail: e.addedByEmail || "", addedAt: e.addedAt || "",
+            })));
+            if (cleared) { queueOrthoRecordSync("patients", patientId); queueDriveBackupForTable("patients"); }
+          }
           if ((live.length || dead.length) && !cancelled) reload();
         } catch { /* Google not connected yet: note text still opens */ }
         const result = await importPatientImagesFromDrive(patientId, { mode: "auto", user: deptUser as any });
@@ -925,7 +935,16 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
             !imageRefs.some((r) => (r.id && r.id === ref.id) || (r.hash && r.hash === ref.hash)))
           .map((ref: any) => ({ id: String(ref.id || ""), hash: String(ref.hash || ""),
             deletedAt: new Date().toISOString(), deletedById: user.id, deletedByEmail: user.email })));
-        if (deletedEntries.length) removeNoteImageLocalMap(patient.id, deletedEntries);
+        if (deletedEntries.length) {
+          // Deleting from the note must also remove the old copy older
+          // builds left in patient photos/Edit Patient, tombstoned in
+          // synced meta so other users/admin clear it and it never
+          // returns via sync or Drive import.
+          if (applyDeletedNoteImages(patient.id, deletedEntries)) {
+            queueOrthoRecordSync("patients", patient.id);
+            queueDriveBackupForTable("patients");
+          }
+        }
         if (newEntries.length || deletedEntries.length) {
           void uploadNoteImagesToDrive(patient.id, [...newEntries, ...deletedEntries]).catch((e: any) =>
             toast("Note image saved on this phone. Drive note-image upload is waiting: " + String(e?.message || e), "info"));
