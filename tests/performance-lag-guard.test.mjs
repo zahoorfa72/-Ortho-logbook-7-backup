@@ -6,7 +6,7 @@ const pill = readFileSync("frontend/src/components/supabase-sync-status.tsx", "u
 const html = readFileSync("frontend/app/+html.tsx", "utf8");
 const app = JSON.parse(readFileSync("frontend/app.json", "utf8"));
 test("adaptive sync poll: fast only with pending work or dead realtime", () => {
-  assert.equal(app.expo.version, "1.6.19");
+  assert.equal(app.expo.version, "1.6.20");
   assert.equal(app.expo.runtimeVersion, "1.6.5");
   assert.match(sync, /pending > 0 \|\| isOrthoRealtimeDead\(\) \|\| Date\.now\(\) - lastSyncStartedAt >= 60_000/);
 });
@@ -22,7 +22,7 @@ test("pill refresh is one query and skips unchanged re-render", () => {
   assert.doesNotMatch(pill, /status='blocked_payload'"\)/);
 });
 test("web database persist debounced with pagehide flush", () => {
-  assert.match(html, /setTimeout\(flush,1500\)/);
+  assert.match(html, /requestIdleCallback/);
   assert.match(html, /addEventListener\('pagehide',flush\)/);
 });
 const page = readFileSync("frontend/app/patient-file.tsx", "utf8");

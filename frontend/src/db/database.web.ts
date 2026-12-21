@@ -41,7 +41,7 @@ function __emitChanges(sql: string) {
   }
 }
 export const db = {
-  execSync(sql: string) { __rawDb().exec(sql); __persist(); __emitChanges(sql); },
+  execSync(sql: string) { __rawDb().exec(sql); if (/\b(insert|update|delete|replace|create|alter|drop)\b/i.test(sql)) __persist(); __emitChanges(sql); },
   getAllSync(sql: string, params: any[] = []) { return __queryAll(sql, params); },
   getFirstSync(sql: string, params: any[] = []) { return __queryAll(sql, params)[0] ?? null; },
   runSync(sql: string, params: any[] = []) {
