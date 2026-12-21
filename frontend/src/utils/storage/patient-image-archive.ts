@@ -796,7 +796,8 @@ export async function archivePatientImagesForPatient(patientId: string, onProgre
       if (!savedWebEmpty) throw new Error("The approved empty PDF could not be verified in browser storage.");
       return savedWebEmpty;
     }
-    if (Platform.OS !== "web") await FileSystem.makeDirectoryAsync(ARCHIVE_DIR, { intermediates: true });
+    // The web branch returns above; this path is native-only, so no web platform check is needed.
+    await FileSystem.makeDirectoryAsync(ARCHIVE_DIR, { intermediates: true });
     const generated = await Print.printToFileAsync({ html: makeHtml(name, mrNo, []), base64: false, ...A4_PRINT_SIZE });
     try {
       const info = await FileSystem.getInfoAsync(generated.uri);
