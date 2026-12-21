@@ -51,7 +51,7 @@ export async function convert(uri: string, options: any = {}): Promise<any[]> {
   const pages: any[] = [];
   for (let i = 0; i < info.pageCount; i++) {
     const rendered = await convertPage(uri, i, options);
-    pages.push(rendered.uri);
+    pages.push({ uri: rendered.uri });
   }
   return pages;
 }

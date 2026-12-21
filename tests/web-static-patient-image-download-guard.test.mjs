@@ -5,9 +5,9 @@ import fs from "node:fs";
 const read = (p) => fs.readFileSync(new URL("../" + p, import.meta.url), "utf8");
 const app = JSON.parse(read("frontend/app.json")).expo;
 
-test("version 1.6.9/37 static web output", () => {
-  assert.equal(app.version, "1.6.9");
-  assert.equal(app.android.versionCode, 38);
+test("version 1.6.10/37 static web output", () => {
+  assert.equal(app.version, "1.6.10");
+  assert.equal(app.android.versionCode, 39);
   assert.equal(app.web.output, "static");
 });
 
