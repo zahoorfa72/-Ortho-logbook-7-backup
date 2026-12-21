@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { ActivityIndicator, Text } from "react-native";
+import { ActivityIndicator, Text, useWindowDimensions } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { MovableOverlayPill } from "@/src/components/movable-overlay-pill";
 
@@ -146,6 +146,7 @@ export function subscribeDriveSync(listener: (state: DriveSyncState) => void) {
 export function DriveSyncIndicator() {
   const [state, setState] = useState<DriveSyncState>(current);
   const insets = useSafeAreaInsets();
+  const { width } = useWindowDimensions();
   useEffect(() => subscribeDriveSync(setState), []);
 
   if (state.phase === "idle") return null;
@@ -157,12 +158,12 @@ export function DriveSyncIndicator() {
     ? "Backup waiting"
     : state.phase === "uploading"
       ? `Uploading backup${pct ? ` ${Math.round(Number(pct))}%` : "…"}`
-      : state.phase === "watching" ? "Drive backup watching" : state.phase === "success" ? "Backup uploaded" : state.phase === "error" ? (state.message || "Backup error") : "Uploading backup…";
+      : state.phase === "watching" ? "Drive backup watching" : state.phase === "success" ? "Backup uploaded" : state.phase === "error" ? "Drive backup failed · tap to retry" : "Uploading backup…";
 
   return (
     <MovableOverlayPill
-      storageKey="ortho_drive_pill_position_v2"
-      defaultPosition={{ x: 8, y: insets.top + 54 }}
+      storageKey="ortho_drive_pill_position_v3"
+      defaultPosition={{ x: Math.max(8, width - 198), y: insets.top + 94 }}
       onTap={() => refreshHandler?.()}
       style={{ maxWidth: 260, flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 7, paddingVertical: 4, borderRadius: 14, backgroundColor, opacity: 0.94 }}
     >

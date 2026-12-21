@@ -5,7 +5,7 @@ import { db } from "@/src/db/database";
 import { storage } from "@/src/utils/storage";
 import { supabase } from "@/src/lib/supabase";
 import { queryClient } from "@/src/query-client";
-import { triggerAutomaticDriveBackup } from "@/src/utils/storage/drive-auto-backup";
+import { triggerAutomaticDriveBackup, getGoogleConnectionStatus } from "@/src/utils/storage/drive-auto-backup";
 import { runPatientImageExpiryCleanup } from "@/src/utils/storage/patient-image-expiry";
 import { autoDownloadMissingPatientImages } from "@/src/utils/storage/patient-image-download";
 import {
@@ -132,6 +132,7 @@ let syncInFlight: Promise<void> | null = null;
 let currentDeviceId = "";
 let currentUserId = "";
 let registeredDeviceKey = "";
+let registeredDeviceAt = 0;
 let currentRole: OrthoRole = "doctor";
 let permissionSignature = "";
 // A single failed pass must not flip the phone to "Reconnecting" or lock the
@@ -1334,9 +1335,14 @@ async function runSync(workspaceId: string, deviceId: string, userId: string): P
         }
       }
       const registrationKey = workspaceId + ":" + deviceId + ":" + userId;
-      if (registeredDeviceKey !== registrationKey) {
-        await registerOrthoDevice({ workspaceId, userId, deviceId, label: "Ortho Logbook mobile device" });
+      // Presence heartbeat: re-register at most once a minute so admin
+      // User management can show who is live now and whether this phone
+      // has Google connected, without a write on every sync pass.
+      if (registeredDeviceKey !== registrationKey || Date.now() - registeredDeviceAt > 60_000) {
+        const googleEmail = await getGoogleConnectionStatus().catch(() => null);
+        await registerOrthoDevice({ workspaceId, userId, deviceId, label: "Ortho Logbook mobile device", googleEmail });
         registeredDeviceKey = registrationKey;
+        registeredDeviceAt = Date.now();
       }
       // The records table is keyed by workspace/entity and has no synthetic id.
       // Count a real column so PostgREST does not abort every sync pass.

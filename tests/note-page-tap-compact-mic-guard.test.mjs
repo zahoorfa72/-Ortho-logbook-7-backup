@@ -33,5 +33,5 @@ test("compact professional options, version 1.6.6/35",()=>{
   assert.match(file,/chipText: \{[^}]*fontSize: 13/);
   assert.doesNotMatch(file,/minHeight: 38, borderRadius: 999, justifyContent: "center", borderWidth: 1, borderColor: template/);
   const app=JSON.parse(read("frontend/app.json")).expo;
-  assert.equal(app.version,"1.6.8"); assert.equal(app.android.versionCode,37);
+  assert.equal(app.version,"1.6.9"); assert.equal(app.android.versionCode,38);
 });

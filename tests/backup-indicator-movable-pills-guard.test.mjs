@@ -13,10 +13,10 @@ test("pills movable over whole screen, position saved and clamped",()=>{
   assert.match(pill,/Math\.min\(Math\.max\(4, x\)/);
   const drive=read("frontend/src/utils/storage/drive-sync-status.tsx");
   assert.match(drive,/MovableOverlayPill/);
-  assert.match(drive,/ortho_drive_pill_position_v2/);
+  assert.match(drive,/ortho_drive_pill_position_v3/);
   const sync=read("frontend/src/components/supabase-sync-status.tsx");
   assert.match(sync,/MovableOverlayPill/);
-  assert.match(sync,/ortho_sync_pill_position_v2/);
+  assert.match(sync,/ortho_sync_pill_position_v3/);
   assert.doesNotMatch(sync,/PanResponder/);
   const layout=read("frontend/app/_layout.tsx");
   assert.match(layout,/pointerEvents="box-none"/);
@@ -45,5 +45,5 @@ test("unconfirmed and empty-refresh never claim success",()=>{
 });
 test("version 1.6.6/35",()=>{
   const app=JSON.parse(read("frontend/app.json")).expo;
-  assert.equal(app.version,"1.6.8"); assert.equal(app.android.versionCode,37);
+  assert.equal(app.version,"1.6.9"); assert.equal(app.android.versionCode,38);
 });

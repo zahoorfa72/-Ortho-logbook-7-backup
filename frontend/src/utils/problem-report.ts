@@ -75,7 +75,10 @@ export function installGlobalErrorCapture(): void {
       const previousHandler = errorUtils.getGlobalHandler();
       const wrappedHandler = (error: unknown, isFatal?: boolean) => {
         void recordDiagnosticError(error, "Global JavaScript exception", isFatal);
-        try { previousHandler?.(error, isFatal); } catch {}
+        // Never swallow: Metro relies on a fatal module-load error
+        // propagating; swallowing it turned a real native-module error
+        // into an undefined route module on web.
+        previousHandler?.(error, isFatal);
       };
       errorUtils.__orthoProblemCaptureInstalled = true;
       errorUtils.setGlobalHandler(wrappedHandler);

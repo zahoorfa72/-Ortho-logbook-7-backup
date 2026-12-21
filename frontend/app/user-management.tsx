@@ -17,7 +17,7 @@ import {
   resetOrthoCloudMemberPassword, deleteOrthoCloudMember, resolveOrthoWorkspaceId,
   isClinicWorkspaceOwner, listAdminAccountSignupRequests, reviewAdminAccountSignupRequest,
 } from "@/src/auth/supabase-auth";
-import { approveOrthoWorkspaceInvitation, listOrthoPendingInvitations, listOrthoWorkspaceMembers } from "@/src/utils/sync/supabase-sync";
+import { approveOrthoWorkspaceInvitation, listOrthoDeviceStatus, listOrthoPendingInvitations, listOrthoWorkspaceMembers } from "@/src/utils/sync/supabase-sync";
 import { api } from "@/src/api/client";
 import { fontFamily, fontSize, makeStyles, radius, spacing, useTheme } from "@/src/theme";
 
@@ -71,6 +71,12 @@ export default function UserManagement() {
     queryFn: () => listOrthoWorkspaceMembers(cloudWorkspaceId),
     enabled: user?.role === "admin" && Boolean(cloudWorkspaceId),
     staleTime: 30_000,
+  });
+  const deviceStatusQuery = useQuery({
+    queryKey: ["ortho-device-status", cloudWorkspaceId],
+    queryFn: () => listOrthoDeviceStatus(cloudWorkspaceId),
+    enabled: user?.role === "admin" && Boolean(cloudWorkspaceId),
+    refetchInterval: 15_000,
   });
   const cloudInvitationsQuery = useQuery({
     queryKey: ["ortho-cloud-invitations", cloudWorkspaceId],
@@ -331,6 +337,15 @@ export default function UserManagement() {
         <PrimaryButton title="Create User" testID="create-user-button" onPress={() => add.mutate()} loading={add.isPending} />
 
         <Text style={[styles.section, { marginTop: spacing.xl }]}>Cloud workspace members</Text>
+        {(() => {
+          const devices = deviceStatusQuery.data || [];
+          const byUser = new Map<string, (typeof devices)[number]>();
+          for (const d of devices) if (!byUser.has(d.user_id)) byUser.set(d.user_id, d);
+          const members = cloudMembersQuery.data || [];
+          const live = members.filter((m) => { const d = byUser.get(m.user_id); return d && Date.now() - Date.parse(d.last_seen_at) < 120_000; }).length;
+          const noGoogle = members.filter((m) => { const d = byUser.get(m.user_id); return !d || d.google_connected !== true; }).length;
+          return members.length ? <Text style={styles.meta}>Live now: {live} · Google not connected: {noGoogle}</Text> : null;
+        })()}
         {!cloudWorkspaceId ? <Text style={styles.meta}>Connect the administrator cloud account (Settings → Connect Cloud Account) with the same email used for Supabase. After connecting, workspace members and pending invitations appear here. Create a local user below to invite their email to the cloud workspace.</Text> : null}
         {cloudMembersQuery.isLoading ? <Text style={styles.meta}>Loading cloud members…</Text> : null}
         {(cloudMembersQuery.data || []).map((member) => (
@@ -349,6 +364,20 @@ export default function UserManagement() {
                   <Text style={[styles.badgeText, { color: colors.onBrandTertiary }]}>Full app</Text>
                 </View>
               ) : null}
+              {(() => {
+                const device = (deviceStatusQuery.data || []).find((d) => d.user_id === member.user_id);
+                const liveNow = device ? Date.now() - Date.parse(device.last_seen_at) < 120_000 : false;
+                return (
+                  <>
+                    <View style={[styles.badge, { backgroundColor: liveNow ? colors.brandTertiary : colors.surfaceTertiary }]}>
+                      <Text style={[styles.badgeText, { color: liveNow ? colors.onBrandTertiary : colors.onSurface }]}>{liveNow ? "● Live now" : device ? "Last seen " + new Date(device.last_seen_at).toLocaleString() : "Not seen yet"}</Text>
+                    </View>
+                    <View style={[styles.badge, { backgroundColor: device?.google_connected ? colors.brandTertiary : colors.warning }]}>
+                      <Text style={[styles.badgeText, { color: device?.google_connected ? colors.onBrandTertiary : colors.onWarning }]}>{device?.google_connected ? "Google connected" + (device.google_email ? " · " + device.google_email : "") : "Google not connected"}</Text>
+                    </View>
+                  </>
+                );
+              })()}
               {!member.can_edit_patients && member.role !== "admin" ? (
                 <View style={[styles.badge, { backgroundColor: colors.surfaceTertiary }]}>
                   <Text style={[styles.badgeText, { color: colors.onSurface }]}>Read-only patients</Text>

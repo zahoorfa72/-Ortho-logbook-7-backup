@@ -154,15 +154,52 @@ export async function registerOrthoDevice(input: {
   userId: string;
   deviceId: string;
   label: string;
+  googleEmail?: string | null;
 }): Promise<void> {
-  const { error } = await supabase.from("devices").upsert({
+  const now = new Date().toISOString();
+  const base = {
     id: input.deviceId,
     workspace_id: input.workspaceId,
     user_id: input.userId,
     device_label: input.label,
-    last_seen_at: new Date().toISOString(),
+    last_seen_at: now,
+  };
+  const { error } = await supabase.from("devices").upsert({
+    ...base,
+    google_connected: Boolean(input.googleEmail),
+    google_email: input.googleEmail || null,
+    google_checked_at: now,
   }, { onConflict: "id" });
-  if (error) throw new Error(error.message);
+  if (!error) return;
+  // Before the google-status migration is applied live, keep presence
+  // working with the original columns instead of failing sync.
+  if (/google_connected|google_email|google_checked_at|column/i.test(error.message || "")) {
+    const retry = await supabase.from("devices").upsert(base, { onConflict: "id" });
+    if (!retry.error) return;
+    throw new Error(retry.error.message);
+  }
+  throw new Error(error.message);
+}
+
+export type OrthoDeviceStatus = {
+  user_id: string;
+  last_seen_at: string;
+  google_connected?: boolean | null;
+  google_email?: string | null;
+  google_checked_at?: string | null;
+};
+
+export async function listOrthoDeviceStatus(workspaceId: string): Promise<OrthoDeviceStatus[]> {
+  const full = await supabase.from("devices")
+    .select("user_id,last_seen_at,google_connected,google_email,google_checked_at")
+    .eq("workspace_id", workspaceId)
+    .order("last_seen_at", { ascending: false });
+  if (!full.error) return (full.data ?? []) as OrthoDeviceStatus[];
+  const basic = await supabase.from("devices")
+    .select("user_id,last_seen_at")
+    .eq("workspace_id", workspaceId)
+    .order("last_seen_at", { ascending: false });
+  return unwrap((basic.data ?? []) as OrthoDeviceStatus[], basic.error);
 }
 
 export async function submitOrthoChange(input: {
