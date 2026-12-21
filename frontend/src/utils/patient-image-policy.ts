@@ -607,3 +607,87 @@ export function isPatientPdfConfirmedOnDrive(input: {
   if (remoteCount === null) return false;
   return Math.max(0, Number(input.archiveImageCount) || 0) <= remoteCount;
 }
+
+export type NoteImageRef = { id: string; hash: string };
+
+/**
+ * Exact content identity for a note image, computed over the FULL string
+ * (data URI bytes on web, local URI on native). Sampled hashes can collide
+ * between two similar images and substitute one for the other, so every
+ * character is hashed (FNV-1a 64-bit + length).
+ */
+export function noteImageContentHash(uri: string): string {
+  const value = String(uri || "");
+  if (!value) return "";
+  let h = 0xcbf29ce484222325n;
+  const prime = 0x100000001b3n;
+  const mask = 0xffffffffffffffffn;
+  for (let i = 0; i < value.length; i++) {
+    h ^= BigInt(value.charCodeAt(i));
+    h = (h * prime) & mask;
+  }
+  return "fnv64:" + value.length + ":" + h.toString(16).padStart(16, "0");
+}
+
+/**
+ * Resolve a note page's images on THIS device by exact identity only:
+ * exact URI, exact data-URI bytes, the device-local identity map
+ * (meta id / content hash -> local URI, written at attach/import), or an
+ * aligned metadata entry with the same id/hash. NEVER by list index:
+ * patient photo order differs between web and Android (PDF import order,
+ * expiry, existing images), so an index silently shows another image.
+ * An image that cannot be proven exact is omitted, not substituted.
+ */
+export function resolveNotePageImages(input: {
+  imageUris?: unknown;
+  imageRefs?: unknown;
+  photos?: string[] | null;
+  meta?: PatientImageMeta[] | null;
+  localMap?: Record<string, string> | null;
+}): string[] {
+  const uris = Array.isArray(input.imageUris) ? input.imageUris : [];
+  const refs = Array.isArray(input.imageRefs) ? input.imageRefs : [];
+  const photos = (input.photos || []).filter((x) => typeof x === "string" && x);
+  const meta = input.meta || [];
+  const localMap = input.localMap || {};
+  const out: string[] = [];
+  for (let i = 0; i < uris.length; i++) {
+    const uri = typeof uris[i] === "string" ? String(uris[i]) : "";
+    const ref = (refs[i] && typeof refs[i] === "object" ? refs[i] : {}) as any;
+    const refId = clean(ref.id);
+    const refHash = clean(ref.hash);
+    let resolved = "";
+    if (uri && photos.includes(uri)) resolved = uri;
+    else if (/^data:image\//i.test(uri)) resolved = uri; // exact bytes travel with the record (Drive backup restore)
+    if (!resolved && (refId || refHash)) {
+      const mapped = (refId && localMap[refId]) || (refHash && localMap[refHash]) || "";
+      if (mapped && (photos.includes(mapped) || /^data:image\//i.test(mapped))) resolved = mapped;
+    }
+    if (!resolved && (refId || refHash) && meta.length === photos.length) {
+      const idx = meta.findIndex((entry) =>
+        (!!refId && entry.id === refId) || (!!refHash && entry.hash === refHash));
+      if (idx >= 0) resolved = photos[idx];
+    }
+    if (resolved && !out.includes(resolved)) out.push(resolved);
+  }
+  return out;
+}
+
+/**
+ * Heal exact duplicates in a photo list: same URI, or same data-URI
+ * content hash (the same image picked/synced twice under different
+ * strings). First occurrence wins; order of the rest is preserved.
+ * Different images are never merged.
+ */
+export function dedupeExactImageUris(photos: string[] | null | undefined): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const uri of photos || []) {
+    if (typeof uri !== "string" || !uri) continue;
+    const key = /^data:image\//i.test(uri) ? "data:" + noteImageContentHash(uri) : "uri:" + uri;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(uri);
+  }
+  return out;
+}

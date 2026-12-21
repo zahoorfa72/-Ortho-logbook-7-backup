@@ -30,7 +30,7 @@ import {
   attachPhotoToPatient, dischargePatient, getDeptRecord, getPatientForDepartment,
   listDeptRecords, listDepartmentUsers, replyReview, requestReview, stopDosage,
   addVitals, addOrder, addTask, addOperation, completeDeptEntry,
-  addNotePage, deleteNotePage, deletePatientHistory, transferPatient, updateNotePage, userCanDelete, listUnifiedNotePages, type DeptRecord, type DeptUser,
+  addNotePage, deleteNotePage, deletePatientHistory, transferPatient, updateNotePage, userCanDelete, listUnifiedNotePages, getNoteImageLocalMap, getPatientImageMetaForPatient, type DeptRecord, type DeptUser,
 } from "@/src/department/dept-store";
 import { QrView, qrHtmlTable, escapeHtmlText } from "@/src/department/qr-view";
 import { processEmailQueue } from "@/src/department/dept-email";
@@ -40,6 +40,7 @@ import {
 } from "@/src/utils/storage/patient-image-download";
 import { getConnectedGoogleAccount } from "@/src/utils/storage/google-drive";
 import { queueDriveBackupForTable } from "@/src/utils/storage/drive-auto-backup";
+import { dedupeExactImageUris, resolveNotePageImages } from "@/src/utils/patient-image-policy";
 import { onOrthoSyncApplied, queueOrthoRecordSync } from "@/src/utils/sync/supabase-local-sync";
 
 const SECTIONS = ["Overview", "Timeline", "Vitals", "Pre-op", "Post-op", "Follow-up", "Labs", "Notes", "Reviews", "Dosage", "Orders", "Operations", "DC Card"] as const;
@@ -328,12 +329,12 @@ function Overview({ patient, admission, admissions, discharges, user, onChanged,
           })();
         }}
       />
-      {patient.photos.length > 0 && (
+      {dedupeExactImageUris(patient.photos).length > 0 && (
         <>
-          <Text style={styles.sectionTitle}>Patient pictures / reports ({patient.photos.length})</Text>
+          <Text style={styles.sectionTitle}>Patient pictures / reports ({dedupeExactImageUris(patient.photos).length})</Text>
           <ScrollView horizontal showsHorizontalScrollIndicator={false}>
             <View style={{ flexDirection: "row", gap: spacing.sm }}>
-              {patient.photos.map((uri: string, i: number) => (
+              {dedupeExactImageUris(patient.photos).map((uri: string, i: number) => (
                 <Pressable key={i} onPress={() => setViewerIndex(i)} testID={`file-photo-${i}`} accessibilityLabel={`Open image ${i + 1}, pinch to zoom`}>
                   <Image source={{ uri }} style={styles.photo} resizeMode="cover" />
                 </Pressable>
@@ -341,7 +342,7 @@ function Overview({ patient, admission, admissions, discharges, user, onChanged,
             </View>
           </ScrollView>
           <Text style={styles.meta}>Tap image: pinch zoom in/out, drag zoomed image, swipe between images. Pictures stay in the patient PDF on Drive, never inside backup files.</Text>
-          <ZoomableImageViewer images={patient.photos} index={viewerIndex} onIndex={setViewerIndex} onClose={() => setViewerIndex(null)} />
+          <ZoomableImageViewer images={dedupeExactImageUris(patient.photos)} index={viewerIndex} onIndex={setViewerIndex} onClose={() => setViewerIndex(null)} />
         </>
       )}
       {discharges.map((d: any) => (
@@ -462,11 +463,13 @@ function LinedNotePages({ patient, pages: allPages, category, user, onChanged }:
   const canAdd = canAddNotePage(user.role);
   const total = pages.length + (creating ? 1 : 0);
   const current = clampPageIndex(pageIndex, Math.max(total, 1));
-  const pageImages = (page: DeptRecord): string[] => {
-    const uris: string[] = Array.isArray(page.payload.imageUris) ? page.payload.imageUris : [];
-    const indexes: number[] = Array.isArray(page.payload.imageIndexes) ? page.payload.imageIndexes : [];
-    return uris.map((uri, i) => (patient.photos || []).includes(uri) ? uri : (patient.photos || [])[indexes[i]] || uri).filter(Boolean);
-  };
+  const pageImages = (page: DeptRecord): string[] => resolveNotePageImages({
+    imageUris: page.payload.imageUris,
+    imageRefs: page.payload.imageRefs,
+    photos: patient.photos || [],
+    meta: getPatientImageMetaForPatient(patient.id),
+    localMap: getNoteImageLocalMap(patient.id),
+  });
   const selectCategory = (c: NoteCategory) => {
     setSelectedCategory(c); setCreating(false); setPageIndex(0);
     pagerRef.current?.scrollTo({ x: 0, animated: false });
@@ -826,16 +829,26 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
       if (dateError) { toast(dateError, "error"); return; }
     }
     try {
-      const allUris = [...(isNew ? [] : (Array.isArray(page.payload.imageUris) ? page.payload.imageUris : [])), ...extraImages].filter((u: string) => !deletedImages.includes(u));
+      const existingUris: string[] = isNew ? [] : (Array.isArray(page.payload.imageUris) ? page.payload.imageUris : []);
+      const existingRefs: any[] = isNew ? [] : (Array.isArray(page.payload.imageRefs) ? page.payload.imageRefs : []);
+      const entries = [
+        ...existingUris.map((uri: string, i: number) => ({ uri, ref: existingRefs[i] || null })),
+        ...extraImages.map((uri: string) => ({ uri, ref: null as any })),
+      ].filter((entry) => entry.uri && !deletedImages.includes(entry.uri));
+      const allUris = entries.map((entry) => entry.uri);
       const indexes: number[] = [];
-      for (const uri of allUris) {
-        attachPhotoToPatient(patient.id, uri, user);
-        const idx = (patient.photos || []).indexOf(uri);
+      const imageRefs: { id: string; hash: string }[] = [];
+      for (const entry of entries) {
+        // Exact identity from attach (meta id + full content hash); this
+        // is what other devices resolve by, never the list index.
+        const ref = attachPhotoToPatient(patient.id, entry.uri, user);
+        imageRefs.push(entry.ref && (entry.ref.id || entry.ref.hash) ? entry.ref : ref);
+        const idx = (patient.photos || []).indexOf(entry.uri);
         indexes.push(idx >= 0 ? idx : (patient.photos || []).length + indexes.length);
       }
       // Handwriting only is saved/shown: typed draft already became strokes.
-      const savedNote = isNew ? addNotePage({ patient, title: noteCategoryLabel(noteCategory), text: typeStyle === "letters" ? draft.trim() : "", penStrokes: flushedPen, imageUris: allUris, imageIndexes: indexes, typeStyle, startLine, noteCategory, operationNoteDone: markOperationDone, nextFollowUpDate: noteCategory === "followup" ? nextFollowUpDate.trim() : "", user })
-        : updateNotePage({ id: page.id, title: noteCategoryLabel(noteCategory), text: typeStyle === "letters" ? draft.trim() : "", penStrokes: flushedPen, imageUris: allUris, imageIndexes: indexes, typeStyle, startLine, noteCategory, operationNoteDone: markOperationDone, nextFollowUpDate: noteCategory === "followup" ? nextFollowUpDate.trim() : "", user });
+      const savedNote = isNew ? addNotePage({ patient, title: noteCategoryLabel(noteCategory), text: typeStyle === "letters" ? draft.trim() : "", penStrokes: flushedPen, imageUris: allUris, imageIndexes: indexes, imageRefs, typeStyle, startLine, noteCategory, operationNoteDone: markOperationDone, nextFollowUpDate: noteCategory === "followup" ? nextFollowUpDate.trim() : "", user })
+        : updateNotePage({ id: page.id, title: noteCategoryLabel(noteCategory), text: typeStyle === "letters" ? draft.trim() : "", penStrokes: flushedPen, imageUris: allUris, imageIndexes: indexes, imageRefs, typeStyle, startLine, noteCategory, operationNoteDone: markOperationDone, nextFollowUpDate: noteCategory === "followup" ? nextFollowUpDate.trim() : "", user });
       if (extraImages.length) {
         void uploadMergedPatientImagePdf(patient.id).catch((e: any) =>
           toast("Note image saved on this phone. Drive PDF upload is waiting: " + String(e?.message || e), "info"));

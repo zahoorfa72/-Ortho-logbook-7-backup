@@ -10,6 +10,7 @@ import { storage } from "@/src/utils/storage";
 import type { BrandingConfig } from "@/src/theme";
 import { archiveEligiblePatientImages, getLocalPatientImageArchives } from "@/src/utils/storage/patient-image-archive";
 import { getLowStockReportConfigForBackup, restoreLowStockReportConfigFromBackup } from "@/src/utils/low-stock-auto-report";
+import { noteImageContentHash } from "@/src/utils/patient-image-policy";
 
 const BACKUP_VERSION = 12;
 const BACKUP_APP = "Ortho Logbook";
@@ -172,7 +173,10 @@ async function embedPhoto(uri:string, cache?: Map<string,string>, profile: "pati
   const assets = photoCache?.assets;
   // Signature uses the original URI/bytes and is stable between patient rows,
   // history snapshots and trash. Repeated images become a short reference.
-  const assetRef = assets ? BACKUP_PHOTO_REF_PREFIX + photoSourceSignature({ photo_uri: uri }) : "";
+  // Note images: full-content identity. The sampled signature can collide
+  // between two similar images and silently substitute one for the other
+  // in photoAssets.
+  const assetRef = assets ? BACKUP_PHOTO_REF_PREFIX + (profile === "note" ? noteImageContentHash(uri) : photoSourceSignature({ photo_uri: uri })) : "";
   const cached = cache?.get(cacheKey);
   if (cached) return cached;
   if (Platform.OS === "web" && /^blob:/i.test(uri)) {
@@ -193,7 +197,7 @@ async function embedPhoto(uri:string, cache?: Map<string,string>, profile: "pati
   if (Platform.OS === "web" && /^data:image\//i.test(uri)) {
     const assets0 = (cache as BackupPhotoCache | undefined)?.assets;
     if (assets0) {
-      const ref = BACKUP_PHOTO_REF_PREFIX + photoSourceSignature({ photo_uri: uri });
+      const ref = BACKUP_PHOTO_REF_PREFIX + (profile === "note" ? noteImageContentHash(uri) : photoSourceSignature({ photo_uri: uri }));
       if (!assets0.has(ref)) assets0.set(ref, uri);
       cache?.set(cacheKey, ref);
       return ref;

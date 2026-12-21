@@ -11,8 +11,12 @@ import * as Crypto from "expo-crypto";
 import { db, initializeDatabase } from "@/src/db/database";
 import {
   PATIENT_IMAGE_META_KEY,
+  dedupeExactImageUris,
+  noteImageContentHash,
   parsePatientImageMeta,
   serializePatientImageMeta,
+  type NoteImageRef,
+  type PatientImageMeta,
 } from "@/src/utils/patient-image-policy";
 import {
   canAddNotePage, canAllotQr, canDeleteHistoryRecord, canDeleteRecords, canEditNotePage, resolveDoctorRecipient, validateFormDate, todayIso,
@@ -493,14 +497,78 @@ export function addLabReport(input: {
  * uploads the Drive PDF (uploadMergedPatientImagePdf) so existing Drive
  * images are never replaced by a local-only set.
  */
-export function attachPhotoToPatient(patientId: string, uri: string, user?: DeptUser) {
+const NOTE_IMAGE_LOCAL_MAP_PREFIX = "note_image_local_map_v1:";
+
+/** Device-local exact identity map: meta id / content hash -> local URI.
+ * Written when an image is attached here or imported from the Drive PDF,
+ * so a synced note page resolves its OWN image on this device. Never
+ * synced (app_meta is device-local) and never guessed by index. */
+export function getNoteImageLocalMap(patientId: string): Record<string, string> {
+  try {
+    initializeDatabase();
+    const row = db.getFirstSync<any>("SELECT value FROM app_meta WHERE key=? LIMIT 1",
+      [NOTE_IMAGE_LOCAL_MAP_PREFIX + patientId]);
+    const parsed = row?.value ? JSON.parse(String(row.value)) : {};
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch { return {}; }
+}
+
+export function recordNoteImageLocalMap(patientId: string, entries: { id?: string; hash?: string; uri: string }[]) {
+  try {
+    if (!patientId || !entries.length) return;
+    initializeDatabase();
+    const map = getNoteImageLocalMap(patientId);
+    for (const entry of entries) {
+      if (!entry.uri) continue;
+      if (entry.id) map[entry.id] = entry.uri;
+      if (entry.hash) map[entry.hash] = entry.uri;
+    }
+    db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES(?,?)",
+      [NOTE_IMAGE_LOCAL_MAP_PREFIX + patientId, JSON.stringify(map)]);
+  } catch {}
+}
+
+export function getPatientImageMetaForPatient(patientId: string): PatientImageMeta[] {
+  try {
+    initializeDatabase();
+    const row = db.getFirstSync<any>("SELECT custom_data_json FROM patients WHERE id=? LIMIT 1", [patientId]);
+    let customData: any = {};
+    try { customData = JSON.parse(String(row?.custom_data_json || "{}")); } catch {}
+    return parsePatientImageMeta(customData?.[PATIENT_IMAGE_META_KEY]);
+  } catch { return []; }
+}
+
+export function attachPhotoToPatient(patientId: string, uri: string, user?: DeptUser): NoteImageRef {
   initializeDatabase();
   const row = db.getFirstSync<any>("SELECT photos_json, photo_uri, custom_data_json FROM patients WHERE id=? LIMIT 1", [patientId]);
   if (!row) throw new Error("Patient not found.");
   let photos: string[] = [];
   try { const parsed = JSON.parse(String(row.photos_json || "[]")); if (Array.isArray(parsed)) photos = parsed.filter((x: any) => typeof x === "string" && x); } catch {}
   if (!photos.length && row.photo_uri) photos = [String(row.photo_uri)];
-  if (photos.includes(uri)) return;
+  // Heal exact duplicates already stored (same image attached twice).
+  photos = dedupeExactImageUris(photos);
+  const contentHash = noteImageContentHash(uri);
+  const sameContent = photos.find((existing) =>
+    /^data:image\//i.test(existing) && noteImageContentHash(existing) === contentHash);
+  if (sameContent && sameContent !== uri) {
+    let existingCustom: any = {};
+    try { existingCustom = JSON.parse(String(row.custom_data_json || "{}")); } catch {}
+    const existingMeta = parsePatientImageMeta(existingCustom?.[PATIENT_IMAGE_META_KEY]);
+    const aligned = existingMeta.length === photos.length ? existingMeta[photos.indexOf(sameContent)] : undefined;
+    const ref = { id: aligned?.id || "", hash: contentHash };
+    recordNoteImageLocalMap(patientId, [{ ...ref, uri: sameContent }]);
+    return ref;
+  }
+  if (photos.includes(uri)) {
+    // Already attached: return its existing identity, never a new one.
+    let existingCustom: any = {};
+    try { existingCustom = JSON.parse(String(row.custom_data_json || "{}")); } catch {}
+    const existingMeta = parsePatientImageMeta(existingCustom?.[PATIENT_IMAGE_META_KEY]);
+    const aligned = existingMeta.length === photos.length ? existingMeta[photos.indexOf(uri)] : undefined;
+    const ref = { id: aligned?.id || "", hash: contentHash };
+    recordNoteImageLocalMap(patientId, [{ ...ref, uri }]);
+    return ref;
+  }
   photos.push(uri);
   let customData: Record<string, string> = {};
   try {
@@ -512,8 +580,9 @@ export function attachPhotoToPatient(patientId: string, uri: string, user?: Dept
     }
   } catch {}
   const meta = parsePatientImageMeta(customData[PATIENT_IMAGE_META_KEY]);
+  const metaId = "img-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10);
   meta.push({
-    id: "img-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10),
+    id: metaId,
     hash: "",
     addedById: String(user?.id || ""),
     addedByName: String(user?.name || ""),
@@ -526,6 +595,9 @@ export function attachPhotoToPatient(patientId: string, uri: string, user?: Dept
     "UPDATE patients SET photos_json=?, photo_uri=?, custom_data_json=?, updated_at=? WHERE id=?",
     [JSON.stringify(photos), photos[0] || uri, JSON.stringify(customData), nowIso(), patientId],
   );
+  const ref = { id: metaId, hash: contentHash };
+  recordNoteImageLocalMap(patientId, [{ ...ref, uri }]);
+  return ref;
 }
 
 export function addDosage(input: {
@@ -1161,7 +1233,7 @@ export function operationNoteUndonePatientIds(role: string | null | undefined): 
 
 export function addNotePage(input: {
   patient: DeptPatient; title?: string; text: string; penStrokes?: any[];
-  imageUris?: string[]; imageIndexes?: number[]; typeStyle?: string; startLine?: number;
+  imageUris?: string[]; imageIndexes?: number[]; imageRefs?: NoteImageRef[]; typeStyle?: string; startLine?: number;
   noteCategory?: string; nextFollowUpDate?: string; operationNoteDone?: boolean; user: DeptUser;
 }): DeptRecord {
   if (!canAddNotePage(input.user.role)) {
@@ -1183,10 +1255,13 @@ export function addNotePage(input: {
       noteCategory,
       text: input.text.trim(),
       penStrokes: input.penStrokes || [],
-      // Local URIs help this phone; indexes resolve the same pictures in
-      // patient pictures/PDF on other phones. No image bytes in payload.
+      // Local URIs help this phone; imageRefs (meta id + full content
+      // hash) are the exact identity other phones resolve by. Indexes
+      // are legacy only and must never be used to pick an image: photo
+      // order differs per device and an index shows a WRONG image.
       imageUris: input.imageUris || [],
       imageIndexes: input.imageIndexes || [],
+      imageRefs: input.imageRefs || [],
       typeStyle: input.typeStyle || "hand", startLine: input.startLine || 0,
       nextFollowUpDate: input.nextFollowUpDate || "",
       operationNoteDone: noteCategory === "operation" && input.operationNoteDone === true,
@@ -1205,7 +1280,7 @@ function isRecordCreator(user: DeptUser, record: DeptRecord): boolean {
 
 export function updateNotePage(input: {
   id: string; title?: string; text: string; penStrokes?: any[];
-  imageUris?: string[]; imageIndexes?: number[]; typeStyle?: string; startLine?: number;
+  imageUris?: string[]; imageIndexes?: number[]; imageRefs?: NoteImageRef[]; typeStyle?: string; startLine?: number;
   noteCategory?: string; nextFollowUpDate?: string; operationNoteDone?: boolean; user: DeptUser;
 }): DeptRecord {
   // Legacy admission pre-op/post-op virtual page: write back to admission.
@@ -1234,6 +1309,7 @@ export function updateNotePage(input: {
     strokes: input.penStrokes ?? page.payload.strokes ?? page.payload.penStrokes ?? [],
     imageUris: input.imageUris ?? page.payload.imageUris ?? [],
     imageIndexes: input.imageIndexes ?? page.payload.imageIndexes ?? [],
+    imageRefs: input.imageRefs ?? page.payload.imageRefs ?? [],
     typeStyle: input.typeStyle ?? page.payload.typeStyle ?? "hand", startLine: input.startLine ?? page.payload.startLine ?? 0,
     nextFollowUpDate: input.nextFollowUpDate ?? page.payload.nextFollowUpDate ?? "",
     operationNoteDone: noteCategory === "operation" && (input.operationNoteDone ?? page.payload.operationNoteDone) === true,
