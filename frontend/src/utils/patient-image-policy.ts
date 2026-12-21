@@ -203,7 +203,18 @@ export function canDeleteImage(
 ): boolean {
   if (!user || (!clean(user.id) && !clean(user.email))) return false;
   if (isAdminUser(user)) return true;
-  if (!meta) return false;
+  // Unknown older image: no owner proof at all (legacy fallback, or meta
+  // with no adder id/email — e.g. Rizwan's deleted note pics left in
+  // Edit Patient labelled "unknown (older image)" with NO delete button
+  // for anyone but admin/creator, so they could never be removed).
+  // A doctor may delete such an ownerless image; staff may not. An image
+  // with a known owner stays own/admin only, unchanged.
+  const ownerless = !meta || clean(meta.source) === "legacy" ||
+    (!clean(meta.addedById) && !clean(meta.addedByEmail));
+  if (ownerless) {
+    return clean(user.role).toLowerCase() === "doctor" ||
+      (!!meta && samePerson(user, meta));
+  }
   return samePerson(user, meta);
 }
 
@@ -829,7 +840,13 @@ export function separateNoteImagesFromPhotos(input: {
   photos.forEach((uri, index) => {
     const uriHash = noteImageContentHash(uri);
     const entry = meta.find((e) => e.hash && e.hash === uriHash) ||
-      (aligned ? live[index] : undefined) || null;
+      (aligned ? live[index] : undefined) ||
+      // PDF-render copy: render hash differs from the original note
+      // image hash, and tombstones make live count != photo count, so
+      // alignment above fails and the copy never heals. Meta order is
+      // PDF page order (tombstones keep their slot), so when total
+      // meta aligns with the photo list, meta[index] is this page.
+      (meta.length === photos.length ? meta[index] : undefined) || null;
     const deadRef = deletedRefs.find((r) => matches(r, entry, uriHash));
     // A synced note tombstone whose photo copy is still here (union sync
     // re-added the photo, or this device never healed): remove the copy.

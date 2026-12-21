@@ -27,7 +27,7 @@ import { REVIEW_QUICK_REPLIES, reviewQuickReplyText, templatesForCategory, templ
 import { ZoomableImageViewer } from "@/src/components/ZoomableImageViewer";
 import {
   activeAdmissionForPatient, addDosage, addLabReport,
-  attachPhotoToPatient, attachNoteImage, collectLocalNoteImages, separateNoteImagesForPatient, applyDeletedNoteImages, recordNoteImageLocalMap, recordNoteImageOwners, removeNoteImageLocalMap, getNoteImageOwners, dischargePatient, getDeptRecord, getPatientForDepartment,
+  attachPhotoToPatient, attachNoteImage, collectLocalNoteImages, backfillNoteImageRefs, separateNoteImagesForPatient, applyDeletedNoteImages, recordNoteImageLocalMap, recordNoteImageOwners, removeNoteImageLocalMap, getNoteImageOwners, dischargePatient, getDeptRecord, getPatientForDepartment,
   listDeptRecords, listDepartmentUsers, replyReview, requestReview, stopDosage,
   addVitals, addOrder, addTask, addOperation, completeDeptEntry,
   addNotePage, deleteNotePage, deletePatientHistory, transferPatient, updateNotePage, userCanDelete, listUnifiedNotePages, getNoteImageLocalMap, getPatientImageMetaForPatient, type DeptRecord, type DeptUser,
@@ -133,12 +133,21 @@ export default function PatientFileScreen() {
           // existed (or while Google was disconnected) never uploaded,
           // so other users could not see them. Upload every local live
           // note image missing from Drive, exact identity only.
+          // Old pages with no refs: backfill exact identity + sync it,
+          // else other users can never resolve the Drive bytes.
+          const backfilled = backfillNoteImageRefs(patientId, deptUser);
+          for (const pageId of backfilled) queueOrthoRecordSync("dept_records", pageId);
+          if (backfilled.length) queueDriveBackupForTable("dept_records");
           const inDrive = new Set(live.flatMap((e) => [e.id, e.hash].filter(Boolean)));
           const missing = collectLocalNoteImages(patientId).filter((e) =>
             !(e.id && inDrive.has(e.id)) && !(e.hash && inDrive.has(e.hash)));
           if (missing.length) await uploadNoteImagesToDrive(patientId, missing).catch(() => {});
           if ((live.length || dead.length) && !cancelled) reload();
-        } catch { /* Google not connected yet: note text still opens */ }
+        } catch {
+          // Do not burn the once-only run on a Drive failure: next
+          // focus/open retries, so other users' note images still arrive.
+          imageAutoRunRef.current = "";
+        }
         const result = await importPatientImagesFromDrive(patientId, { mode: "auto", user: deptUser as any });
         // Import must never put note images back into patient photos.
         if (separateNoteImagesForPatient(patientId).length && !cancelled) reload();

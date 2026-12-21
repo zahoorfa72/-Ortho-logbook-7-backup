@@ -36,6 +36,7 @@ import {
   deletedImageMeta,
   shouldAutoDownload,
   shouldProbeDriveForImages,
+  noteImageContentHash,
 } from "@/src/utils/patient-image-policy";
 import {
   getPatientImageLocalState,
@@ -404,6 +405,9 @@ async function doImportPatientImagesFromDrive(
     }
     const entryForUri = meta.find((e) => e.id === metaId);
     if (entryForUri && isDeletedImageMeta(entryForUri)) continue;
+    // Unknown-older delete tombstone is keyed by exact content hash.
+    if (meta.some((e) => isDeletedImageMeta(e) && e.hash &&
+        e.hash === noteImageContentHash(uri))) continue;
     preserved.push(uri);
     if (metaId) recordNoteImageLocalMap(id, [{ id: metaId, uri }]);
   }
@@ -436,6 +440,9 @@ async function doImportPatientImagesFromDrive(
       skippedExpired++;
       continue;
     }
+    // Unknown-older delete: exact page content tombstoned, never re-add.
+    if (meta.some((e) => isDeletedImageMeta(e) && e.hash &&
+        e.hash === noteImageContentHash(pages[index].uri))) continue;
     const pageHash = await hashPatientImage(pages[index].uri).catch(() => "");
     // This exact page was imported before (seen by page hash) or is
     // already in the patient file: skip it, map identity to kept copy.
