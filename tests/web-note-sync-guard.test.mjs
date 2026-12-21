@@ -5,7 +5,7 @@ const sync = readFileSync("frontend/src/utils/sync/supabase-local-sync.ts", "utf
 const page = readFileSync("frontend/app/patient-file.tsx", "utf8");
 const app = JSON.parse(readFileSync("frontend/app.json", "utf8"));
 test("note create/edit/delete explicitly queue Supabase sync and kick a pass", () => {
-  assert.equal(app.expo.version, "1.6.28");
+  assert.equal(app.expo.version, "1.6.29");
   assert.equal(app.expo.runtimeVersion, "1.6.5");
   assert.match(sync, /export function queueOrthoRecordSync/);
   assert.match(sync, /INSERT INTO ortho_sync_outbox\(entity_type,entity_id,operation,payload_json,status,auto_approve,created_at\)/);
