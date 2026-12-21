@@ -31,7 +31,7 @@ test("note pen capture + touch-action none, create scroll retry, voice web note"
   assert.match(v,/Voice is not supported in this browser/);
   assert.match(v,/code === "no-speech"\) return/);
 });
-test("version 1.6.11/40",()=>{
+test("version 1.6.12/40",()=>{
   const app=JSON.parse(read("frontend/app.json")).expo;
-  assert.equal(app.version,"1.6.11"); assert.equal(app.android.versionCode,40);
+  assert.equal(app.version,"1.6.12"); assert.equal(app.android.versionCode,41);
 });

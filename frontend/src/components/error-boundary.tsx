@@ -9,6 +9,7 @@ import * as Clipboard from "expo-clipboard";
 
 import { makeStyles } from "@/src/theme";
 import { buildProblemReport, recordDiagnosticError } from "@/src/utils/problem-report";
+import { shareTextWeb } from "@/src/utils/web-file";
 
 type ErrorBoundaryState = { error: Error | null };
 
@@ -51,7 +52,9 @@ function ErrorFallback({ error, resetError }: { error: Error; resetError: () => 
 
   const handleShareReport = async () => {
     try {
-      await Share.share({ title: "Ortho Logbook crash report", message: await buildProblemReport("", error) });
+      const report = await buildProblemReport("", error);
+      if (Platform.OS === "web") await shareTextWeb("Ortho Logbook crash report", report);
+      else await Share.share({ title: "Ortho Logbook crash report", message: report });
     } catch {
       Alert.alert("Could not share report", "Please use the Report a Problem option after reopening the app.");
     }

@@ -13,7 +13,7 @@ test("web import resolves idb PDF bytes to blob and persists data URI",()=>{
   assert.match(s,/Platform\.OS === "web"[\s\S]{0,400}data:image/);
   assert.match(s,/typeof page === "string" \? \{ uri: page \}/);
 });
-test("version 1.6.11/39",()=>{
+test("version 1.6.12/39",()=>{
   const app=JSON.parse(read("frontend/app.json")).expo;
-  assert.equal(app.version,"1.6.11"); assert.equal(app.android.versionCode,40);
+  assert.equal(app.version,"1.6.12"); assert.equal(app.android.versionCode,41);
 });

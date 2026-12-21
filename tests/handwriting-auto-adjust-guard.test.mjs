@@ -113,7 +113,7 @@ test("note page + PenPad flush on completion, never mid-stroke, type strokes not
   assert.match(pen, /resetHandwritingAdjust\(\);\n            const convertedStrokes = textToHandwritingStrokes/);
   assert.match(pen, /lineHeightPx: b\.height \/ 10/);
   const app = JSON.parse(read("frontend/app.json")).expo;
-  assert.equal(app.version,"1.6.11"); assert.equal(app.android.versionCode,40);
+  assert.equal(app.version,"1.6.12"); assert.equal(app.android.versionCode,41);
 });
 
 test("screenshot: second raw row fills line 1 first, wraps only when line complete", () => {

@@ -6,7 +6,8 @@ import * as FileSystem from "expo-file-system";
 import { Image } from "expo-image";
 import { useCallback, useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { Platform, Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { readUriBase64Web } from "@/src/utils/web-file";
 import Ionicons from "@react-native-vector-icons/ionicons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -138,9 +139,11 @@ export default function BrandingScreen() {
     const uri = result.assets[0]?.uri;
     if (!base64 && uri) {
       try {
-        base64 = await FileSystem.readAsStringAsync(uri, {
-          encoding: FileSystem.EncodingType.Base64,
-        });
+        base64 = Platform.OS === "web"
+          ? await readUriBase64Web(uri)
+          : await FileSystem.readAsStringAsync(uri, {
+              encoding: (FileSystem as any).EncodingType?.Base64 ?? "base64",
+            } as any);
       } catch {
         toast("Could not read the selected image.", "error");
         return;

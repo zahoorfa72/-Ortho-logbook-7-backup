@@ -8,6 +8,8 @@ import Ionicons from "@react-native-vector-icons/ionicons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import * as Print from "expo-print";
 import * as Sharing from "expo-sharing";
+import { Platform } from "react-native";
+import { printHtmlWeb } from "@/src/utils/web-file";
 
 import { api } from "@/src/api/client";
 import { useAuth } from "@/src/auth/AuthContext";
@@ -109,6 +111,7 @@ export default function InventoryUsage() {
       <table><thead><tr><th>Category</th><th>Item name</th><th>Size</th><th>Unit</th><th>Requirement quantity</th></tr></thead><tbody>${body}</tbody></table>
       </body></html>`;
     try {
+      if (Platform.OS === "web") { await printHtmlWeb(html); return; }
       const file = await Print.printToFileAsync({ html });
       if (await Sharing.isAvailableAsync()) await Sharing.shareAsync(file.uri, { mimeType:"application/pdf", dialogTitle:`Yearly Inventory Requirements ${year}` });
       else Alert.alert("PDF created", file.uri);

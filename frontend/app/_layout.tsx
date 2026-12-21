@@ -24,6 +24,9 @@ import { SupabaseChangeApprovalAlert } from "@/src/components/supabase-change-ap
 import { SupabaseSyncStatus } from "@/src/components/supabase-sync-status";
 import { AppUpdatePrompt } from "@/src/components/app-update-prompt";
 import { installGlobalErrorCapture } from "@/src/utils/problem-report";
+import { WebAlertHost, installWebAlert } from "@/src/components/web-alert";
+
+installWebAlert();
 
 LogBox.ignoreAllLogs(true);
 
@@ -240,6 +243,7 @@ export default function RootLayout() {
                   </Stack>
                   </KeyboardAvoidingView>
                     <StatusOverlay />
+                    <WebAlertHost />
                   </ToastProvider>
                 </AuthProvider>
               </KeyboardProvider>
