@@ -24,8 +24,8 @@
       }
     </style>
   <meta name="theme-color" content="#0f766e">
-<link rel="icon" href="favicon.ico"/><link rel="preload" href="_expo/static/css/native-tabs.module-78b0f59737571f455720970791a36bdd.css" as="style">
-<link rel="stylesheet" href="_expo/static/css/native-tabs.module-78b0f59737571f455720970791a36bdd.css"></head>
+<link rel="icon" href="/-Ortho-logbook-7-backup/favicon.ico"/><link rel="preload" href="/-Ortho-logbook-7-backup/_expo/static/css/native-tabs.module-12b5f0db404e921be61907f147e8f307.css" as="style">
+<link rel="stylesheet" href="/-Ortho-logbook-7-backup/_expo/static/css/native-tabs.module-12b5f0db404e921be61907f147e8f307.css"></head>
 
   <body>
     <!-- Use static rendering with Expo Router to support running without JavaScript. -->
@@ -34,34 +34,24 @@
     </noscript>
     <!-- The root element for your Expo app. -->
     <div id="root"></div>
-  <script>(async()=>{try{if('serviceWorker' in navigator){const regs=await navigator.serviceWorker.getRegistrations();for(const r of regs)await r.unregister();}if(window.caches){const ks=await caches.keys();for(const k of ks)await caches.delete(k);}}catch(e){}})();</script><script>window.addEventListener("error",function(e){document.body.innerHTML="<pre style=\"padding:16px;white-space:pre-wrap\">"+(e.message||e.error||"error")+"</pre>"});window.addEventListener("unhandledrejection",function(e){document.body.innerHTML="<pre style=\"padding:16px;white-space:pre-wrap\">"+((e.reason&&e.reason.message)||e.reason||"rejection")+"</pre>"});</script><script src="https://cdn.jsdelivr.net/npm/sql.js@1.10.3/dist/sql-wasm.js"></script>
+  
+<script src="https://cdn.jsdelivr.net/npm/sql.js@1.10.3/dist/sql-wasm.js"></script>
 <script>
-window.__ORTHO_WEB_DB_READY__ = (async () => {
-  const SQL = await initSqlJs({ locateFile: (f) => "https://cdn.jsdelivr.net/npm/sql.js@1.10.3/dist/" + f });
-  const idb = await new Promise((resolve, reject) => {
-    const req = indexedDB.open("ortho-web-db", 1);
-    req.onupgradeneeded = () => req.result.createObjectStore("db");
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
-  });
-  const saved = await new Promise((resolve) => {
-    const tx = idb.transaction("db", "readonly").objectStore("db").get("main");
-    tx.onsuccess = () => resolve(tx.result || null);
-    tx.onerror = () => resolve(null);
-  });
-  window.__ORTHO_WEB_DB__ = saved ? new SQL.Database(new Uint8Array(saved)) : new SQL.Database();
-  let timer = null;
-  window.__ORTHO_WEB_DB_PERSIST__ = () => {
-    clearTimeout(timer);
-    timer = setTimeout(() => {
-      try {
-        const bytes = window.__ORTHO_WEB_DB__.export();
-        idb.transaction("db", "readwrite").objectStore("db").put(bytes.buffer, "main");
-      } catch (e) {}
-    }, 300);
-  };
-})();
+window.__ORTHO_WEB_DB_READY__=(async()=>{const SQL=await initSqlJs({locateFile:f=>"https://cdn.jsdelivr.net/npm/sql.js@1.10.3/dist/"+f});const idb=await new Promise((res,rej)=>{const r=indexedDB.open("ortho-web-db",1);r.onupgradeneeded=()=>r.result.createObjectStore("db");r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)});const saved=await new Promise(res=>{const t=idb.transaction("db","readonly").objectStore("db").get("main");t.onsuccess=()=>res(t.result||null);t.onerror=()=>res(null)});window.__ORTHO_WEB_DB__=saved?new SQL.Database(new Uint8Array(saved)):new SQL.Database();let timer=null;window.__ORTHO_WEB_DB_PERSIST__=()=>{clearTimeout(timer);timer=setTimeout(()=>{try{const b=window.__ORTHO_WEB_DB__.export();idb.transaction("db","readwrite").objectStore("db").put(b.buffer,"main")}catch(e){}},300)};})();
 </script>
-<script>(async()=>{await window.__ORTHO_WEB_DB_READY__;const parts=[];for(let i=0;i<5;i++){parts.push(await (await fetch("entry-part-"+i+".txt?v=19",{cache:"no-store"})).text());}const blob=new Blob([parts.join("")],{type:"text/javascript"});const s=document.createElement("script");s.src=URL.createObjectURL(blob);document.body.appendChild(s);})();</script>
+<script>(async()=>{try{if('serviceWorker' in navigator){for(const r of await navigator.serviceWorker.getRegistrations())await r.unregister();}if(window.caches){for(const k of await caches.keys())await caches.delete(k);}}catch(e){}
+await window.__ORTHO_WEB_DB_READY__;
+const ap=[];for(let i=0;i<5;i++){ap.push(await (await fetch("assets-part-"+i+".txt?v=20",{cache:"no-store"})).text());}
+(0,eval)(ap.join(""));
+const A=self.__ORTHO_ASSETS__||{};
+let css="";
+for(const k of Object.keys(A)){if(k.endsWith(".ttf")){const fam=k.split("/").pop().replace(/\.[a-f0-9]{32}\.ttf$/,"");css+="@font-face{font-family:'"+fam+"';src:url(data:font/ttf;base64,"+A[k]+") format('truetype');font-display:swap}";}}
+const st=document.createElement("style");st.textContent=css;document.head.appendChild(st);
+try{await document.fonts.load("20px Ionicons");}catch(e){}
+const fixImg=()=>{document.querySelectorAll("img").forEach(img=>{const src=img.getAttribute("src")||"";for(const k of Object.keys(A)){if(src.includes(k.split("/").pop())){img.src="data:image/png;base64,"+A[k];break;}}});};
+new MutationObserver(fixImg).observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:["src"]});
+const parts=[];for(let i=0;i<5;i++){parts.push(await (await fetch("entry-part-"+i+".txt?v=20",{cache:"no-store"})).text());}
+const s=document.createElement("script");s.src=URL.createObjectURL(new Blob([parts.join("")],{type:"text/javascript"}));document.body.appendChild(s);
+})();</script>
 </body>
 </html>
