@@ -29,6 +29,7 @@ export function SupabaseSyncStatus() {
   const [submittedCount, setSubmittedCount] = useState(0);
   const [realtimeDead, setRealtimeDead] = useState(false);
   const connectionCheckInFlight = useRef(false);
+  const lastRefreshSignature = useRef("");
 
   const refresh = useCallback(async () => {
     if (!user) {
@@ -40,28 +41,38 @@ export function SupabaseSyncStatus() {
       storage.secureGet("ortho_supabase_status_v1", ""),
       storage.secureGet("ortho_supabase_workspace_id_v1", ""),
     ]);
-    setStatus(String(savedStatus || "") as CloudStatus);
-    setHasWorkspace(Boolean(workspaceId));
-    const conflictRow = db.getFirstSync<any>("SELECT COUNT(*) AS count FROM ortho_sync_conflicts WHERE resolved_at IS NULL");
-    const blockedPermissionRows = db.getAllSync<any>("SELECT entity_type FROM ortho_sync_outbox WHERE status='blocked_permission'");
+    // One aggregate query instead of seven, and no state writes (hence no
+    // overlay re-render) when nothing changed since the last refresh.
+    const counts = db.getFirstSync<any>(
+      "SELECT" +
+      " (SELECT COUNT(*) FROM ortho_sync_conflicts WHERE resolved_at IS NULL) AS conflicts," +
+      " (SELECT COUNT(*) FROM ortho_sync_outbox WHERE status='blocked_payload') AS blocked_payload," +
+      " (SELECT COUNT(*) FROM ortho_sync_outbox WHERE status='blocked_server') AS blocked_server," +
+      " (SELECT COUNT(*) FROM ortho_sync_outbox WHERE status='pending') AS pending," +
+      " (SELECT COUNT(*) FROM ortho_sync_outbox WHERE status='submitted') AS submitted",
+    );
+    const blockedPermissionRows = user.role === "admin"
+      ? []
+      : db.getAllSync<any>("SELECT entity_type FROM ortho_sync_outbox WHERE status='blocked_permission'");
     const patientTypes = new Set(["patients", "patient_history", "patient_implants", "ortho_intelligence_records", "dept_records"]);
     const stillBlocked = blockedPermissionRows.filter((row: any) => {
-      if (user.role === "admin") return false;
       const entityType = String(row.entity_type || "");
       return patientTypes.has(entityType) ? !user.canEditPatients : !user.fullAppAccess;
     }).length;
-    const blockedPayloadRow = db.getFirstSync<any>("SELECT COUNT(*) AS count FROM ortho_sync_outbox WHERE status='blocked_payload'");
-    const blockedServerRow = db.getFirstSync<any>("SELECT COUNT(*) AS count FROM ortho_sync_outbox WHERE status='blocked_server'");
-    const queuedRow = db.getFirstSync<any>("SELECT COUNT(*) AS count FROM ortho_sync_outbox WHERE status IN ('pending','submitted')");
-    const pendingRow = db.getFirstSync<any>("SELECT COUNT(*) AS count FROM ortho_sync_outbox WHERE status='pending'");
-    const submittedRow = db.getFirstSync<any>("SELECT COUNT(*) AS count FROM ortho_sync_outbox WHERE status='submitted'");
-    setSubmittedCount(Number(submittedRow?.count || 0));
-    setLocalConflictCount(Number(conflictRow?.count || 0));
+    const signature = [savedStatus, workspaceId, counts?.conflicts, counts?.blocked_payload,
+      counts?.blocked_server, counts?.pending, counts?.submitted, stillBlocked,
+      isOrthoRealtimeDead()].join("|");
+    if (signature === lastRefreshSignature.current) return;
+    lastRefreshSignature.current = signature;
+    setStatus(String(savedStatus || "") as CloudStatus);
+    setHasWorkspace(Boolean(workspaceId));
+    setSubmittedCount(Number(counts?.submitted || 0));
+    setLocalConflictCount(Number(counts?.conflicts || 0));
     setBlockedCount(stillBlocked);
-    setBlockedPayloadCount(Number(blockedPayloadRow?.count || 0));
-    setBlockedServerCount(Number(blockedServerRow?.count || 0));
-    setQueuedCount(Number(queuedRow?.count || 0));
-    setPendingCount(Number(pendingRow?.count || 0));
+    setBlockedPayloadCount(Number(counts?.blocked_payload || 0));
+    setBlockedServerCount(Number(counts?.blocked_server || 0));
+    setQueuedCount(Number(counts?.pending || 0) + Number(counts?.submitted || 0));
+    setPendingCount(Number(counts?.pending || 0));
     // A dead realtime channel means instant updates are off and the phone
     // only learns about approvals on the 30 s poll — worth showing, since
     // "approved but not appearing" is exactly what that looks like.
@@ -97,9 +108,13 @@ export function SupabaseSyncStatus() {
       void checkConnection();
     });
     const statusTimer = setInterval(() => {
+      if (AppState.currentState !== "active") return;
       void refresh().catch(error => console.warn("[supabase-status] local status refresh deferred:", error));
     }, 30_000);
-    const connectionTimer = setInterval(() => { void checkConnection(); }, 60_000);
+    const connectionTimer = setInterval(() => {
+      if (AppState.currentState !== "active") return;
+      void checkConnection();
+    }, 60_000);
     const subscription = AppState.addEventListener("change", state => {
       if (state === "active") {
         void refresh().catch(error => console.warn("[supabase-status] local status refresh deferred:", error));

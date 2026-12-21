@@ -66,8 +66,8 @@ test("early returns and failures refresh the stored status", () => {
 test("failure counter is reset only when a pass writes a fresh status", () => {
   const membershipBlock = runSync.slice(0, runSync.indexOf("const liveRole"));
   assert.doesNotMatch(membershipBlock, /consecutiveSyncFailures = 0/);
-  assert.match(runSync, /await storage\.secureSet\("ortho_supabase_status_v1", interimStatus\);\s*\n\s*consecutiveSyncFailures = 0;/);
-  assert.match(runSync, /await storage\.secureSet\("ortho_supabase_status_v1", nextStatus\);\s*\n\s*consecutiveSyncFailures = 0;/);
+  assert.match(runSync, /await writeSyncStatusOnce\(interimStatus\);\s*\n\s*consecutiveSyncFailures = 0;/);
+  assert.match(runSync, /await writeSyncStatusOnce\(nextStatus\);\s*\n\s*consecutiveSyncFailures = 0;/);
 });
 
 // 4. Deterministic submit rejections must leave the pending queue.

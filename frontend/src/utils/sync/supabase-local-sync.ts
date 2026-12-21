@@ -16,6 +16,7 @@ import {
   reviewOrthoChange,
   registerOrthoDevice,
   subscribeToOrthoApprovedChanges,
+  isOrthoRealtimeDead,
   type CloudChange,
   type OrthoRole,
 } from "@/src/utils/sync/supabase-sync";
@@ -53,6 +54,12 @@ export function deriveOrthoSyncStatus(
 
 /** Recompute the stored status from the live outbox, for passes that end
  *  early or fail before the normal status writes in runSync. */
+let lastWrittenSyncStatus = "";
+async function writeSyncStatusOnce(status: string): Promise<void> {
+  if (status === lastWrittenSyncStatus) return;
+  lastWrittenSyncStatus = status;
+  await storage.secureSet("ortho_supabase_status_v1", status);
+}
 async function writeLiveSyncStatus(): Promise<void> {
   const pendingCount = Number(db.getFirstSync<any>(
     "SELECT COUNT(*) AS count FROM ortho_sync_outbox WHERE status='pending'",
@@ -60,7 +67,7 @@ async function writeLiveSyncStatus(): Promise<void> {
   const submittedCount = Number(db.getFirstSync<any>(
     "SELECT COUNT(*) AS count FROM ortho_sync_outbox WHERE status='submitted'",
   )?.count || 0);
-  await storage.secureSet("ortho_supabase_status_v1", deriveOrthoSyncStatus(pendingCount, submittedCount));
+  await writeSyncStatusOnce(deriveOrthoSyncStatus(pendingCount, submittedCount));
 }
 
 /**
@@ -157,6 +164,7 @@ let permissionSignature = "";
 let consecutiveSyncFailures = 0;
 let consecutiveMissingMembership = 0;
 let lastSyncStartedAt = 0;
+let lastAdminPendingCheckAt = 0;
 // Supabase entity_type (snake_case) -> Drive auto-backup table name.
 const DRIVE_TABLE_BY_ENTITY: Record<string, string> = {
   patients: "patients",
@@ -1230,7 +1238,10 @@ async function runSync(workspaceId: string, deviceId: string, userId: string): P
       // A crash mid-seed can leave triggers suppressed forever, so no new
       // patient/inventory rows ever enter the outbox. Always clear on sync.
       try {
-        db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES('ortho_sync_suppressed','0')");
+        // Only write when actually stuck: an unconditional write every pass
+        // forced a whole-database export on web (sql.js) every 15 seconds.
+        const stuck = db.getFirstSync<any>("SELECT value FROM app_meta WHERE key='ortho_sync_suppressed'")?.value;
+        if (stuck === "1") db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES('ortho_sync_suppressed','0')");
       } catch {}
       // Refresh an expiring token at the top of EVERY pass, not only on
       // foreground resume: poll- and realtime-triggered passes used to fail
@@ -1277,7 +1288,7 @@ async function runSync(workspaceId: string, deviceId: string, userId: string): P
             [inactiveEmail],
           );
         }
-        await storage.secureSet("ortho_supabase_status_v1", "waiting_for_admin_invitation");
+        await writeSyncStatusOnce("waiting_for_admin_invitation");
         registeredDeviceKey = "";
         return;
       }
@@ -1299,7 +1310,8 @@ async function runSync(workspaceId: string, deviceId: string, userId: string): P
         can_edit_patients: Boolean(membership.can_edit_patients),
         full_app_access: Boolean(membership.full_app_access),
       };
-      if (liveRole === "admin") {
+      if (liveRole === "admin" && Date.now() - lastAdminPendingCheckAt > 5 * 60 * 1000) {
+        lastAdminPendingCheckAt = Date.now();
         try {
           const { data: ownPending } = await supabase
             .from("change_requests")
@@ -1424,11 +1436,19 @@ async function runSync(workspaceId: string, deviceId: string, userId: string): P
       // Heal permission blocks from older builds and collapse duplicates
       // per entity so the count can never grow while the app sits idle.
       try {
-        db.runSync("UPDATE ortho_sync_outbox SET status='pending' WHERE status='blocked_permission'");
-        db.runSync(`UPDATE ortho_sync_outbox SET status='superseded'
-          WHERE status='pending' AND id NOT IN (
-            SELECT MAX(id) FROM ortho_sync_outbox WHERE status='pending'
-            GROUP BY entity_type, entity_id)`);
+        const heal = db.getFirstSync<any>(
+          "SELECT (SELECT COUNT(*) FROM ortho_sync_outbox WHERE status='blocked_permission') AS blocked," +
+          "(SELECT COUNT(*) FROM (SELECT 1 FROM ortho_sync_outbox WHERE status='pending' GROUP BY entity_type, entity_id HAVING COUNT(*)>1)) AS dupes",
+        );
+        if (Number(heal?.blocked || 0) > 0) {
+          db.runSync("UPDATE ortho_sync_outbox SET status='pending' WHERE status='blocked_permission'");
+        }
+        if (Number(heal?.dupes || 0) > 0) {
+          db.runSync(`UPDATE ortho_sync_outbox SET status='superseded'
+            WHERE status='pending' AND id NOT IN (
+              SELECT MAX(id) FROM ortho_sync_outbox WHERE status='pending'
+              GROUP BY entity_type, entity_id)`);
+        }
       } catch {}
       const pendingBeforePass = Number(db.getFirstSync<any>(
         "SELECT COUNT(*) AS count FROM ortho_sync_outbox WHERE status='pending'"
@@ -1457,7 +1477,7 @@ async function runSync(workspaceId: string, deviceId: string, userId: string): P
           "SELECT COUNT(*) AS count FROM ortho_sync_outbox WHERE status='submitted'"
         )?.count || 0);
         const interimStatus = deriveOrthoSyncStatus(pendingCount, submittedCount);
-        await storage.secureSet("ortho_supabase_status_v1", interimStatus);
+        await writeSyncStatusOnce(interimStatus);
         consecutiveSyncFailures = 0;
       }
       // Approved change_events are the incremental source of truth. Do not
@@ -1473,7 +1493,7 @@ async function runSync(workspaceId: string, deviceId: string, userId: string): P
           "SELECT COUNT(*) AS count FROM ortho_sync_outbox WHERE status='submitted'"
         )?.count || 0);
         const nextStatus = deriveOrthoSyncStatus(pendingCount, submittedCount);
-        await storage.secureSet("ortho_supabase_status_v1", nextStatus);
+        await writeSyncStatusOnce(nextStatus);
         consecutiveSyncFailures = 0;
         if (pendingCount < pendingBeforePass) syncRerunRequested = true;
       }
@@ -1488,7 +1508,7 @@ async function runSync(workspaceId: string, deviceId: string, userId: string): P
       // had already drained to zero.
       consecutiveSyncFailures += 1;
       if (runningWorkspace === workspaceId && consecutiveSyncFailures >= 2) {
-        await storage.secureSet("ortho_supabase_status_v1", "offline_or_unavailable");
+        await writeSyncStatusOnce("offline_or_unavailable");
       } else if (runningWorkspace === workspaceId) {
         try { await writeLiveSyncStatus(); } catch {}
       }
@@ -1547,7 +1567,19 @@ export function startOrthoCloudSync(workspaceId: string, deviceId: string, role:
     const webVisible = Platform.OS !== "web" ||
       typeof document === "undefined" || document.visibilityState !== "hidden";
     if (webVisible && (Platform.OS === "web" || AppState.currentState === "active")) {
-      void runSync(workspaceId, deviceId, userId);
+      // Adaptive poll: realtime + explicit queue kicks deliver changes
+      // immediately, so an idle pass every 15s only burned CPU/network and
+      // re-exported the web database. Poll fast only with work waiting or
+      // realtime dead; otherwise one fallback pass a minute.
+      let pending = 0;
+      try {
+        pending = Number(db.getFirstSync<any>(
+          "SELECT COUNT(*) AS count FROM ortho_sync_outbox WHERE status='pending'",
+        )?.count || 0);
+      } catch {}
+      if (pending > 0 || isOrthoRealtimeDead() || Date.now() - lastSyncStartedAt >= 60_000) {
+        void runSync(workspaceId, deviceId, userId);
+      }
     }
   }, 15_000);
   if (Platform.OS === "web" && typeof window !== "undefined") {
