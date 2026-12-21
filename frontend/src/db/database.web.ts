@@ -19,12 +19,29 @@ function __queryAll(sql: string, params: any[] = []): any[] { params=__norm(para
     return rows;
   } finally { stmt.free(); }
 }
+const __changeListeners = new Set<(event: { tableName: string }) => void>();
+export function addDatabaseChangeListener(listener: (event: { tableName: string }) => void) {
+  __changeListeners.add(listener);
+  return { remove: () => { __changeListeners.delete(listener); } };
+}
+function __emitChanges(sql: string) {
+  if (!__changeListeners.size) return;
+  const tables = new Set<string>();
+  const re = /\b(?:insert(?:\s+or\s+\w+)?\s+into|replace\s+into|update(?:\s+or\s+\w+)?|delete\s+from)\s+["'`\[]?([a-zA-Z_][a-zA-Z0-9_]*)/gi;
+  let m: any;
+  while ((m = re.exec(String(sql || "")))) tables.add(String(m[1]).toLowerCase());
+  for (const tableName of tables) {
+    for (const listener of Array.from(__changeListeners)) {
+      try { listener({ tableName }); } catch {}
+    }
+  }
+}
 export const db = {
-  execSync(sql: string) { __rawDb().exec(sql); __persist(); },
+  execSync(sql: string) { __rawDb().exec(sql); __persist(); __emitChanges(sql); },
   getAllSync(sql: string, params: any[] = []) { return __queryAll(sql, params); },
   getFirstSync(sql: string, params: any[] = []) { return __queryAll(sql, params)[0] ?? null; },
   runSync(sql: string, params: any[] = []) {
-    __rawDb().run(sql, __norm(params)); __persist();
+    __rawDb().run(sql, __norm(params)); __persist(); __emitChanges(sql);
     return { changes: __rawDb().getRowsModified?.() ?? 0, lastInsertRowId: 0 };
   },
   withTransactionSync(fn: () => any) {

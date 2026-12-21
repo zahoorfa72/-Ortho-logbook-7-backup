@@ -1,3 +1,5 @@
+import { RouteErrorBoundary } from "@/src/components/error-boundary";
+export const ErrorBoundary = RouteErrorBoundary;
 import { useMemo, useState } from "react";
 import { ActivityIndicator, Alert, FlatList, Modal, Pressable, RefreshControl, ScrollView, Text, TextInput, View } from "react-native";
 import * as ImagePicker from "expo-image-picker";

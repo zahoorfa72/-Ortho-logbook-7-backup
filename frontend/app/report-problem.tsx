@@ -1,3 +1,5 @@
+import { RouteErrorBoundary } from "@/src/components/error-boundary";
+export const ErrorBoundary = RouteErrorBoundary;
 import { router } from "expo-router";
 import { useEffect, useState } from "react";
 import { ActivityIndicator, Pressable, ScrollView, Share, Text, TextInput, View, Alert, Platform } from "react-native";

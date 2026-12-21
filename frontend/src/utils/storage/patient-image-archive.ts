@@ -6,12 +6,151 @@ import * as Print from "expo-print";
 import * as Sharing from "expo-sharing";
 import { db, initializeDatabase } from "@/src/db/database";
 import { File as ExpoFile } from "expo-file-system";
-import { Image } from "react-native";
+import { Image, Platform } from "react-native";
 import { decodeBaselineJpeg } from "@/src/utils/jpeg-decode";
 import { detectStampedPage } from "./stamped-page-detect";
 
 const ARCHIVE_KEY = "ortho_patient_image_archives_v1";
 const ARCHIVE_DIR = (FileSystem.documentDirectory || "") + "patient-image-archives/";
+
+// ---- Web patient PDF storage/generation ---------------------------------
+// Browsers have no documentDirectory. The archive PDF bytes live in
+// IndexedDB under idb://patient-pdf/<patientId>; metadata stays in
+// AsyncStorage exactly like native. Generation renders each prepared
+// image onto an A4 canvas (header+border once, plain for already-stamped
+// pages) and embeds the JPEG pages into a minimal PDF, so web uploads
+// the same one-PDF-per-patient file to Drive as Android.
+export const WEB_PDF_PREFIX = "idb://patient-pdf/";
+function webIdbFile(mode: "get" | "put" | "delete", key: string, value?: any): Promise<any> {
+  return new Promise((resolve) => {
+    try {
+      const req = (globalThis as any).indexedDB.open("ortho-web-files", 1);
+      req.onupgradeneeded = () => { try { req.result.createObjectStore("files"); } catch {} };
+      req.onerror = () => resolve(null);
+      req.onsuccess = () => {
+        try {
+          const store = req.result.transaction("files", mode === "get" ? "readonly" : "readwrite").objectStore("files");
+          const op = mode === "get" ? store.get(key) : mode === "put" ? store.put(value, key) : store.delete(key);
+          op.onsuccess = () => resolve(op.result ?? true);
+          op.onerror = () => resolve(null);
+        } catch { resolve(null); }
+      };
+    } catch { resolve(null); }
+  });
+}
+export async function getPatientArchivePdfBytes(localUri: string): Promise<Uint8Array | null> {
+  const uri = String(localUri || "");
+  if (uri.startsWith(WEB_PDF_PREFIX)) {
+    const raw = await webIdbFile("get", "patient-pdf:" + uri.slice(WEB_PDF_PREFIX.length));
+    if (!raw) return null;
+    return raw instanceof Uint8Array ? raw : new Uint8Array(raw);
+  }
+  if (/^(data:|blob:|https?:)/i.test(uri)) {
+    try { return new Uint8Array(await (await fetch(uri)).arrayBuffer()); } catch { return null; }
+  }
+  return null;
+}
+export async function localPatientPdfInfo(localUri: string): Promise<{ exists: boolean; size: number }> {
+  if (Platform.OS === "web" || String(localUri || "").startsWith(WEB_PDF_PREFIX)) {
+    const bytes = await getPatientArchivePdfBytes(localUri);
+    return { exists: !!bytes && bytes.length > 8, size: bytes?.length || 0 };
+  }
+  const info: any = await FileSystem.getInfoAsync(localUri).catch(() => null);
+  return { exists: !!info?.exists, size: Number(info?.size || 0) };
+}
+async function installWebPatientPdf(metadata: any, bytes: Uint8Array): Promise<void> {
+  if (!bytes || bytes.length < 8 || String.fromCharCode(...bytes.slice(0, 5)) !== "%PDF-") {
+    throw new Error("The patient image PDF is missing or not a valid PDF.");
+  }
+  const id = String(metadata.patientId || "").trim();
+  if (!id) throw new Error("Patient ID is missing from the PDF archive manifest.");
+  const ok = await webIdbFile("put", "patient-pdf:" + id, bytes);
+  if (!ok) throw new Error("Browser storage could not save the patient PDF. Free browser storage and retry.");
+  const all = await readArchives();
+  all[id] = { ...all[id], ...metadata, patientId: id, localUri: WEB_PDF_PREFIX + id };
+  await writeArchives(all);
+}
+function loadHtmlImage(src: string): Promise<any> {
+  return new Promise((resolve, reject) => {
+    const img = new (globalThis as any).Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error("A patient image could not be loaded for the PDF."));
+    img.src = src;
+  });
+}
+async function generateWebPatientPdf(name: string, mrNo: string, images: string[], noHeader?: boolean[]): Promise<Uint8Array> {
+  const W = 1240, H = 1754; // A4 at 150dpi
+  const pages: Uint8Array[] = [];
+  const list = images.length ? images : [""];
+  for (let i = 0; i < list.length; i++) {
+    const canvas = (globalThis as any).document.createElement("canvas");
+    canvas.width = W; canvas.height = H;
+    const ctx = canvas.getContext("2d");
+    const plain = !!noHeader?.[i];
+    ctx.fillStyle = plain ? "#FFFFFF" : "#EEF2EE";
+    ctx.fillRect(0, 0, W, H);
+    let x = 0, y = 0, w = W, h = H;
+    if (!plain) {
+      ctx.fillStyle = "#F7F9F7";
+      ctx.strokeStyle = "#D8E2D9"; ctx.lineWidth = 3;
+      const bx = 60, by = 60, bw = W - 120, bh = H - 120;
+      ctx.beginPath(); (ctx as any).roundRect?.(bx, by, bw, bh, 28); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = "#244C37"; ctx.font = "bold 44px Arial, sans-serif";
+      ctx.fillText(String(name || "Patient").slice(0, 60), bx + 40, by + 78);
+      ctx.fillStyle = "#647268"; ctx.font = "28px Arial, sans-serif";
+      ctx.fillText("MR No: " + (mrNo || "—") + (images.length ? " · Image " + (i + 1) + " of " + images.length : ""), bx + 40, by + 126);
+      x = bx + 30; y = by + 160; w = bw - 60; h = bh - 200;
+      ctx.fillStyle = "#FFFFFF"; ctx.fillRect(x, y, w, h);
+      ctx.strokeStyle = "#E1E7E1"; ctx.strokeRect(x, y, w, h);
+    }
+    if (list[i]) {
+      const img = await loadHtmlImage(list[i]);
+      const scale = Math.min(w / img.naturalWidth, h / img.naturalHeight);
+      const dw = img.naturalWidth * scale, dh = img.naturalHeight * scale;
+      ctx.drawImage(img, x + (w - dw) / 2, y + (h - dh) / 2, dw, dh);
+    } else {
+      ctx.fillStyle = "#647268"; ctx.font = "32px Arial, sans-serif";
+      ctx.fillText("No images are currently attached to this patient.", x + 40, y + 120);
+    }
+    const blob: any = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.92));
+    if (!blob) throw new Error("The browser could not render a patient PDF page.");
+    pages.push(new Uint8Array(await blob.arrayBuffer()));
+  }
+  // Minimal PDF: one DCTDecode (JPEG) image XObject per A4 page.
+  const enc = new TextEncoder();
+  const chunks: Uint8Array[] = [];
+  const offsets: number[] = [];
+  let length = 0;
+  const push = (data: Uint8Array | string) => {
+    const bytes = typeof data === "string" ? enc.encode(data) : data;
+    chunks.push(bytes); length += bytes.length;
+  };
+  const obj = (n: number, body: () => void) => { offsets[n] = length; push(n + " 0 obj\n"); body(); push("\nendobj\n"); };
+  push("%PDF-1.4\n");
+  const pageIds = pages.map((_, i) => 3 + i * 3);
+  obj(1, () => push("<< /Type /Catalog /Pages 2 0 R >>"));
+  obj(2, () => push("<< /Type /Pages /Kids [" + pageIds.map((id) => id + " 0 R").join(" ") + "] /Count " + pages.length + " >>"));
+  pages.forEach((jpeg, i) => {
+    const pageId = 3 + i * 3, contentId = pageId + 1, imageId = pageId + 2;
+    obj(pageId, () => push("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /XObject << /Im" + i + " " + imageId + " 0 R >> >> /Contents " + contentId + " 0 R >>"));
+    const content = "q 595 0 0 842 0 0 cm /Im" + i + " Do Q";
+    obj(contentId, () => { push("<< /Length " + content.length + " >>\nstream\n" + content + "\nendstream"); });
+    obj(imageId, () => {
+      push("<< /Type /XObject /Subtype /Image /Width " + W + " /Height " + H + " /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length " + jpeg.length + " >>\nstream\n");
+      push(jpeg); push("\nendstream");
+    });
+  });
+  const xrefAt = length;
+  const count = 3 + pages.length * 3;
+  push("xref\n0 " + count + "\n0000000000 65535 f \n");
+  for (let n = 1; n < count; n++) push(String(offsets[n] || 0).padStart(10, "0") + " 00000 n \n");
+  push("trailer\n<< /Size " + count + " /Root 1 0 R >>\nstartxref\n" + xrefAt + "\n%%EOF");
+  const out = new Uint8Array(length);
+  let at = 0;
+  for (const chunk of chunks) { out.set(chunk, at); at += chunk.length; }
+  return out;
+}
+
 
 export type PatientImageArchive = {
   patientId: string;
@@ -134,6 +273,26 @@ async function toEmbeddableImage(source: string): Promise<string> {
     // Older restored backups can keep photos as embedded data:image URIs.
     // ImageManipulator needs a readable file URI on Android, so materialize
     // those bytes into the cache before normalization.
+    if (Platform.OS === "web" && /^data:image\//i.test(value)) {
+      if (/^data:image\/jpe?g/i.test(value)) return value;
+      const converted = await ImageManipulator.manipulateAsync(value, [], {
+        compress: 0.92, format: ImageManipulator.SaveFormat.JPEG, base64: true,
+      });
+      if (!converted.base64) throw new Error("The patient image could not be decoded for PDF conversion.");
+      return "data:image/jpeg;base64," + converted.base64;
+    }
+    if (Platform.OS === "web" && /^https?:\/\//i.test(value)) {
+      const res = await fetch(value);
+      if (!res.ok) throw new Error("Could not download a patient image for PDF conversion (HTTP " + res.status + ").");
+      const blob = await res.blob();
+      const dataUri = await new Promise<string>((resolve, reject) => {
+        const reader = new (globalThis as any).FileReader();
+        reader.onload = () => resolve(String(reader.result || ""));
+        reader.onerror = () => reject(new Error("Patient image download could not be read."));
+        reader.readAsDataURL(blob);
+      });
+      return toEmbeddableImage(dataUri);
+    }
     if (/^data:image\//i.test(value)) {
       const match = value.match(/^data:image\/([a-z0-9.+-]+);base64,([\s\S]+)$/i);
       if (!match?.[2]) throw new Error("The embedded patient image is not valid base64 data.");
@@ -313,7 +472,9 @@ async function analyzeStampedPage(source: string): Promise<StampedAnalysis> {
     // data:/content:/file: sources the same way the PDF embed does.
     let readableUri = value;
     let tempUri = "";
-    if (/^data:image\//i.test(value)) {
+    if (Platform.OS === "web" && /^data:image\//i.test(value)) {
+      readableUri = value;
+    } else if (/^data:image\//i.test(value)) {
       const match = value.match(/^data:image\/([a-z0-9.+-]+);base64,([\s\S]+)$/i);
       if (!match?.[2]) return ANALYSIS_FAILED;
       const cacheDir = String(FileSystem.cacheDirectory || FileSystem.documentDirectory || "");
@@ -481,7 +642,7 @@ export async function getPatientImageArchive(patientId: string): Promise<Patient
   const all = await readArchives();
   const item = all[String(patientId || "")];
   if (!item) return null;
-  const info = await FileSystem.getInfoAsync(item.localUri);
+  const info = await localPatientPdfInfo(item.localUri);
   return info.exists ? item : null;
 }
 export async function setPatientImageArchiveDriveState(fileName: string, sourceStamp: string, driveFileId: string): Promise<void> {
@@ -516,6 +677,12 @@ export async function installPatientImageArchivePdf(
   metadata: Omit<PatientImageArchive, "localUri"> & { localUri?: string },
   sourceUri: string,
 ): Promise<void> {
+  if (Platform.OS === "web") {
+    const bytes = await getPatientArchivePdfBytes(sourceUri);
+    if (!bytes) throw new Error("The patient image PDF could not be read in the browser.");
+    await installWebPatientPdf(metadata, bytes);
+    return;
+  }
   if (!FileSystem.documentDirectory) throw new Error("Private phone storage is unavailable for patient image PDFs.");
   await FileSystem.makeDirectoryAsync(ARCHIVE_DIR, { intermediates: true });
   const sourceInfo = await FileSystem.getInfoAsync(sourceUri);
@@ -569,7 +736,7 @@ export async function archivePatientImagesForPatient(patientId: string, onProgre
   initializeDatabase();
   const id = String(patientId || "").trim();
   if (!id) throw new Error("Save this patient before creating an image PDF.");
-  if (!FileSystem.documentDirectory) throw new Error("Private phone storage is unavailable for patient image archives.");
+  if (Platform.OS !== "web" && !FileSystem.documentDirectory) throw new Error("Private phone storage is unavailable for patient image archives.");
   const patient = db.getFirstSync<any>("SELECT id,name,mr_no,date,created_at,updated_at,custom_data_json FROM patients WHERE id=?", [id]);
   if (!patient) throw new Error("This patient is not available in the phone database. Refresh the patient list and try again.");
   const row = readPatientPhotoRow(id);
@@ -594,7 +761,7 @@ export async function archivePatientImagesForPatient(patientId: string, onProgre
     // Preserve the full archive; merge-before-upload brings the full set
     // back first. Only an intentional owner/admin delete may shrink it,
     // and only by the exact number deleted.
-    const info = await FileSystem.getInfoAsync(existing.localUri).catch(() => null);
+    const info = await localPatientPdfInfo(existing.localUri).catch(() => null);
     if (info?.exists && Number(info.size || 0) > 8) {
       onProgress?.("Some images are not on this phone; the full Google Drive PDF for " + name + " was preserved unchanged until they are merged back.");
       return existing;
@@ -607,10 +774,24 @@ export async function archivePatientImagesForPatient(patientId: string, onProgre
   if (!sources.length && allowEmptyReplacement) {
     const stamp = await stampFor(id, name, mrNo, String(patient.created_at || patient.date || ""), []);
     if (existing?.sourceStamp === stamp && existing.imageCount === 0) {
-      const info = await FileSystem.getInfoAsync(existing.localUri);
+      const info = await localPatientPdfInfo(existing.localUri);
       if (info.exists && Number(info.size || 0) > 8) return existing;
     }
     onProgress?.("Creating an approved empty patient PDF…");
+    if (Platform.OS === "web") {
+      const bytes = await generateWebPatientPdf(name, mrNo, []);
+      await installWebPatientPdf({
+        patientId: id, patientName: name, mrNo,
+        fileName: existing?.fileName || fileNameFor(name, mrNo, id),
+        sourceStamp: stamp, archivedAt: new Date().toISOString(), imageCount: 0,
+        patientUpdatedAt: String(patient.updated_at || ""), layoutVersion: 6,
+        driveFileId: existing?.driveFileId, driveSourceStamp: existing?.driveSourceStamp,
+        baseDriveSourceStamp: existing?.driveSourceStamp || existing?.baseDriveSourceStamp,
+      }, bytes);
+      const savedWebEmpty = await getPatientImageArchive(id);
+      if (!savedWebEmpty) throw new Error("The approved empty PDF could not be verified in browser storage.");
+      return savedWebEmpty;
+    }
     await FileSystem.makeDirectoryAsync(ARCHIVE_DIR, { intermediates: true });
     const generated = await Print.printToFileAsync({ html: makeHtml(name, mrNo, []), base64: false, ...A4_PRINT_SIZE });
     try {
@@ -638,7 +819,7 @@ export async function archivePatientImagesForPatient(patientId: string, onProgre
   // to download the original PDF or explicitly approve an empty replacement.
   if (!sources.length) {
     if (existing?.localUri) {
-      const info = await FileSystem.getInfoAsync(existing.localUri);
+      const info = await localPatientPdfInfo(existing.localUri);
       if (info.exists && Number(info.size || 0) > 8) return existing;
     }
     if (existing?.driveFileId || existing?.driveSourceStamp) {
@@ -670,7 +851,7 @@ export async function archivePatientImagesForPatient(patientId: string, onProgre
     ? await stampFor(id, name, mrNo, createdAt, sources, PDF_LAYOUT_V6)
     : stamp;
   const verifiedLocal = existing?.localUri
-    ? await FileSystem.getInfoAsync(existing.localUri)
+    ? await localPatientPdfInfo(existing.localUri)
         .then((i: any) => i.exists && Number(i.size || 0) > 8)
         .catch(() => false)
     : false;
@@ -695,7 +876,7 @@ export async function archivePatientImagesForPatient(patientId: string, onProgre
   // healed, onto the same Drive file. The rebuild stores the v6 stamp, so
   // the next pass reuses it instead of rebuilding or re-stamping again.
   onProgress?.("Creating this patient's image PDF…");
-  await FileSystem.makeDirectoryAsync(ARCHIVE_DIR, { intermediates: true });
+  if (Platform.OS !== "web") await FileSystem.makeDirectoryAsync(ARCHIVE_DIR, { intermediates: true });
   const embedded: string[] = [];
   const noHeader: boolean[] = [];
   for (let i = 0; i < sources.length; i++) {
@@ -709,6 +890,20 @@ export async function archivePatientImagesForPatient(patientId: string, onProgre
     await new Promise<void>(resolve => setTimeout(resolve, 0));
   }
   const rebuildStamp = targetStamp;
+  if (Platform.OS === "web") {
+    const bytes = await generateWebPatientPdf(name, mrNo, embedded, noHeader);
+    await installWebPatientPdf({
+      patientId: id, patientName: name, mrNo, fileName: fileNameFor(name, mrNo, id), sourceStamp: rebuildStamp,
+      archivedAt: new Date().toISOString(), imageCount: embedded.length,
+      patientUpdatedAt: String(patient.updated_at || ""), layoutVersion: 6,
+      driveFileId: existing?.driveFileId,
+      driveSourceStamp: existing?.driveSourceStamp,
+      baseDriveSourceStamp: existing?.driveSourceStamp || existing?.baseDriveSourceStamp,
+    }, bytes);
+    const savedWeb = await getPatientImageArchive(id);
+    if (!savedWeb) throw new Error("The patient PDF was generated but could not be verified in browser storage.");
+    return savedWeb;
+  }
   const generated = await Print.printToFileAsync({ html: makeHtml(name, mrNo, embedded, noHeader), base64: false, ...A4_PRINT_SIZE });
   const fileName = fileNameFor(name, mrNo, id);
   try {
@@ -778,12 +973,12 @@ export async function buildAllPatientImageArchivesManually(
 
 export async function archiveEligiblePatientImages(onProgress?: (stage: string) => void, patientIds?: string[]): Promise<boolean> {
   initializeDatabase();
-  if (!FileSystem.documentDirectory) {
+  if (Platform.OS !== "web" && !FileSystem.documentDirectory) {
     onProgress?.("Patient PDF creation deferred: private phone storage is unavailable. Core patient and inventory data can still sync.");
     return false;
   }
   try {
-    await FileSystem.makeDirectoryAsync(ARCHIVE_DIR, { intermediates: true });
+    if (Platform.OS !== "web") await FileSystem.makeDirectoryAsync(ARCHIVE_DIR, { intermediates: true });
   } catch (error: any) {
     onProgress?.("Patient PDF creation deferred: " + String(error?.message || error) + ". Core patient and inventory data can still sync.");
     return false;
@@ -831,7 +1026,7 @@ export async function archiveEligiblePatientImages(onProgress?: (stage: string) 
     // Missing local images are not permission to replace an existing PDF with
     // an empty one. The Drive uploader separately verifies the remote copy.
     if (!sources.length) {
-      const localInfo = existing?.localUri ? await FileSystem.getInfoAsync(existing.localUri) : null;
+      const localInfo = existing?.localUri ? await localPatientPdfInfo(existing.localUri) : null;
       const hasLocalPdf = !!localInfo?.exists && Number(localInfo?.size || 0) > 8;
       const remoteWasConfirmed = !!existing?.driveFileId &&
         String(existing.driveSourceStamp || "") === String(existing.sourceStamp || "");
@@ -872,8 +1067,8 @@ export async function archiveEligiblePatientImages(onProgress?: (stage: string) 
 export async function createPatientImagePdfFile(patient: { id?: string; name?: string; mrNo?: string }, sources: string[], noHeaderSources?: string[]): Promise<string> {
   const uniqueSources = Array.from(new Set((sources || []).filter((value): value is string => typeof value === "string" && value.trim().length > 0)));
   if (!uniqueSources.length) throw new Error("This patient has no images to put in a PDF.");
-  if (!FileSystem.documentDirectory) throw new Error("Private phone storage is unavailable for patient PDFs.");
-  await FileSystem.makeDirectoryAsync(ARCHIVE_DIR, { intermediates: true });
+  if (Platform.OS !== "web" && !FileSystem.documentDirectory) throw new Error("Private phone storage is unavailable for patient PDFs.");
+  if (Platform.OS !== "web") await FileSystem.makeDirectoryAsync(ARCHIVE_DIR, { intermediates: true });
   const name = String(patient.name || "Patient");
   const mrNo = String(patient.mrNo || "");
   const embedded: string[] = [];
@@ -887,6 +1082,10 @@ export async function createPatientImagePdfFile(patient: { id?: string; name?: s
     embedded.push(prepared.embedded);
     noHeader.push(prepared.plain);
     await new Promise<void>(resolve => setTimeout(resolve, 0));
+  }
+  if (Platform.OS === "web") {
+    const bytes = await generateWebPatientPdf(name, mrNo, embedded, noHeader);
+    return (globalThis as any).URL.createObjectURL(new (globalThis as any).Blob([bytes], { type: "application/pdf" }));
   }
   const generated = await Print.printToFileAsync({ html: makeHtml(name, mrNo, embedded, noHeader), base64: false, ...A4_PRINT_SIZE });
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
@@ -916,13 +1115,21 @@ export async function removePatientImageArchive(patientId: string): Promise<void
   delete all[id];
   await writeArchives(all);
   if (item?.localUri) {
-    try { await FileSystem.deleteAsync(item.localUri, { idempotent: true }); } catch {}
+    if (item.localUri.startsWith(WEB_PDF_PREFIX)) await webIdbFile("delete", "patient-pdf:" + item.localUri.slice(WEB_PDF_PREFIX.length));
+    else try { await FileSystem.deleteAsync(item.localUri, { idempotent: true }); } catch {}
   }
 }
 
 export async function openPatientImageArchivePdf(patientId: string): Promise<void> {
   const archive = await getPatientImageArchive(patientId);
   if (!archive) throw new Error("No archived image PDF is available for this patient yet. Connect backup and let the automatic archive finish.");
+  if (Platform.OS === "web") {
+    const bytes = await getPatientArchivePdfBytes(archive.localUri);
+    if (!bytes) throw new Error("The archived patient PDF could not be read in the browser.");
+    const url = (globalThis as any).URL.createObjectURL(new (globalThis as any).Blob([bytes], { type: "application/pdf" }));
+    (globalThis as any).window.open(url, "_blank");
+    return;
+  }
   if (!(await Sharing.isAvailableAsync())) throw new Error("PDF sharing is not available on this device.");
   const shareUri = archive.localUri.startsWith("file://") || archive.localUri.startsWith("content://")
     ? archive.localUri

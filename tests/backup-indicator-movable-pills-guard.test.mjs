@@ -45,5 +45,5 @@ test("unconfirmed and empty-refresh never claim success",()=>{
 });
 test("version 1.6.6/35",()=>{
   const app=JSON.parse(read("frontend/app.json")).expo;
-  assert.equal(app.version,"1.6.6"); assert.equal(app.android.versionCode,35);
+  assert.equal(app.version,"1.6.7"); assert.equal(app.android.versionCode,36);
 });

@@ -1,3 +1,5 @@
+import { RouteErrorBoundary } from "@/src/components/error-boundary";
+export const ErrorBoundary = RouteErrorBoundary;
 import { Image } from "expo-image";
 import { router } from "expo-router";
 import { useEffect, useState } from "react";
