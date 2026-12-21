@@ -8,7 +8,7 @@ import { storage } from "@/src/utils/storage";
 import { db, initializeDatabase } from "@/src/db/database";
 import { archiveEligiblePatientImages, archivePatientImagesForPatient, getLocalPatientImageArchives, getPatientArchivePdfBytes, getPatientImageArchive, installPatientImageArchivePdf, localPatientPdfInfo, removePatientImageArchive, setPatientImageArchiveDriveState, type PatientImageArchive } from "@/src/utils/storage/patient-image-archive";
 import { setDriveSyncState } from "@/src/utils/storage/drive-sync-status";
-import { decidePatientPdfUpload } from "@/src/utils/patient-image-policy";
+import { decidePatientPdfUpload, isPatientPdfConfirmedOnDrive } from "@/src/utils/patient-image-policy";
 
 const LAST_DRIVE_BACKUP_KEY = "ortho_drive_last_successful_backup";
 const LAST_DRIVE_CONTENT_HASH_KEY = "ortho_drive_last_uploaded_content_hash";
@@ -63,6 +63,11 @@ const DRIVE_UPLOAD = "https://www.googleapis.com/upload/drive/v3/files";
 
 let configured = false;
 let accessTokenInFlight: Promise<string> | null = null;
+// The clinic Google email saved at connect time. getCurrentUser() is
+// in-memory only and null after every app restart until a silent restore
+// runs, so screens checking it synchronously showed "not connected" and
+// asked to connect again every time even though the account was saved.
+let savedGoogleEmail = "";
 
 // Serialize manual backup, automatic sync and archive maintenance. A second
 // operation used to restart progress near 100% and repeat huge uploads.
@@ -101,6 +106,7 @@ export async function connectGoogleAccount() {
     if (!result || result.type === "cancelled") throw new Error("Google account selection was cancelled.");
     const current = GoogleSignin.getCurrentUser();
     if (!current?.user?.email) throw new Error("Google account was not returned.");
+    savedGoogleEmail = current.user.email;
     await storage.secureSet("ortho_drive_account_email", current.user.email);
     await storage.secureSet(DRIVE_SCOPE_VERSION_KEY, DRIVE_SCOPE_VERSION);
 
@@ -127,25 +133,40 @@ export async function connectGoogleAccount() {
 
 export async function disconnectGoogleAccount() {
   configure();
+  savedGoogleEmail = "";
+  try { await storage.secureRemove("ortho_drive_account_email"); } catch {}
   try { await GoogleSignin.signOut(); } catch {}
 }
 
 export function getConnectedGoogleAccount(): string | null {
   configure();
-  return GoogleSignin.getCurrentUser()?.user?.email || null;
+  return GoogleSignin.getCurrentUser()?.user?.email || savedGoogleEmail || null;
+}
+
+async function loadSavedGoogleEmail(): Promise<string> {
+  if (!savedGoogleEmail) {
+    try { savedGoogleEmail = String((await storage.secureGet("ortho_drive_account_email", "")) || ""); } catch {}
+  }
+  return savedGoogleEmail;
 }
 
 // Rehydrate a previously authorized account without showing an account chooser.
 export async function restoreGoogleAccountSilently(): Promise<string | null> {
   configure();
+  const saved = await loadSavedGoogleEmail();
   try {
     const currentEmail = GoogleSignin.getCurrentUser()?.user?.email;
-    if (currentEmail) return currentEmail;
-    if (!GoogleSignin.hasPreviousSignIn()) return null;
+    if (currentEmail) { savedGoogleEmail = currentEmail; return currentEmail; }
+    if (!GoogleSignin.hasPreviousSignIn() && !saved) return null;
     await GoogleSignin.signInSilently();
-    return GoogleSignin.getCurrentUser()?.user?.email || null;
+    const email = GoogleSignin.getCurrentUser()?.user?.email || saved || null;
+    if (email) savedGoogleEmail = email;
+    return email;
   } catch {
-    return null;
+    // A failed silent token renewal (offline, web popup blocked) does not
+    // disconnect the saved clinic account; identity stays connected and
+    // the next Drive call / user tap renews the short token.
+    return saved || null;
   }
 }
 
@@ -177,7 +198,8 @@ async function resolveAccessToken(): Promise<string> {
   // Recover a previously authorized account silently. Account selection or
   // first-time consent remains an explicit action in Drive Settings.
   let current = GoogleSignin.getCurrentUser();
-  if (!current && GoogleSignin.hasPreviousSignIn()) {
+  const saved = await loadSavedGoogleEmail();
+  if (!current && (GoogleSignin.hasPreviousSignIn() || saved)) {
     try {
       await GoogleSignin.signInSilently();
       current = GoogleSignin.getCurrentUser();
@@ -185,10 +207,10 @@ async function resolveAccessToken(): Promise<string> {
       // Explain how to reconnect instead of showing a chooser on each button tap.
     }
   }
-  if (!current) {
+  if (!current && !saved) {
     throw new Error("Google Drive is not connected in this app. Open Settings → Google Drive and connect your account once, then retry.");
   }
-  const savedEmail = current?.user?.email || "";
+  const savedEmail = current?.user?.email || saved || "";
   try {
     const tokens = await GoogleSignin.getTokens();
     if (!tokens.accessToken) throw new Error("Google did not return a Drive access token. Reconnect Google Drive from Settings.");
@@ -1962,7 +1984,7 @@ export async function uploadPatientImageArchivesToDrive(
           remote.mimeType === "application/pdf" &&
           String(remote.appProperties?.orthoSourceStamp || "") === archive.sourceStamp &&
           String(remote.appProperties?.orthoPatientId || "") === archive.patientId;
-        if (remoteMatchesArchive && (!localExists || Number(remote.size || 0) === Number(local?.size || 0))) {
+        if (remoteMatchesArchive) {
           await ensureDriveFileInFolder(String(remote.id), folderId);
           await setPatientImageArchiveDriveState(archive.fileName, archive.sourceStamp, String(remote.id), archive.patientId);
           continue;
@@ -2000,20 +2022,68 @@ let pendingPatientPdfRetry: Promise<number> | null = null;
 
 /** Counts patient PDFs whose local image archive has not been confirmed on Drive. */
 /** Patient IDs whose image PDF is not yet confirmed on Drive (card badge). */
-export async function getPendingPatientPdfPatientIds(): Promise<string[]> {
-  const archives = await getLocalPatientImageArchives();
+function locallyPendingPdfArchives(archives: PatientImageArchive[]): PatientImageArchive[] {
   return archives.filter((archive) =>
     Number(archive.imageCount || 0) > 0 &&
     (!archive.driveFileId || String(archive.driveSourceStamp || "") !== String(archive.sourceStamp || ""))
-  ).map((archive) => String(archive.patientId));
+  );
+}
+
+let pendingPdfReconcileAt = 0;
+/**
+ * Clear false "PDF not uploaded" state: the badge/pending count read only
+ * the local archive manifest, so a PDF already on Drive (uploaded by this
+ * phone before a name/layout rebuild changed the local stamp, or by
+ * another phone) still showed pending forever. Reconcile each locally
+ * pending archive against Drive by patient ID and confirm it when Drive
+ * provably holds it (see isPatientPdfConfirmedOnDrive). Throttled; a
+ * Drive/auth failure leaves the local state untouched.
+ */
+async function reconcilePendingPatientPdfsWithDrive(): Promise<void> {
+  const pending = locallyPendingPdfArchives(await getLocalPatientImageArchives());
+  if (!pending.length) return;
+  if (Date.now() - pendingPdfReconcileAt < 60_000) return;
+  pendingPdfReconcileAt = Date.now();
+  const email = await restoreGoogleAccountSilently().catch(() => null);
+  if (!email && !getConnectedGoogleAccount()) return;
+  for (const archive of pending) {
+    try {
+      let remote: any = null;
+      if (archive.driveFileId) {
+        try {
+          const verified = await verifyPatientPdf(archive.driveFileId);
+          if (String(verified.appProperties?.orthoPatientId || "") === archive.patientId) remote = verified;
+        } catch { remote = null; }
+      }
+      if (!remote) remote = await findPatientPdfByPatientId(archive.patientId);
+      if (!remote) continue;
+      const remoteCountRaw = remote.appProperties?.orthoImageCount;
+      const confirmed = isPatientPdfConfirmedOnDrive({
+        remoteExists: !!remote.id,
+        remoteStamp: String(remote.appProperties?.orthoSourceStamp || ""),
+        remoteImageCount: remoteCountRaw === undefined || remoteCountRaw === null || remoteCountRaw === ""
+          ? null : Number(remoteCountRaw),
+        archiveStamp: archive.sourceStamp,
+        archiveImageCount: Number(archive.imageCount || 0),
+        baseRemoteStamp: archive.baseDriveSourceStamp || archive.driveSourceStamp || "",
+      });
+      if (confirmed) {
+        await setPatientImageArchiveDriveState(archive.fileName, archive.sourceStamp, String(remote.id), archive.patientId);
+      }
+    } catch { /* offline/auth: keep local pending state, retry later */ }
+  }
+}
+
+export async function getPendingPatientPdfPatientIds(): Promise<string[]> {
+  await reconcilePendingPatientPdfsWithDrive().catch(() => {});
+  const archives = await getLocalPatientImageArchives();
+  return locallyPendingPdfArchives(archives).map((archive) => String(archive.patientId));
 }
 
 export async function getPendingPatientImagePdfUploadCount(): Promise<number> {
+  await reconcilePendingPatientPdfsWithDrive().catch(() => {});
   const archives = await getLocalPatientImageArchives();
-  return archives.filter((archive) =>
-    Number(archive.imageCount || 0) > 0 &&
-    (!archive.driveFileId || String(archive.driveSourceStamp || "") !== String(archive.sourceStamp || ""))
-  ).length;
+  return locallyPendingPdfArchives(archives).length;
 }
 
 /**

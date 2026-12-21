@@ -42,10 +42,10 @@ function persistWebSession() {
 function tokenStillValid(): boolean {
   if (!webAccessToken) return false;
   if (webTokenExpiresAt && Date.now() > webTokenExpiresAt - 60_000) return false;
-  if (webScopes && webTokenScopes) {
-    const granted = new Set(webTokenScopes.split(/\s+/).filter(Boolean));
-    if (webScopes.split(/\s+/).filter(Boolean).some((s) => !granted.has(s))) return false;
-  }
+  // Only the Drive scope decides Drive-token validity. Requiring every
+  // configured scope (Gmail send too) invalidated a perfectly good Drive
+  // token from an older connect and forced a reconnect every time.
+  if (webTokenScopes && !webTokenScopes.split(/\s+/).includes("https://www.googleapis.com/auth/drive")) return false;
   return true;
 }
 
@@ -112,6 +112,42 @@ async function webRequestToken(prompt: string): Promise<void> {
   persistWebSession();
 }
 
+let gestureRenewalArmed = false;
+let renewalTimer: any = null;
+/**
+ * GIS silent renewal opens a popup; browsers block it outside a user
+ * gesture, so an expired token made every auto backup/PDF upload fail
+ * with "connect again" even though the account stayed connected. Renew
+ * proactively before expiry, and if that is blocked, arm a one-time
+ * renewal on the next tap/click anywhere (a real gesture) instead of
+ * asking the user to reconnect in Settings.
+ */
+function scheduleTokenRenewal() {
+  if (renewalTimer) { clearTimeout(renewalTimer); renewalTimer = null; }
+  if (!webEmail || !webTokenExpiresAt) return;
+  const delay = Math.max(5_000, webTokenExpiresAt - Date.now() - 5 * 60_000);
+  renewalTimer = setTimeout(() => { void renewTokenSilently(); }, delay);
+}
+async function renewTokenSilently(): Promise<void> {
+  if (!webEmail || tokenStillValid()) { scheduleTokenRenewal(); return; }
+  try {
+    await requestTokenOnce("");
+  } catch {
+    armGestureRenewal();
+  }
+  scheduleTokenRenewal();
+}
+function armGestureRenewal() {
+  if (gestureRenewalArmed || typeof document === "undefined") return;
+  gestureRenewalArmed = true;
+  const handler = () => {
+    document.removeEventListener("pointerdown", handler, true);
+    gestureRenewalArmed = false;
+    void renewTokenSilently();
+  };
+  document.addEventListener("pointerdown", handler, true);
+}
+
 function requestTokenOnce(prompt: string): Promise<void> {
   if (!tokenInFlight) {
     tokenInFlight = webRequestToken(prompt).finally(() => { tokenInFlight = null; });
@@ -123,6 +159,8 @@ const webGoogleSignin = {
   configure(options: any) {
     const scopes = (options?.scopes || []).join(" ");
     if (scopes) webScopes = scopes;
+    if (webEmail && !tokenStillValid()) armGestureRenewal();
+    scheduleTokenRenewal();
   },
   async hasPlayServices() { return true; },
   async signIn() {
@@ -152,7 +190,10 @@ const webGoogleSignin = {
   hasPreviousSignIn() { return !!webEmail; },
   hasValidAccessToken() { return tokenStillValid(); },
   async getTokens() {
-    if (!tokenStillValid()) await requestTokenOnce("");
+    if (!tokenStillValid()) {
+      try { await requestTokenOnce(""); }
+      catch (error) { armGestureRenewal(); throw error; }
+    }
     return { accessToken: webAccessToken, idToken: "" };
   },
 };
