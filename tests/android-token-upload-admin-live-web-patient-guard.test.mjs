@@ -21,7 +21,7 @@ test("expired Drive token is cleared and refreshed on every upload path", () => 
 
 test("pills stack below header, short error label", () => {
   const d = read("frontend/src/utils/storage/drive-sync-status.tsx");
-  assert.match(d, /ortho_drive_pill_position_v3/);
+  assert.match(d, /ortho_drive_pill_position_v4/);
   assert.match(d, /insets\.top \+ 94/);
   assert.match(d, /Drive backup failed · tap to retry/);
   assert.match(read("frontend/src/components/supabase-sync-status.tsx"), /_v3/);

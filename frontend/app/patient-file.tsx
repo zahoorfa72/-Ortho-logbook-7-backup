@@ -457,13 +457,23 @@ function LinedNotePages({ patient, pages: allPages, category, user, onChanged }:
         ))}
         {canAdd && !creating && (
           <Pressable testID="note-page-create-plus" accessibilityLabel="Create new note page" onPress={createPage}
-            style={{ width: 28, height: 28, borderRadius: 14, backgroundColor: "#2F5D46", alignItems: "center", justifyContent: "center" }}>
+            style={{ minHeight: 34, paddingHorizontal: 12, borderRadius: 17, backgroundColor: "#2F5D46", flexDirection: "row", gap: 4, alignItems: "center", justifyContent: "center" }}>
             <Ionicons name="add" size={19} color="#fff" />
+            <Text style={{ color: "#fff", fontSize: 13, fontWeight: "700" }}>New note</Text>
           </Pressable>
         )}
       </View>
       {!total ? (
-        <Text style={styles.meta} testID="note-pages-empty">No {noteCategoryLabel(selectedCategory)} pages yet.{canAdd ? " Tap + to create a page." : " Only doctor and admin can add note pages."}</Text>
+        <View testID="note-pages-empty" style={{ backgroundColor: "#FFFDF4", borderWidth: 1, borderColor: "#D8DEC9", borderRadius: 12, padding: 14, gap: 10 }}>
+          <Text style={styles.meta}>No {noteCategoryLabel(selectedCategory)} pages yet.{canAdd ? " Tap New note — page opens full screen, type, pen or mic." : " Only doctor and admin can add note pages. Staff can read pages here."}</Text>
+          {canAdd && (
+            <Pressable testID="note-page-create-empty" accessibilityLabel="Create new note page" onPress={createPage}
+              style={{ alignSelf: "flex-start", minHeight: 42, paddingHorizontal: 16, borderRadius: 12, backgroundColor: "#2F5D46", flexDirection: "row", gap: 6, alignItems: "center" }}>
+              <Ionicons name="add" size={20} color="#fff" />
+              <Text style={{ color: "#fff", fontWeight: "700" }}>Create note page</Text>
+            </Pressable>
+          )}
+        </View>
       ) : (
       <>
       <ScrollView ref={pagerRef} horizontal pagingEnabled showsHorizontalScrollIndicator={false} nestedScrollEnabled
@@ -533,12 +543,15 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
     return [...pen, ...converted];
   }, [isNew, page, userKey]);
   const [pen, setPen] = useState<Stroke[]>(initialPen);
-  const [mode, setMode] = useState<"read" | "pen" | "type" | "eraser">("read");
+  const [mode, setMode] = useState<"read" | "pen" | "type" | "eraser">(isNew ? "type" : "read");
   const [penColor, setPenColor] = useState(DEFAULT_PEN_COLOR);
   const penColorRef = useRef(penColor); penColorRef.current = penColor;
   // Writing opens FULL SCREEN (same lined paper everywhere); the patient
   // file keeps only the small readable preview. Tap paper/pen/type.
-  const [fullOpen, setFullOpen] = useState(false);
+  // A newly created page opens full screen immediately (web create
+  // previously left the blank page off-screen in the pager, so create
+  // looked broken). Only type letters is the default inside.
+  const [fullOpen, setFullOpen] = useState(isNew);
   const win = useWindowDimensions();
   const insets = useSafeAreaInsets();
   // Fixed ruled-line height, stable paper viewport: NO keyboard-height
@@ -615,7 +628,7 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
     }
     penRef.current = next; setPen(next);
   };
-  const openFull = (m: "read" | "pen" | "type" | "eraser") => { const flushed = flushHandwritingAdjust(); if (m === "type") basePenRef.current = flushed; setMode(m); setFullOpen(true); };
+  const openFull = (m: "read" | "pen" | "type" | "eraser") => { const flushed = flushHandwritingAdjust(); if (m === "type") basePenRef.current = flushed; setMode(m); setFullOpen(true); if (m === "type") [80, 300].forEach((ms) => setTimeout(() => typeInputRef.current?.focus(), ms)); };
   // Default is Only type letters: opening a new/blank page needs no
   // selection, tap a line and type there. A saved handwriting page keeps
   // its saved style so its strokes/text are not duplicated or lost.
@@ -666,6 +679,7 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
   const voiceBaseRef = useRef("");
   const basePenRef = useRef<Stroke[]>(initialPen);
   const paperRef = useRef<View>(null);
+  const typeInputRef = useRef<TextInput>(null);
   const originRef = useRef<{ x: number; y: number } | null>(null);
   const gestureRef = useRef<{ fx: number; fy: number; ax: number; ay: number } | null>(null);
   const modeRef = useRef(mode); modeRef.current = mode;
@@ -875,6 +889,7 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
           ? { flex: 1, minHeight: 34 * 4, backgroundColor: "#FFFDF4", overflow: "hidden" }
           : { height: paperViewportH, backgroundColor: "#FFFDF4", borderWidth: 1, borderColor: "#D8DEC9", borderRadius: 12, overflow: "hidden", shadowColor: "#334155", shadowOpacity: 0.14, shadowRadius: 10, shadowOffset: { width: 0, height: 4 }, elevation: 4 }}>
         <ScrollView ref={paperScrollRef} testID="note-page-paper-scroll" nestedScrollEnabled
+          style={Platform.OS === "web" && (mode === "pen" || mode === "eraser") ? ({ touchAction: "none" } as any) : undefined}
           scrollEnabled={mode !== "pen" && mode !== "eraser"} showsVerticalScrollIndicator={false}
           contentContainerStyle={fullOpen ? { paddingBottom: insideOverlayH } : undefined}
           keyboardShouldPersistTaps="handled">
@@ -908,7 +923,7 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
               <Text pointerEvents="none" testID="note-page-typed-letters" style={{ position: "absolute", left: 42, top: startLine * lineH + 3, right: 10, fontSize: 17, lineHeight: lineH, color: "#1E2A22" }}>{draft}</Text>
             )}
             {editable && mode === "type" && (
-              <TextInput value={draft} onChangeText={onDraftChange} autoFocus={fullOpen} multiline
+              <TextInput ref={typeInputRef} value={draft} onChangeText={onDraftChange} autoFocus={fullOpen} multiline
                 testID="note-page-type-to-handwriting"
                 placeholder={typeStyle === "hand" ? "Type here — becomes handwriting…" : "Type letters here…"}
                 placeholderTextColor="#8A978C" returnKeyType="done" onSubmitEditing={finishTyping}
@@ -1752,7 +1767,7 @@ const useStyles = makeStyles((colors) => ({
     flexDirection: "row", gap: spacing.md, alignItems: "center",
     paddingHorizontal: spacing.lg, paddingTop: spacing.md,
   },
-  patientName: { fontFamily: fontFamily.bold, fontSize: fontSize.xl, color: colors.onSurface },
+  patientName: { fontFamily: fontFamily.bold, fontSize: fontSize.xl, lineHeight: 30, color: colors.onSurface },
   meta: { fontFamily: fontFamily.regular, fontSize: fontSize.sm, color: colors.muted, lineHeight: 18 },
   sectionBar: { flexGrow: 0, marginTop: spacing.md, minHeight: 52 },
   sectionHead: { flexDirection: "row", alignItems: "center", gap: 7, paddingTop: spacing.md, paddingBottom: spacing.xs },
