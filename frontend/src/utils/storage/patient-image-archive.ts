@@ -645,10 +645,14 @@ export async function getPatientImageArchive(patientId: string): Promise<Patient
   const info = await localPatientPdfInfo(item.localUri);
   return info.exists ? item : null;
 }
-export async function setPatientImageArchiveDriveState(fileName: string, sourceStamp: string, driveFileId: string): Promise<void> {
+export async function setPatientImageArchiveDriveState(fileName: string, sourceStamp: string, driveFileId: string, patientId?: string): Promise<void> {
   const all = await readArchives();
   for (const [id, item] of Object.entries(all)) {
-    if (item.fileName === fileName && item.sourceStamp === sourceStamp) {
+    // Match by patient ID first: after a name/MR edit the fileName changes,
+    // and fileName-only matching left the PDF "waiting for Drive
+    // confirmation" forever even though Drive had confirmed it.
+    if ((patientId && String(id) === String(patientId)) ||
+        (item.fileName === fileName && item.sourceStamp === sourceStamp)) {
       all[id] = { ...item, driveFileId, driveSourceStamp: sourceStamp, baseDriveSourceStamp: sourceStamp };
     }
   }

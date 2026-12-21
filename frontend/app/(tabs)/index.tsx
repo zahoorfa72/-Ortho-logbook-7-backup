@@ -49,7 +49,7 @@ import {
   type ReminderState,
 } from "@/src/utils/backup-reminder";
 import { buildPatientListHtml, generateAndSharePdf } from "@/src/utils/pdf";
-import { deletePatientImagePdfFromDrive, getPatientPdfUploadStatus, type PatientPdfUploadStatus } from "@/src/utils/storage/google-drive";
+import { deletePatientImagePdfFromDrive, getPatientPdfUploadStatus, getPendingPatientPdfPatientIds, type PatientPdfUploadStatus } from "@/src/utils/storage/google-drive";
 import { operationNoteUndonePatientIds } from "@/src/department/dept-store";
 
 type LabScanStatus = {
@@ -382,6 +382,7 @@ export default function Logbook() {
   // retry queue used to fail silently in both cases, so the banner below is
   // the only place the staff user is told why the PDFs are not uploading.
   const [pdfUploadStatus, setPdfUploadStatus] = useState<PatientPdfUploadStatus | null>(null);
+  const [pendingPdfPatientIds, setPendingPdfPatientIds] = useState<Set<string>>(new Set());
   const [labOcrEnabled, setLabOcrEnabled] = useState(false);
   const labOcrEnabledRef = useRef(false);
   const [labWarningsEnabled, setLabWarningsEnabled] = useState(true);
@@ -493,6 +494,11 @@ export default function Logbook() {
         if (!cancelled) setPdfUploadStatus(status);
       }).catch(() => {
         if (!cancelled) setPdfUploadStatus(null);
+      });
+      getPendingPatientPdfPatientIds().then((ids) => {
+        if (!cancelled) setPendingPdfPatientIds(new Set(ids.map(String)));
+      }).catch(() => {
+        if (!cancelled) setPendingPdfPatientIds(new Set());
       });
       return () => {
         cancelled = true;
@@ -1494,6 +1500,12 @@ export default function Logbook() {
                 {operationNoteUndoneIds.has(item.id) ? (
                   <View testID={`operation-note-undone-${item.id}`} style={{ paddingHorizontal: spacing.sm, paddingVertical: 3, borderRadius: radius.pill, backgroundColor: "#FDE8E8" }}>
                     <Text style={{ color: "#B3261E", fontFamily: fontFamily.semibold, fontSize: fontSize.xs }}>Operation note undone</Text>
+                  </View>
+                ) : null}
+                {pendingPdfPatientIds.has(String(item.id)) ? (
+                  <View testID={`pdf-not-uploaded-${item.id}`} style={{ flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: spacing.sm, paddingVertical: 3, borderRadius: radius.pill, backgroundColor: "#FDE8E8" }}>
+                    <Ionicons name="cloud-upload-outline" size={12} color="#B3261E" />
+                    <Text style={{ color: "#B3261E", fontFamily: fontFamily.semibold, fontSize: fontSize.xs }}>PDF not uploaded to Drive</Text>
                   </View>
                 ) : null}
               </View>
