@@ -16,8 +16,15 @@ find anything, however good the internet is.
 4. Publish the first update: repository → **Actions → Publish OTA update (EAS Update) → Run workflow** (branch `main`). Wait for the green tick. After that it runs automatically on every push to `main` that changes `frontend/**` — never on PR branches.
 5. On a phone with APK 1.6.1 installed (install over old, do not uninstall): Settings → **Check for updates**. It should now find/download the published update instead of saying no published update / check internet.
 
-Note: OTA only delivers JS/asset changes for the same runtime version
-(app version). Native changes still need a new APK.
+Note: OTA only delivers JS/asset changes for the same runtime version.
+`frontend/app.json` pins `runtimeVersion` to `"1.6.5"` — the runtime of the
+APK installed on phones — so JS fixes reach 1.6.5 phones and every later
+GitHub-built APK (which embeds the same pinned runtime) until a native
+change. The old `appVersion` policy made each version bump unreachable by
+older APKs. Bump the pinned runtime only together with a native change and
+a new APK installed on every phone. The Expo `production` channel exists
+and is mapped to the `production` branch (created 2026-12-21; before that,
+phones sending `expo-channel-name: production` were rejected).
 
 ## Exact workflow YAML
 
@@ -58,6 +65,7 @@ jobs:
       EXPO_PUBLIC_SUPABASE_URL: ${{ vars.EXPO_PUBLIC_SUPABASE_URL }}
       EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ${{ vars.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY }}
       EXPO_PUBLIC_USE_RN_FETCH: "1"
+      APP_SLUG: ortho
     steps:
       - name: Require EXPO_TOKEN secret
         run: |

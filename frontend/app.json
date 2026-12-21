@@ -3,7 +3,7 @@
     "name": "Ortho Logbook",
     "slug": "ortho",
     "owner": "department-of-orthopaedic-1",
-    "version": "1.6.12",
+    "version": "1.6.13",
     "orientation": "portrait",
     "icon": "./assets/images/ortho-logo-app-padded.png",
     "scheme": "frontend",
@@ -26,7 +26,7 @@
         "NSSpeechRecognitionUsageDescription": "Allow Ortho Logbook to use speech recognition for voice notes.",
         "ITSAppUsesNonExemptEncryption": false
       },
-      "buildNumber": "38"
+      "buildNumber": "42"
     },
     "android": {
       "adaptiveIcon": {
@@ -35,7 +35,7 @@
       },
       "package": "com.orthologbook.com",
       "softwareKeyboardLayoutMode": "resize",
-      "versionCode": 41,
+      "versionCode": 42,
       "edgeToEdgeEnabled": true
     },
     "web": {
@@ -107,9 +107,7 @@
       "baseUrl": "/-Ortho-logbook-7-backup"
     },
     "description": "Offline-first orthopaedic patient logbook with local records, inventory, statistics and encrypted backup.",
-    "runtimeVersion": {
-      "policy": "appVersion"
-    },
+    "runtimeVersion": "1.6.5",
     "updates": {
       "enabled": true,
       "checkAutomatically": "NEVER",
