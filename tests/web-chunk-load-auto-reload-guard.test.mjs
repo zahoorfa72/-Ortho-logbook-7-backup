@@ -30,7 +30,7 @@ function fakeEnv(start = 1_000_000) {
 }
 
 test("version/runtime", () => {
-  assert.equal(app.expo.version, "1.6.27");
+  assert.equal(app.expo.version, "1.6.28");
   assert.equal(app.expo.runtimeVersion, "1.6.5");
 });
 

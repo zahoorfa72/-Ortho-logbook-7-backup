@@ -1744,10 +1744,28 @@ export default function PatientForm() {
     if (photos.length === p.photos.length) return;
     // Tombstone, never remove the meta entry: order alignment + synced
     // delete proof stops auto-download/merge resurrecting the image.
+    const removedFnvHash = removedUri ? noteImageContentHash(removedUri) : "";
+    let tombstoned = false;
     const remainingMeta = parsePatientImageMeta(p.customData?.[PATIENT_IMAGE_META_KEY])
-      .map((entry) => removedMeta?.id && entry.id === removedMeta.id
-        ? { ...entry, deletedAt: new Date().toISOString(), deletedById: user?.id || "", deletedByEmail: user?.email || "" }
-        : entry);
+      .map((entry) => {
+        const hit = (removedMeta?.id && entry.id === removedMeta.id) ||
+          (!!entry.hash && (entry.hash === removedMeta?.hash || entry.hash === removedFnvHash));
+        if (!hit) return entry;
+        tombstoned = true;
+        return { ...entry, deletedAt: new Date().toISOString(), deletedById: user?.id || "", deletedByEmail: user?.email || "" };
+      });
+    // Unknown older image with no meta entry/id: without a tombstone the
+    // Drive PDF import resurrects it on the next open ("not deleting").
+    // Append an exact-hash tombstone so sync/import keep it gone.
+    if (!tombstoned && removedFnvHash) {
+      remainingMeta.push({
+        id: removedFnvHash, hash: removedFnvHash,
+        addedById: removedMeta?.addedById || "", addedByName: removedMeta?.addedByName || "",
+        addedByEmail: removedMeta?.addedByEmail || "", addedAt: removedMeta?.addedAt || "",
+        source: "unknown-older-delete",
+        deletedAt: new Date().toISOString(), deletedById: user?.id || "", deletedByEmail: user?.email || "",
+      } as any);
+    }
     const customData = {
       ...(p.customData || {}),
       [PATIENT_IMAGE_META_KEY]: serializePatientImageMeta(remainingMeta),

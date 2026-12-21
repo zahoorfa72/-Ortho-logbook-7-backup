@@ -625,6 +625,40 @@ export function collectLocalNoteImages(patientId: string): { id: string; hash: s
   } catch { return []; }
 }
 
+/** Old note pages (pre exact-identity) carry imageUris with NO imageRefs.
+ * Sync strips the data URI, so other users got neither bytes nor a ref
+ * to resolve Drive bytes by — note image never showed for them, and
+ * collectLocalNoteImages skipped it so it never uploaded either.
+ * Backfill an exact ref (content hash) into the page payload on the
+ * device that still holds the bytes; caller queues dept sync + Drive
+ * upload. Returns changed page ids. */
+export function backfillNoteImageRefs(patientId: string, user?: DeptUser): string[] {
+  const changed: string[] = [];
+  try {
+    for (const page of listUnifiedNotePages(patientId)) {
+      const uris: string[] = Array.isArray(page.payload.imageUris) ? page.payload.imageUris : [];
+      const refs: any[] = Array.isArray(page.payload.imageRefs) ? page.payload.imageRefs : [];
+      let dirty = false;
+      const nextRefs = uris.map((uri, i) => {
+        const ref = refs[i] || {};
+        if (ref.id || ref.hash) return { id: String(ref.id || ""), hash: String(ref.hash || "") };
+        if (!/^(data:image\/|file:|content:|blob:)/i.test(String(uri || ""))) return { id: "", hash: "" };
+        dirty = true;
+        const hash = noteImageContentHash(String(uri));
+        return { id: "note-img-" + hash.replace(/[^a-z0-9]/gi, "").slice(-20), hash };
+      });
+      if (!dirty) continue;
+      nextRefs.forEach((ref, i) => {
+        if (ref.id || ref.hash) recordNoteImageLocalMap(patientId, [{ ...ref, uri: uris[i] }]);
+      });
+      updateRecord(page.id, { payload: { ...page.payload, imageRefs: nextRefs } },
+        user || { id: page.createdBy || "", name: page.createdByName || "", email: page.createdByEmail || "", role: "doctor" } as DeptUser);
+      changed.push(page.id);
+    }
+  } catch {}
+  return changed;
+}
+
 const NOTE_IMAGE_TOMBSTONE_PREFIX = "note_image_tombstones_v1:";
 /** Deleted note-image refs remembered on this device, so the heal below
  * can remove the old patient-photo copy even after the note page no
