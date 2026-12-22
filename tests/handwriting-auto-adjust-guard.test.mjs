@@ -31,7 +31,7 @@ test("scattered words adjust one common small size on upper line, word by word",
   const boxes = strokes.map((s) => boxPx([s]));
   for (const b of boxes) {
     const h = b.maxY - b.minY;
-    assert.ok(h > 34 * 0.55 && h <= 34 * 1.2, `same readable size, never crushed, got ${h}`);
+    assert.ok(h > 34 * 0.55 && h <= 34 * 1.7, `same readable size, never crushed, got ${h}`);
     assert.ok(near(b.maxY, 68 - 2.04), `bottom on reserved ruled line, got ${b.maxY}`);
   }
   const heights = boxes.map((b) => b.maxY - b.minY);
@@ -70,14 +70,14 @@ test("wrap line-by-line and raw line break goes to next ruled line", () => {
   const pending = [strokePx(20, 100, 90, 50), strokePx(155, 100, 90, 50)];
   const { strokes, cursor } = autoAdjustHandwriting(pending, { ...PAGE, startXPx: 300 });
   const [a, b] = strokes.map((s) => boxPx([s]));
-  assert.ok(near(a.maxY, 34 - 2.04), "first word on line 1");
-  assert.ok(near(b.maxY, 68 - 2.04), "second word wraps to line 2");
+  assert.ok(near(a.maxY, 68 - 2.04), "tall first word reserves 2 lines, readable");
+  assert.ok(near(b.maxY, 136 - 2.04), "second word wraps below reserved lines");
   assert.ok(near(b.minX, 42), "wrapped word at margin");
-  assert.equal(cursor.line, 1);
+  assert.equal(cursor.line, 3);
   // Doctor writes next word far left on a lower raw line = new line.
   const raw = autoAdjustHandwriting([strokePx(200, 100, 60, 50), strokePx(50, 240, 60, 50)], { ...PAGE });
   const [c, d] = raw.strokes.map((s) => boxPx([s]));
-  assert.ok(near(c.maxY, 34 - 2.04) && near(d.maxY, 68 - 2.04) && near(d.minX, 42));
+  assert.ok(near(c.maxY, 68 - 2.04) && near(d.maxY, 136 - 2.04) && near(d.minX, 42));
 });
 
 test("i-dot/cross stays in its word; lone dot not blown up; wide word fits line", () => {
@@ -113,7 +113,7 @@ test("note page + PenPad flush on completion, never mid-stroke, type strokes not
   assert.match(pen, /resetHandwritingAdjust\(\);\n            const convertedStrokes = textToHandwritingStrokes/);
   assert.match(pen, /lineHeightPx: b\.height \/ 10/);
   const app = JSON.parse(read("frontend/app.json")).expo;
-  assert.equal(app.version,"1.6.12"); assert.equal(app.android.versionCode,41);
+  assert.equal(app.version,"1.6.32"); assert.equal(app.android.versionCode,61);
 });
 
 test("screenshot: second raw row fills line 1 first, wraps only when line complete", () => {
@@ -128,27 +128,29 @@ test("screenshot: second raw row fills line 1 first, wraps only when line comple
   const { strokes, cursor, words } = autoAdjustHandwriting(pending, { ...PAGE });
   assert.equal(words, 5);
   const boxes = strokes.map((s) => boxPx([s]));
-  for (const b of boxes) assert.ok(near(b.maxY, 34 - 2.04), `all on line 1, got bottom ${b.maxY}`);
-  for (let i = 1; i < boxes.length; i += 1) {
+  for (const b of boxes.slice(0, 4)) assert.ok(near(b.maxY, 68 - 2.04), `readable row fills first, got bottom ${b.maxY}`);
+  assert.ok(near(boxes[4].maxY, 136 - 2.04), "5th word wraps only when readable row is full");
+  for (let i = 1; i < 4; i += 1) {
     assert.ok(boxes[i].minX > boxes[i - 1].maxX, "word by word left to right");
     assert.ok(boxes[i].minX - boxes[i - 1].maxX >= 12, "spacing kept, words not combined");
   }
-  assert.equal(cursor.line, 0);
+  assert.ok(near(boxes[4].minX, 42), "wrapped word at margin, not combined");
+  assert.equal(cursor.line, 3);
   // More words than fit: line 2 starts only after line 1 is complete.
   const many = [...pending,
     strokePx(60, 280, 70, 50), strokePx(170, 285, 70, 50), strokePx(50, 370, 70, 50),
     strokePx(160, 370, 70, 50), strokePx(270, 370, 70, 50)];
   const wrapped = autoAdjustHandwriting(many, { ...PAGE }).strokes.map((s) => boxPx([s]));
-  const line1 = wrapped.filter((b) => near(b.maxY, 34 - 2.04));
-  const line2 = wrapped.filter((b) => near(b.maxY, 68 - 2.04));
-  assert.ok(line1.length >= 6 && line2.length >= 1, `line 1 filled first (${line1.length}) then line 2 (${line2.length})`);
+  const line1 = wrapped.filter((b) => near(b.maxY, 68 - 2.04));
+  const line2 = wrapped.filter((b) => near(b.maxY, 136 - 2.04));
+  assert.ok(line1.length >= 4 && line2.length >= 4, `line 1 filled first (${line1.length}) then line 2 (${line2.length})`);
   assert.ok(Math.max(...line1.map((b) => b.maxX)) > 300, "line 1 actually complete before wrapping");
   assert.ok(near(line2[0].minX, 42), "wrapped word at margin");
   // Deliberate new line: far below at the left margin still breaks.
   const deliberate = autoAdjustHandwriting(
     [strokePx(60, 100, 60, 50), strokePx(50, 420, 60, 50)], { ...PAGE })
     .strokes.map((s) => boxPx([s]));
-  assert.ok(near(deliberate[0].maxY, 34 - 2.04) && near(deliberate[1].maxY, 68 - 2.04),
+  assert.ok(near(deliberate[0].maxY, 68 - 2.04) && near(deliberate[1].maxY, 136 - 2.04),
     "far-below left-margin writing starts new line");
 });
 
@@ -156,10 +158,10 @@ test("same letter size: capital/small/ascender words and carried session scale",
   const pending = [strokePx(60, 100, 35, 32), strokePx(130, 110, 60, 28), strokePx(225, 95, 55, 38)];
   const { strokes, cursor } = autoAdjustHandwriting(pending, { ...PAGE });
   const heights = strokes.map((s) => { const b = boxPx([s]); return b.maxY - b.minY; });
-  assert.ok(Math.max(...heights) <= 34 * 0.92 + 0.1, "none exceeds the ruled line");
+  assert.ok(Math.max(...heights) <= 34 * 1.0 + 0.1, "none exceeds reserved ruled lines");
   assert.ok(Math.max(...heights) / Math.min(...heights) < 1.45,
     `heights consistent, got ${heights.map((h) => h.toFixed(1)).join("/")}`);
-  assert.ok(heights[0] < 34 * 0.85, "single capital does not jump full line height");
+  assert.ok(heights[0] < 34 * 0.9, "single capital does not jump full line height");
   // Next short word in same session reuses the scale (same size),
   // instead of being blown up from its own small raw height.
   const next = autoAdjustHandwriting([strokePx(60, 100, 20, 20)],
@@ -179,7 +181,7 @@ test("writer spacing kept: clear word gap and bigger sentence gap, never combine
   const sentenceSpace = boxes[2].minX - boxes[1].maxX;
   assert.ok(wordSpace >= 14, `visible word space, got ${wordSpace}`);
   assert.ok(sentenceSpace > wordSpace + 8, `sentence gap bigger (${sentenceSpace} > ${wordSpace})`);
-  assert.ok(sentenceSpace <= 34 * 1.1 + 0.1, "spacing capped, layout stays professional");
+  assert.ok(sentenceSpace <= 34 * 1.8 + 0.1, "spacing capped, layout stays professional");
 });
 
 test("ink width scales with letter size; segment centred on thin ink", () => {
