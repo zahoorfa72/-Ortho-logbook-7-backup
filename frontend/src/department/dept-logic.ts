@@ -52,7 +52,7 @@ export function poolNumbersToGenerate(existingNumbers: number[], poolSize: numbe
   return out;
 }
 
-export type NotificationCategory = "visit" | "review" | "admission" | "discharge";
+export type NotificationCategory = "visit" | "review" | "admission" | "discharge" | "operation_note";
 
 export type NotificationPrefs = Record<NotificationCategory, boolean>;
 
@@ -61,6 +61,7 @@ export const DEFAULT_NOTIFICATION_PREFS: NotificationPrefs = {
   review: true,
   admission: true,
   discharge: true,
+  operation_note: true,
 };
 
 export function normalizePrefs(raw: any): NotificationPrefs {
@@ -272,6 +273,9 @@ export const DEFAULT_EMAIL_PREFS: EmailPrefs = {
   review: true,
   admission: false,
   discharge: false,
+  // Undone operation note: email after 2 days is explicitly requested,
+  // so ON by default (doctor can toggle off in Dept -> Alerts).
+  operation_note: true,
 };
 
 export function normalizeEmailPrefs(raw: any): EmailPrefs {
@@ -372,6 +376,31 @@ export function emailStatusLabel(jobs: EmailJob[] | null | undefined): string {
   return "Email pending";
 }
 
+/** Direct patient-file links for app + email (multiple links: web + app). */
+export function patientFileLinks(patientId: string): { web: string; app: string } {
+  const id = encodeURIComponent(String(patientId || ""));
+  return {
+    web: `https://zahoorfa72.github.io/-Ortho-logbook-7-backup/patient-file?id=${id}`,
+    app: `frontend://patient-file?id=${id}`,
+  };
+}
+
+export function undoneAgeDays(sinceIso: string | null | undefined, now: Date = new Date()): number {
+  const since = Date.parse(String(sinceIso || ""));
+  if (!Number.isFinite(since)) return 0;
+  return Math.max(0, Math.floor((now.getTime() - since) / 86400000));
+}
+
+/** Repeated reminder plan: in-app every day until done; email also
+ * every day once the note is 2+ days undone. One digest per day. */
+export function undoneReminderPlan(input: {
+  agesDays: number[]; lastReminderDay?: string; today: string;
+}): { dueInApp: boolean; dueEmail: boolean; overdueCount: number } {
+  const overdueCount = (input.agesDays || []).filter((d) => d >= 2).length;
+  const dueInApp = (input.agesDays || []).length > 0 && input.lastReminderDay !== input.today;
+  return { dueInApp, dueEmail: dueInApp && overdueCount > 0, overdueCount };
+}
+
 const stripImageData = (value: string) =>
   String(value || "").replace(/data:image\/[^\s"']+/gi, "").replace(/https?:\/\/\S+\.(png|jpe?g|webp|gif)\S*/gi, "").trim();
 
@@ -389,6 +418,7 @@ export function buildDoctorEmail(input: {
   requestText?: string;
   requesterName?: string;
   urgency?: string;
+  links?: { label: string; url: string }[];
 }): { subject: string; text: string } {
   const patient = stripImageData(input.patientName || "");
   const mr = stripImageData(input.mrNo || "");
@@ -406,6 +436,9 @@ export function buildDoctorEmail(input: {
     input.requestText ? `Request: ${stripImageData(input.requestText)}` : "",
     input.requesterName ? `Requested by: ${stripImageData(input.requesterName)}` : "",
     "",
+    ...(input.links && input.links.length
+      ? ["Open patient file directly:", ...input.links.map((l) => `${stripImageData(l.label)}: ${l.url}`), ""]
+      : []),
     "Please open the Ortho Logbook app → Dept tab → Alerts to see the patient file and reply.",
     "",
     "Orthopaedic Department (automatic notification, please do not reply to this email)",
@@ -1040,7 +1073,8 @@ export function operationNotePageDone(page: { payload?: any; summary?: string } 
   if ((Array.isArray(payload.penStrokes) && payload.penStrokes.length > 0)
     || (Array.isArray(payload.strokes) && payload.strokes.length > 0)) return true;
   return payload.operationNoteDone === true
-    && Array.isArray(payload.imageUris) && payload.imageUris.length > 0;
+    && ((Array.isArray(payload.imageUris) && payload.imageUris.length > 0)
+      || payload.adminBulkDone === true);
 }
 /**
  * "Operation note undone": procedure is done (logbook procedure recorded

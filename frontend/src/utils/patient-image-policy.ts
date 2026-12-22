@@ -747,10 +747,16 @@ export function resolveNotePageImages(input: {
         (!!refId && entry.id === refId) || (!!refHash && entry.hash === refHash));
       if (idx >= 0) resolved = photos[idx];
     }
-    // Intentionally deleted image: never show it in a note again.
-    // A "note-separation" tombstone only removes the image from patient
-    // photos/Edit Patient; the note image itself is still alive.
-    if (resolved && meta.some((e) => isDeletedImageMeta(e) && e.source !== "note-separation" &&
+    // Only a NOTE deletion hides a note image. A patient-photo delete /
+    // "note-separation" tombstone in Edit Patient meta must never hide
+    // the exact note image whose bytes resolved above (that poisoned
+    // Muskan's note image: photo copy deleted/separated, note blank).
+    if (resolved && meta.some((e) => isDeletedImageMeta(e) &&
+      (e.source === "note-deleted" ||
+        // Patient-photo delete hides a local file copy, but exact Drive
+        // note bytes (data URI) are a separate collection: deleting the
+        // Edit Patient copy must not blank the note for other users.
+        (e.source !== "note-separation" && !/^data:image\//i.test(resolved))) &&
       ((!!refId && e.id === refId) || (!!refHash && e.hash === refHash)))) resolved = "";
     if (resolved && !out.includes(resolved)) out.push(resolved);
   }
@@ -789,27 +795,36 @@ export function mergeNoteImageDriveEntries(
   existing: NoteImageDriveEntry[] | null | undefined,
   incoming: NoteImageDriveEntry[] | null | undefined,
 ): NoteImageDriveEntry[] {
-  const byKey = new Map<string, NoteImageDriveEntry>();
+  const out: NoteImageDriveEntry[] = [];
   for (const entry of [...(existing || []), ...(incoming || [])]) {
     if (!entry || (!clean(entry.id) && !clean(entry.hash))) continue;
-    const key = clean(entry.id) ? "id:" + clean(entry.id) : "hash:" + clean(entry.hash);
-    const prev = byKey.get(key);
-    if (!prev) { byKey.set(key, { ...entry }); continue; }
+    // Same exact image can carry different ids on different devices
+    // (attach random id vs backfill hash id) with the same hash, or the
+    // same id with a re-computed hash. Match by id OR hash, else a
+    // tombstone under one identity and live bytes under the other both
+    // survive and the dead identity clears the live image's local map.
+    const idx = out.findIndex((prev) =>
+      (!!clean(entry.id) && clean(prev.id) === clean(entry.id)) ||
+      (!!clean(entry.hash) && clean(prev.hash) === clean(entry.hash)));
+    if (idx < 0) { out.push({ ...entry }); continue; }
+    const prev = out[idx];
     // Timestamp decides delete vs re-add: a live entry explicitly saved
     // after the delete (addedAt newer than deletedAt) revives the exact
     // image; a delete at/after the add still wins and never resurrects.
-    // A poisoned tombstone (separation/delete heal) previously hid a
-    // live note image from every other user forever.
     if (entry.deletedAt && !prev.deletedAt &&
         !(prev.dataUri && prev.addedAt && String(prev.addedAt) > String(entry.deletedAt)))
-      byKey.set(key, { ...prev, ...entry, dataUri: "" });
+      out[idx] = { ...prev, ...entry, id: prev.id || entry.id, hash: prev.hash || entry.hash, dataUri: "" };
     else if (prev.deletedAt && entry.dataUri && entry.addedAt &&
         String(entry.addedAt) > String(prev.deletedAt))
-      byKey.set(key, { ...entry });
-    else if (!prev.deletedAt && entry.dataUri && !prev.dataUri) byKey.set(key, { ...prev, ...entry });
-    else if (!prev.deletedAt && entry.addedById && !prev.addedById) byKey.set(key, { ...entry, dataUri: prev.dataUri || entry.dataUri });
+      out[idx] = { ...entry, id: entry.id || prev.id, hash: entry.hash || prev.hash };
+    else if (!prev.deletedAt && entry.dataUri && !prev.dataUri)
+      out[idx] = { ...prev, ...entry, id: prev.id || entry.id, hash: prev.hash || entry.hash };
+    else if (!prev.deletedAt && entry.addedById && !prev.addedById)
+      out[idx] = { ...entry, id: prev.id || entry.id, hash: prev.hash || entry.hash, dataUri: prev.dataUri || entry.dataUri };
+    else if (!prev.id && entry.id) out[idx] = { ...prev, id: entry.id };
+    else if (!prev.hash && entry.hash) out[idx] = { ...prev, hash: entry.hash };
   }
-  return [...byKey.values()];
+  return out;
 }
 
 /**
@@ -861,11 +876,16 @@ export function separateNoteImagesFromPhotos(input: {
       // meta aligns with the photo list, meta[index] is this page.
       (meta.length === photos.length ? meta[index] : undefined) || null;
     const deadRef = deletedRefs.find((r) => matches(r, entry, uriHash));
-    // A synced note tombstone whose photo copy is still here (union sync
-    // re-added the photo, or this device never healed): remove the copy.
+    // A synced NOTE-DELETED tombstone whose photo copy is still here
+    // (union sync re-added the photo): remove the copy as deleted.
+    // A "note-separation" tombstone is NOT a note deletion: PDF import /
+    // sync re-adding the photo copy must heal it out again as a LIVE
+    // note image. Treating separation as deleted removed the local
+    // identity map and blocked re-upload, so the note went blank.
     const tombstoned = !!entry && isDeletedImageMeta(entry) &&
-      (entry.source === "note-separation" || entry.source === "note-deleted") &&
-      entry.hash === uriHash;
+      entry.source === "note-deleted" && entry.hash === uriHash;
+    const separatedBefore = !!entry && isDeletedImageMeta(entry) &&
+      entry.source === "note-separation" && entry.hash === uriHash;
     const ref = refs.find((r) => matches(r, entry, uriHash));
     if (deadRef || tombstoned) {
       removed.push({
@@ -873,7 +893,7 @@ export function separateNoteImagesFromPhotos(input: {
         ref: { id: deadRef?.id || entry?.id || "", hash: deadRef?.hash || entry?.hash || uriHash },
         meta: entry,
       });
-    } else if (ref || noteUris.has(uri)) {
+    } else if (ref || separatedBefore || noteUris.has(uri)) {
       removed.push({ uri, ref: ref || { id: entry?.id || "", hash: entry?.hash || uriHash }, meta: entry });
     } else kept.push(uri);
   });

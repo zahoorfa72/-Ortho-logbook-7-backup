@@ -50,7 +50,8 @@ import {
 } from "@/src/utils/backup-reminder";
 import { buildPatientListHtml, generateAndSharePdf } from "@/src/utils/pdf";
 import { deletePatientImagePdfFromDrive, getPatientPdfUploadStatus, getPendingPatientPdfPatientIds, type PatientPdfUploadStatus } from "@/src/utils/storage/google-drive";
-import { operationNoteUndonePatientIds } from "@/src/department/dept-store";
+import { operationNoteUndonePatientIds, ensureOperationNoteReminders } from "@/src/department/dept-store";
+import { processEmailQueue } from "@/src/department/dept-email";
 
 type LabScanStatus = {
   status: "not-scanned" | "queued" | "scanning" | "success" | "failed" | "stopped";
@@ -341,9 +342,18 @@ export default function Logbook() {
   const [workspaceMemberNames, setWorkspaceMemberNames] = useState<Record<string, string>>({});
   const [operationNoteUndoneIds, setOperationNoteUndoneIds] = useState<Set<string>>(new Set());
   useFocusEffect(useCallback(() => {
-    try { setOperationNoteUndoneIds(operationNoteUndonePatientIds(user?.role)); }
-    catch { setOperationNoteUndoneIds(new Set()); }
-  }, [user?.role]));
+    try {
+      setOperationNoteUndoneIds(operationNoteUndonePatientIds(user?.role));
+      // Repeated undone-note reminder from the main app screen too
+      // (web + Android): today's digest to all doctors, email from
+      // day 2 with direct patient file links.
+      if (user?.id && user?.email) {
+        const deptUser = { id: user.id, email: user.email, name: user.name || "User", role: user.role || "staff" };
+        ensureOperationNoteReminders(deptUser);
+        void processEmailQueue(deptUser).catch(() => {});
+      }
+    } catch { setOperationNoteUndoneIds(new Set()); }
+  }, [user?.role, user?.id, user?.email, user?.name]));
   const toast = useToast();
   const queryClient = useQueryClient();
   const [query, setQuery] = useState("");

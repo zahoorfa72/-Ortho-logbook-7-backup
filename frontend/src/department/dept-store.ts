@@ -26,6 +26,9 @@ import {
   dcConversionIsValid,
   normalizePrefs,
   normalizeEmailPrefs,
+  patientFileLinks,
+  undoneAgeDays,
+  undoneReminderPlan,
   emailJobsForNotification,
   notificationVisibleTo,
   poolNumbersToGenerate,
@@ -104,10 +107,14 @@ export function getDeptRecord(id: string): DeptRecord | null {
 
 function insertRecord(input: {
   patientId?: string; kind: string; title: string; eventDate?: string;
-  summary?: string; payload?: Record<string, any>; user: DeptUser;
+  summary?: string; payload?: Record<string, any>; user: DeptUser; id?: string;
 }): DeptRecord {
   initializeDatabase();
-  const id = Crypto.randomUUID();
+  const id = input.id || Crypto.randomUUID();
+  if (input.id) {
+    const existing = getDeptRecord(id);
+    if (existing) return existing;
+  }
   const at = nowIso();
   db.runSync(
     `INSERT INTO dept_records
@@ -559,6 +566,21 @@ export function recordNoteImageOwners(patientId: string, owners: NoteImageOwner[
     db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES(?,?)", [NOTE_IMAGE_OWNER_PREFIX + patientId, JSON.stringify(map)]);
   } catch {}
 }
+/** A thumbnail that fails to load (picked cache file cleared) must not
+ * stay mapped forever: drop that exact URI so Drive download/heal can
+ * replace it with the exact bytes, instead of a blank lined thumbnail. */
+export function removeNoteImageLocalMapByUri(patientId: string, uri: string) {
+  try {
+    if (!patientId || !uri) return;
+    initializeDatabase();
+    const map = getNoteImageLocalMap(patientId);
+    let changed = false;
+    for (const key of Object.keys(map)) if (map[key] === uri) { delete map[key]; changed = true; }
+    if (changed) db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES(?,?)",
+      [NOTE_IMAGE_LOCAL_MAP_PREFIX + patientId, JSON.stringify(map)]);
+  } catch {}
+}
+
 export function removeNoteImageLocalMap(patientId: string, refs: { id?: string; hash?: string }[]) {
   try {
     initializeDatabase();
@@ -581,6 +603,14 @@ export function attachNoteImage(patientId: string, uri: string, user?: DeptUser)
   const owners = getNoteImageOwners(patientId);
   const existing = (hash && owners[hash]) || null;
   const ref = { id: existing?.id || ("note-img-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10)), hash };
+  // Explicit re-add of the exact image after a delete: clear this
+  // device's tombstone or collect/heal would skip it forever.
+  try {
+    const kept = getNoteImageTombstones(patientId).filter((d) =>
+      !(d.id && d.id === ref.id) && !(d.hash && d.hash === ref.hash));
+    db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES(?,?)",
+      [NOTE_IMAGE_TOMBSTONE_PREFIX + patientId, JSON.stringify(kept)]);
+  } catch {}
   recordNoteImageLocalMap(patientId, [{ ...ref, uri }]);
   if (!existing) {
     recordNoteImageOwners(patientId, [{
@@ -616,10 +646,17 @@ export function collectLocalNoteImages(patientId: string): { id: string; hash: s
           (/^(data:image\/|file:|content:|blob:)/i.test(String(uri || "")) ? String(uri) : "");
         if (!local) return;
         const owner = owners[id] || owners[hash] || null;
+        // Heal timestamp = latest of original add and this live page's
+        // last update. A poisoned/old Drive tombstone otherwise wins
+        // forever over a page that still references the image and was
+        // re-saved after the delete; a truly deleted image is not
+        // referenced by a live page, so it cannot revive this way.
+        const pageUpdated = String((page as any).updatedAt || "");
+        const addedAt = pageUpdated > String(owner?.addedAt || "") ? pageUpdated : (owner?.addedAt || "");
         out.set(id ? "id:" + id : "hash:" + hash, {
           id, hash, uri: local,
           addedById: owner?.addedById || "", addedByName: owner?.addedByName || "",
-          addedByEmail: owner?.addedByEmail || "", addedAt: owner?.addedAt || "",
+          addedByEmail: owner?.addedByEmail || "", addedAt,
         });
       });
     }
@@ -948,10 +985,18 @@ export function notify(input: {
   category: NotificationCategory; audience: NotificationAudience;
   title: string; body: string; patientId: string; user: DeptUser;
   emailContext?: Record<string, any>;
+  /** System reminder: sender is not excluded; every doctor incl. the
+   * phone that generated it sees it and can receive the email. */
+  systemReminder?: boolean;
+  deterministicId?: string;
+  /** false = in-app only this time (undone <2 days). */
+  email?: boolean;
+  extraPayload?: Record<string, any>;
 }): DeptRecord {
   // In-app alert = this record. Email jobs ride in its payload so status
   // syncs between phones and is Drive-backed-up with all department data.
   const record = insertRecord({
+    id: input.deterministicId,
     patientId: input.patientId,
     kind: "notification",
     title: input.title,
@@ -960,13 +1005,16 @@ export function notify(input: {
       category: input.category,
       audience: input.audience,
       body: input.body,
-      senderEmail: input.user.email,
-      senderName: input.user.name,
+      senderEmail: input.systemReminder ? "" : input.user.email,
+      senderName: input.systemReminder ? "Ortho Logbook reminder" : input.user.name,
+      systemReminder: input.systemReminder === true,
       emailContext: input.emailContext || {},
       emailJobs: [],
+      ...(input.extraPayload || {}),
     },
     user: input.user,
   });
+  if (input.email === false) return record;
   const prefsByEmail: Record<string, EmailPrefs> = {};
   for (const r of listDeptRecords("notification_pref")) {
     prefsByEmail[String(r.payload.email || "").toLowerCase()] = normalizeEmailPrefs(r.payload.emailPrefs);
@@ -975,7 +1023,7 @@ export function notify(input: {
     notificationId: record.id,
     category: input.category,
     audience: input.audience,
-    senderEmail: input.user.email,
+    senderEmail: input.systemReminder ? "" : input.user.email,
     users: listDepartmentUsers(),
     emailPrefsByEmail: prefsByEmail,
   });
@@ -1056,7 +1104,17 @@ export function listNotificationsFor(user: DeptUser): (DeptRecord & { read: bool
       payload: { category: "review", audience: { type: "user", email: user.email }, body: r.summary },
     }));
   void notifiedReviewPatients;
-  return [...synthesized, ...notifications]
+  // Old undone-note digests clear themselves: only today's digest, and
+  // only while a linked patient is still undone, stays in Alerts.
+  const undoneNow = notifications.some((n) => n.payload.category === "operation_note")
+    ? operationNoteUndonePatientIds(user.role) : new Set<string>();
+  const fresh = notifications.filter((r) => {
+    if (r.payload.category !== "operation_note") return true;
+    if (String(r.payload.reminderDay || "") !== today()) return false;
+    const links = Array.isArray(r.payload.patientLinks) ? r.payload.patientLinks : [];
+    return !links.length || links.some((l: any) => undoneNow.has(String(l.patientId || "")));
+  });
+  return [...synthesized, ...fresh]
     .filter((r) => notificationVisibleTo({
       audience: (r.payload.audience || { type: "all_doctors" }) as NotificationAudience,
       category: (r.payload.category || "visit") as NotificationCategory,
@@ -1453,6 +1511,162 @@ export function operationNoteUndonePatientIds(role: string | null | undefined): 
     })) out.add(op.patientId);
   }
   return out;
+}
+
+export type UndoneOperationNote = {
+  patientId: string; name: string; mrNo: string; procedure: string;
+  sinceIso: string; ageDays: number;
+};
+
+/** Undone operation notes with age: since = done-operation date, else
+ * patient date/created, else admission date. Doctor/admin only. */
+export function listUndoneOperationNotes(
+  role: string | null | undefined, now: Date = new Date(),
+): UndoneOperationNote[] {
+  const ids = operationNoteUndonePatientIds(role);
+  if (!ids.size) return [];
+  initializeDatabase();
+  const out: UndoneOperationNote[] = [];
+  const operations = listDeptRecords("operation");
+  const admissions = listDeptRecords("admission");
+  for (const id of ids) {
+    const hasProc2 = db.getAllSync<any>("PRAGMA table_info(patients)")
+      .some((c: any) => String(c.name) === "procedure_ii");
+    const row = db.getFirstSync<any>(
+      `SELECT id,mr_no,name,procedure,${hasProc2 ? "procedure_ii" : "'' AS procedure_ii"},date,created_at FROM patients WHERE id=? LIMIT 1`, [id]);
+    const doneOps = operations.filter((op) => op.patientId === id &&
+      ["done", "completed", "complete", "operated"].includes(
+        String(op.payload?.status || op.summary || "").trim().toLowerCase()));
+    const admission = admissions.find((a) => a.patientId === id);
+    const sinceIso = String(
+      doneOps.map((op) => String(op.payload?.operationDate || op.eventDate || op.createdAt || ""))
+        .filter(Boolean).sort()[0] ||
+      row?.date || row?.created_at ||
+      admission?.payload?.admissionDate || admission?.createdAt || "");
+    out.push({
+      patientId: id,
+      name: String(row?.name || admission?.payload?.patientName || "Patient"),
+      mrNo: String(row?.mr_no || admission?.payload?.mrNo || ""),
+      procedure: String(row?.procedure || row?.procedure_ii || ""),
+      sinceIso,
+      ageDays: undoneAgeDays(sinceIso, now),
+    });
+  }
+  return out.sort((a, b) => b.ageDays - a.ageDays || a.name.localeCompare(b.name));
+}
+
+/**
+ * Repeated undone-note reminder, generated on whichever doctor/admin
+ * phone/web opens the app first that day (no server cron exists):
+ * ONE digest alert per day to all doctors in-app; from day 2 the same
+ * digest also emails every doctor (toggleable) with multiple direct
+ * patient-file links (web + app) for every overdue patient.
+ * Deterministic id per day: two phones cannot duplicate the digest or
+ * the email (idempotency key is per notification+recipient).
+ * Returns the digest created today, or null when none due/already done.
+ */
+export function ensureOperationNoteReminders(user: DeptUser, now: Date = new Date()): DeptRecord | null {
+  const role = String(user.role || "").trim().toLowerCase();
+  if (role !== "doctor" && role !== "admin") return null;
+  const undone = listUndoneOperationNotes(role, now);
+  if (!undone.length) return null;
+  const day = now.toISOString().slice(0, 10);
+  const existing = listDeptRecords("notification").find((n) =>
+    n.payload.category === "operation_note" && String(n.payload.reminderDay || "") === day);
+  const plan = undoneReminderPlan({
+    agesDays: undone.map((u) => u.ageDays),
+    lastReminderDay: existing ? day : "",
+    today: day,
+  });
+  if (!plan.dueInApp) return null;
+  const patientLinks = undone.map((u) => ({
+    patientId: u.patientId, name: u.name, mrNo: u.mrNo, ageDays: u.ageDays,
+    ...patientFileLinks(u.patientId),
+  }));
+  const overdue = patientLinks.filter((l) => l.ageDays >= 2);
+  const body = undone.map((u) =>
+    `${u.name} (MR ${u.mrNo}) — operation note undone ${u.ageDays} day(s)`).join("\n");
+  return notify({
+    category: "operation_note",
+    audience: { type: "all_doctors" },
+    title: `${undone.length} operation note(s) undone`,
+    body,
+    patientId: undone[0].patientId,
+    user,
+    systemReminder: true,
+    deterministicId: `opnote-reminder-${day}`,
+    email: plan.dueEmail,
+    extraPayload: { reminderDay: day, patientLinks },
+    emailContext: {
+      patientName: overdue.length === 1 ? overdue[0].name : `${overdue.length} patients`,
+      mrNo: overdue.length === 1 ? overdue[0].mrNo : "",
+      requestText: overdue.map((l) => `${l.name} (MR ${l.mrNo}) undone ${l.ageDays} day(s)`).join("; "),
+      links: overdue.flatMap((l) => [
+        { label: `${l.name} (MR ${l.mrNo}) web`, url: l.web },
+        { label: `${l.name} (MR ${l.mrNo}) app`, url: l.app },
+      ]),
+    },
+  });
+}
+
+/** Admin only: mark ALL undone operation notes done (bulk clear) and
+ * clear old undone-note notifications. Creates an explicit admin-done
+ * operation note page per patient (synced + backed up), never deletes
+ * patient data. Returns how many were marked done. */
+export function markAllOperationNotesDone(user: DeptUser): number {
+  if (String(user.role || "").trim().toLowerCase() !== "admin") {
+    throw new Error("Only admin can mark all operation notes done.");
+  }
+  const undone = listUndoneOperationNotes("admin");
+  for (const u of undone) {
+    insertRecord({
+      patientId: u.patientId,
+      kind: "note_page",
+      title: "Operation Note",
+      summary: "Operation note marked done by admin (bulk clear).",
+      payload: {
+        pageNumber: listUnifiedNotePages(u.patientId).length + 1,
+        noteCategory: "operation",
+        text: "",
+        penStrokes: [],
+        imageUris: [],
+        imageIndexes: [],
+        imageRefs: [],
+        typeStyle: "letters",
+        startLine: 0,
+        operationNoteDone: true,
+        adminBulkDone: true,
+        doneByName: user.name,
+        doneByEmail: user.email,
+        patientName: u.name,
+        mrNo: u.mrNo,
+      },
+      user,
+    });
+  }
+  clearOldNotifications(user, { category: "operation_note", includeToday: true });
+  return undone.length;
+}
+
+/** Admin only: clear old notifications (soft-delete tombstones sync to
+ * every phone). Default clears everything before today; today's stay. */
+export function clearOldNotifications(
+  user: DeptUser,
+  opts: { category?: string; includeToday?: boolean; now?: Date } = {},
+): number {
+  if (String(user.role || "").trim().toLowerCase() !== "admin") {
+    throw new Error("Only admin can clear old notifications.");
+  }
+  const day = (opts.now || new Date()).toISOString().slice(0, 10);
+  let cleared = 0;
+  for (const n of listDeptRecords("notification")) {
+    if (opts.category && n.payload.category !== opts.category) continue;
+    const reminderDay = String(n.payload.reminderDay || n.createdAt || "").slice(0, 10);
+    if (!opts.includeToday && reminderDay >= day) continue;
+    softDeleteDept(n.id, user);
+    cleared += 1;
+  }
+  return cleared;
 }
 
 export function addNotePage(input: {
