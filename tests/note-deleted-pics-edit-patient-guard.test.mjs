@@ -11,7 +11,7 @@ const form = readFileSync("frontend/app/patient-form.tsx", "utf8");
 const store = readFileSync("frontend/src/department/dept-store.ts", "utf8");
 
 test("version/runtime", () => {
-  assert.equal(app.expo.version, "1.6.30");
+  assert.equal(app.expo.version, "1.6.31");
   assert.equal(app.expo.runtimeVersion, "1.6.5");
 });
 

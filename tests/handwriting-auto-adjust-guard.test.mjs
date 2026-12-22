@@ -31,8 +31,8 @@ test("scattered words adjust one common small size on upper line, word by word",
   const boxes = strokes.map((s) => boxPx([s]));
   for (const b of boxes) {
     const h = b.maxY - b.minY;
-    assert.ok(h > 34 * 0.55 && h <= 34 * 0.92, `same small size fitting one line, got ${h}`);
-    assert.ok(near(b.maxY, 34 - 2.04), `bottom on upper ruled line, got ${b.maxY}`);
+    assert.ok(h > 34 * 0.55 && h <= 34 * 1.2, `same readable size, never crushed, got ${h}`);
+    assert.ok(near(b.maxY, 68 - 2.04), `bottom on reserved ruled line, got ${b.maxY}`);
   }
   const heights = boxes.map((b) => b.maxY - b.minY);
   assert.ok(Math.max(...heights) / Math.min(...heights) < 1.25, "letter heights consistent, no word jumps bigger");
@@ -44,7 +44,7 @@ test("scattered words adjust one common small size on upper line, word by word",
   // Writing itself not changed: uniform scale only, w/h ratio preserved.
   const raw = [[90, 60], [40, 55], [55, 65]];
   boxes.forEach((b, i) => assert.ok(near((b.maxX - b.minX) / (b.maxY - b.minY), raw[i][0] / raw[i][1], 0.03)));
-  assert.equal(cursor.line, 0);
+  assert.equal(cursor.line, 1);
   assert.ok(cursor.xPx > boxes[2].maxX, "cursor after last word");
 });
 
@@ -57,13 +57,13 @@ test("selected line: new writing adjusts on that line, existing ink not overwrit
   const { strokes } = autoAdjustHandwriting([strokePx(150, 400, 60, 60)],
     { ...PAGE, startLine: start.line, startXPx: start.xPx });
   const b = boxPx(strokes);
-  assert.ok(near(b.maxY, 3 * 34 - 2.04), "bottom on selected line");
+  assert.ok(near(b.maxY, 4 * 34 - 2.04), "tall writing reserves selected line + next, never crushed");
   assert.ok(b.minX >= 120, "does not overwrite existing word");
   assert.equal(JSON.stringify(existing), before, "pre-existing strokes unchanged");
   // Empty selected line starts at the margin; upper line is the default.
   assert.deepEqual(handwritingCursorAfterExisting(existing, { ...PAGE, line: 5 }), { line: 5, xPx: 42 });
   const upper = autoAdjustHandwriting([strokePx(150, 400, 60, 60)], { ...PAGE, startLine: 3 });
-  assert.ok(near(boxPx(upper.strokes).maxY, 4 * 34 - 2.04), "line 4 selected = index 3");
+  assert.ok(near(boxPx(upper.strokes).maxY, 5 * 34 - 2.04), "line 4 selected = index 3, tall writing reserves next line");
 });
 
 test("wrap line-by-line and raw line break goes to next ruled line", () => {
@@ -136,7 +136,8 @@ test("screenshot: second raw row fills line 1 first, wraps only when line comple
   assert.equal(cursor.line, 0);
   // More words than fit: line 2 starts only after line 1 is complete.
   const many = [...pending,
-    strokePx(60, 280, 70, 50), strokePx(170, 285, 70, 50), strokePx(50, 370, 70, 50)];
+    strokePx(60, 280, 70, 50), strokePx(170, 285, 70, 50), strokePx(50, 370, 70, 50),
+    strokePx(160, 370, 70, 50), strokePx(270, 370, 70, 50)];
   const wrapped = autoAdjustHandwriting(many, { ...PAGE }).strokes.map((s) => boxPx([s]));
   const line1 = wrapped.filter((b) => near(b.maxY, 34 - 2.04));
   const line2 = wrapped.filter((b) => near(b.maxY, 68 - 2.04));

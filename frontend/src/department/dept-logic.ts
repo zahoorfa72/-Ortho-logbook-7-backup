@@ -575,16 +575,22 @@ export function autoAdjustHandwriting(
   const refPool = refHeights.length ? refHeights : heights;
   const medianH = refPool.length ? refPool[Math.floor(refPool.length / 2)] : targetH;
   const carried = Number(page.startScale) > 0 ? Number(page.startScale) : 0;
-  // Readable floor: a huge/diagonal word (screenshot "Come" across 3
-  // lines) must never shrink to a tiny unreadable scribble. Below this
-  // scale the writing reserves more ruled lines instead of shrinking.
-  const READABLE_SCALE_FLOOR = 0.32;
+  // Readable floor (screenshot 2026-12-22: clear large "hello" became
+  // tiny unreadable at the top after align): align may MOVE writing
+  // onto the ruled line, but it must never crush it. Scale never goes
+  // below 0.55 — tall writing reserves more ruled lines instead of
+  // shrinking, so aligned writing stays at least half the size the
+  // doctor wrote and remains readable.
+  const READABLE_SCALE_FLOOR = 0.55;
   const commonScale = Math.max(READABLE_SCALE_FLOOR, Math.min(2.2,
     carried && words.length <= 2 ? carried : targetH / Math.max(1, medianH)));
-  // Lines this row reserves: tall writing gets 2-3 ruled lines with one
+  // Lines this row reserves: tall writing gets 2-5 ruled lines with one
   // shared baseline, instead of being crushed into one line.
-  const rowLines = Math.max(1, Math.min(3,
-    Math.ceil((medianH * commonScale) / lineH - 0.08)));
+  // Reserve by the TALLEST word, not the median: a taller word in the
+  // group otherwise clips/clamps at the top of its reserved lines.
+  const tallestH = heights.length ? heights[heights.length - 1] : medianH;
+  const rowLines = Math.max(1, Math.min(5,
+    Math.ceil((tallestH * commonScale + Math.max(2, lineH * 0.06)) / lineH)));
   if (line + rowLines - 1 > maxLine) line = Math.max(0, maxLine - rowLines + 1);
 
   // A merged sentence-as-one-word (joined finger writing, e.g. "My name

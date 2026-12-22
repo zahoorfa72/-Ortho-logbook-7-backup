@@ -15,7 +15,7 @@ const letter = (x) => [
 ];
 
 test("version/runtime", () => {
-  assert.equal(app.expo.version, "1.6.30");
+  assert.equal(app.expo.version, "1.6.31");
   assert.equal(app.expo.runtimeVersion, "1.6.5");
 });
 
@@ -34,7 +34,7 @@ test("big joined sentence wraps readable, never shrinks tiny", () => {
   for (const s of strokes) {
     const h = (Math.max(...s.map((p) => p.y)) - Math.min(...s.map((p) => p.y))) * 680;
     assert.ok(h >= 17, "letter height readable: " + h);
-    assert.ok(h <= 34 * 0.95, "letter fits its line: " + h);
+    assert.ok(h <= 34 * 2, "letter reserves lines, never crushed: " + h);
   }
   // Shape preserved: every letter keeps its width/height ratio.
   for (const s of strokes) {
