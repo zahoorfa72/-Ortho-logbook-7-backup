@@ -23,6 +23,7 @@ import { DriveSyncIndicator } from "@/src/utils/storage/drive-sync-status";
 import { SupabaseChangeApprovalAlert } from "@/src/components/supabase-change-approval-alert";
 import { SupabaseSyncStatus } from "@/src/components/supabase-sync-status";
 import { AppUpdatePrompt } from "@/src/components/app-update-prompt";
+import { PwaInstallBanner } from "@/src/components/pwa-install-banner";
 import { installGlobalErrorCapture } from "@/src/utils/problem-report";
 import { WebAlertHost, installWebAlert } from "@/src/components/web-alert";
 import { installChunkLoadRecovery } from "@/src/utils/chunk-load-recovery";
@@ -229,6 +230,7 @@ export default function RootLayout() {
                     
                     {deferredReady ? <SupabaseChangeApprovalAlert /> : null}
                     <AppUpdatePrompt />
+                    {deferredReady ? <PwaInstallBanner /> : null}
 
                   <KeyboardAvoidingView
                     style={{ flex: 1 }}
