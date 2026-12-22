@@ -242,3 +242,33 @@ test("statistics + PDF for admin, doctor and staff (web+Android)", () => {
   assert.match(stats, /testID="stats-export-second-procedure-pdf"/);
   assert.match(stats, /generateAndSharePdf/);
 });
+
+test("Google stays connected: no auto disconnect, silent renewal, per-user", () => {
+  const drive = read("frontend/src/utils/storage/google-drive.ts");
+  const signin = read("frontend/src/utils/google-signin.ts");
+  const backup = read("frontend/src/utils/storage/backup.ts");
+  // Restore/sync never wipes the saved Google account.
+  assert.doesNotMatch(backup, /secureRemove\("ortho_drive_account_email"\)/);
+  assert.match(backup, /Only manual Disconnect forgets it/);
+  // Connect/renew never signs out first (only explicit native switch).
+  assert.match(drive, /options\?\.switchAccount && Platform\.OS !== "web"/);
+  assert.doesNotMatch(drive, /Clear only the app's/);
+  // Per-app-user scoped saved account + web session.
+  assert.match(drive, /ortho_drive_account_email:" \+ scope/);
+  assert.match(drive, /setAccountScope/);
+  assert.match(signin, /scoped\(LS_EMAIL\)/);
+  assert.match(signin, /loadScopedSession/);
+  // Silent renewal: timer, focus/online, gesture, native silent retry,
+  // same-account check, 401 fresh-token retry.
+  assert.match(signin, /scheduleTokenRenewal/);
+  assert.match(signin, /addEventListener\("online", kick\)/);
+  assert.match(signin, /armGestureRenewal/);
+  assert.match(signin, /Silent renewal must stay on the same saved account/);
+  assert.match(drive, /await GoogleSignin\.signInSilently\(\)\.catch/);
+  assert.match(drive, /freshAccessToken\(token, true\)/);
+  // Manual disconnect only, scoped to this user.
+  assert.match(drive, /Manual disconnect only, and only this app user/);
+  assert.match(drive, /secureRemove\(scopedEmailKey\(scope\)\)/);
+  // Another user's token/email never adopted.
+  assert.match(drive, /Never use another app user's Google token/);
+});
