@@ -1,1 +1,31 @@
-{"name": "Ortho Logbook", "short_name": "Ortho Logbook", "description": "Orthopaedic department logbook - patients, notes, inventory and Drive backup.", "id": ".", "start_url": ".", "scope": ".", "display": "standalone", "background_color": "#F9F8F6", "theme_color": "#0f766e", "icons": [{"src": "assets/assets/images/icon.774eb333337fcb6291776694b8784238.png", "sizes": "512x512", "type": "image/png", "purpose": "any"}, {"src": "assets/assets/images/icon.774eb333337fcb6291776694b8784238.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"}]}
+{
+  "name": "Ortho Logbook",
+  "short_name": "Ortho Logbook",
+  "description": "Orthopaedic department logbook - patients, notes, inventory and Drive backup.",
+  "id": ".",
+  "start_url": ".",
+  "scope": ".",
+  "display": "standalone",
+  "background_color": "#FFFFFF",
+  "theme_color": "#0f766e",
+  "icons": [
+    {
+      "src": "https://orthopaedic-department-sasims.pages.dev/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "https://orthopaedic-department-sasims.pages.dev/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "https://orthopaedic-department-sasims.pages.dev/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}
