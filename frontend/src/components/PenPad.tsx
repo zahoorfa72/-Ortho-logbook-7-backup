@@ -41,7 +41,7 @@ export function StrokeView({ strokes, width, height, color, yOffset = 0, fill = 
       const pts = raw.filter((_, i) => i % step === 0 || i === raw.length - 1);
       for (let i = 1; i < pts.length; i += 1) {
         const g = strokeSegmentGeometry(pts[i - 1].x, pts[i - 1].y, pts[i].x, pts[i].y, box.width, box.height, inkWidth);
-        if (g.length < 0.8) continue;
+        if (g.length < 0.15) continue;
         out.push({ key: `${si}-${i}`, left: g.left + box.offsetX, top: g.top + box.offsetY, length: g.length, angle: g.angle, inkWidth, segColor });
       }
       if (pts.length === 1) {
@@ -107,9 +107,9 @@ export function PenPadModal({ visible, title, initial, onDone, onClose, onText }
   const insets = useSafeAreaInsets();
   const { width, height } = useWindowDimensions();
   const [strokes, setStrokes] = useState<Stroke[]>(initial || []);
-  // Ink anchors where the finger touches; movement scaled 0.65 so many
+  // Ink anchors where the finger touches; movement scaled 0.55 so many
   // words fit, but ink never teleports/clips (old cursor model bug).
-  const WRITE_SCALE = 0.65; const LINE_H = 0.085;
+  const WRITE_SCALE = 0.55; const LINE_H = 0.085;
   const gesture = useRef<{ fx: number; fy: number; ax: number; ay: number } | null>(null);
   const [box, setBox] = useState(() => ({ width: Math.max(200, width - 32), height: 520 }));
   const boxRef = useRef(box);
@@ -152,7 +152,7 @@ export function PenPadModal({ visible, title, initial, onDone, onClose, onText }
   const scheduleHandwritingAdjust = () => {
     cancelAdjustTimer();
     if (!pendingPenRef.current) return;
-    adjustTimerRef.current = setTimeout(() => { adjustTimerRef.current = null; flushHandwritingAdjust(); }, 1100);
+    adjustTimerRef.current = setTimeout(() => { adjustTimerRef.current = null; flushHandwritingAdjust(); }, 2200);
   };
   const resetHandwritingAdjust = () => { cancelAdjustTimer(); pendingPenRef.current = 0; adjustCursorRef.current = null; };
   const undoStroke = () => {

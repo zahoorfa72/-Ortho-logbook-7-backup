@@ -15,7 +15,7 @@ const letter = (x) => [
 ];
 
 test("version/runtime", () => {
-  assert.equal(app.expo.version, "1.6.29");
+  assert.equal(app.expo.version, "1.6.30");
   assert.equal(app.expo.runtimeVersion, "1.6.5");
 });
 

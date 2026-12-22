@@ -2,7 +2,7 @@ import test from "node:test"; import assert from "node:assert/strict"; import fs
 const read=(p)=>fs.readFileSync(new URL("../"+p,import.meta.url),"utf8");
 test("pen small writing ruled lines placeholder",()=>{
  const pen=read("frontend/src/components/PenPad.tsx");
- assert.match(pen,/WRITE_SCALE = 0\.65/); assert.match(pen,/penpad-fullscreen/);
+ assert.match(pen,/WRITE_SCALE = 0\.55/); assert.match(pen,/penpad-fullscreen/);
  assert.match(pen,/placeholderTextColor/); assert.doesNotMatch(pen,/out\.length > 2500/);
  assert.match(pen,/#CFE0D2/);
 });

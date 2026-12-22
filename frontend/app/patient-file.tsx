@@ -714,7 +714,7 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
   const scheduleHandwritingAdjust = () => {
     cancelAdjustTimer();
     if (!pendingPenRef.current) return;
-    adjustTimerRef.current = setTimeout(() => { adjustTimerRef.current = null; flushHandwritingAdjust(); }, 1100);
+    adjustTimerRef.current = setTimeout(() => { adjustTimerRef.current = null; flushHandwritingAdjust(); }, 2200);
   };
   const resetHandwritingAdjust = () => { cancelAdjustTimer(); pendingPenRef.current = 0; adjustCursorRef.current = null; };
   const undoStroke = () => {
@@ -762,6 +762,7 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
   // two-finger drag pans while zoomed. Zoom is view-only, never saved.
   const [paperZoom, setPaperZoom] = useState(1);
   const [paperPan, setPaperPan] = useState({ x: 0, y: 0 });
+  const paperZoomRef = useRef(1); paperZoomRef.current = paperZoom;
   const pinchRef = useRef<{ dist: number; zoom: number; cx: number; cy: number; panX: number; panY: number; at: number } | null>(null);
   const pinchTouches = (e: any) => {
     const touches = e?.nativeEvent?.touches || e?.touches || [];
@@ -883,7 +884,13 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
   };
   const touchPoint = (event: any) => {
     const o = originRef.current;
-    if (o) return { x: event.nativeEvent.pageX - o.x, y: event.nativeEvent.pageY - o.y };
+    // Zoom-aware: paper is scaled (transformOrigin 0 0), so divide the
+    // window offset by the zoom or ink lands at the wrong place/scale
+    // while pinch-zoomed. At zoom 1 this is exactly as before.
+    if (o) return {
+      x: (event.nativeEvent.pageX - o.x) / Math.max(1, paperZoomRef.current),
+      y: (event.nativeEvent.pageY - o.y) / Math.max(1, paperZoomRef.current),
+    };
     return { x: event.nativeEvent.locationX, y: event.nativeEvent.locationY };
   };
   // Write with finger directly on the outside paper (pen mode). Ink starts
@@ -895,6 +902,7 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
     onStartShouldSetPanResponderCapture: () => modeRef.current === "pen" || modeRef.current === "eraser",
     onMoveShouldSetPanResponderCapture: () => modeRef.current === "pen" || modeRef.current === "eraser",
     onPanResponderGrant: (event) => {
+      if ((event.nativeEvent as any).touches?.length > 1) return;
       measurePaper();
       cancelAdjustTimer();
       onWritingChange?.(true);
@@ -909,10 +917,19 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
       else { pendingPenRef.current += 1; setPen((prev) => [...prev, [anchor]]); }
     },
     onPanResponderMove: (event) => {
+      // Second finger = pinch zoom: cancel the partial pen stroke so
+      // pinching never leaves a diagonal ink slash on the page.
+      if ((event.nativeEvent as any).touches?.length > 1) {
+        if (gestureRef.current && modeRef.current === "pen" && pendingPenRef.current > 0) {
+          pendingPenRef.current -= 1;
+          setPen((prev) => prev.slice(0, -1));
+        }
+        gestureRef.current = null; onWritingChange?.(false); return;
+      }
       if (modeRef.current === "eraser") { const tp2 = touchPoint(event); setPen((prev) => eraseStrokesNear(prev, { x: tp2.x / Math.max(1, dimsRef.current.width), y: tp2.y / dimsRef.current.height })); return; }
       const g = gestureRef.current; if (!g) return;
       const point = { ...mapFingerPoint({ x: g.ax, y: g.ay }, { x: g.fx, y: g.fy },
-        touchPoint(event), dimsRef.current, 0.8), c: penColorRef.current };
+        touchPoint(event), dimsRef.current, 0.6), c: penColorRef.current };
       setPen((prev) => {
         if (!prev.length) return [[point]];
         const last = prev[prev.length - 1];
