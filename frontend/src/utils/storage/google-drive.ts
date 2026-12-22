@@ -2619,21 +2619,48 @@ function noteImagesFileName(patientId: string): string {
 }
 async function findNoteImagesFiles(patientId: string): Promise<any[]> {
   const name = noteImagesFileName(patientId);
-  const q = encodeURIComponent("name = '" + escapeDriveQuery(name) + "' and trashed = false");
-  const response = await driveRequest(DRIVE_API + "?q=" + q +
-    "&spaces=drive&pageSize=50&orderBy=modifiedTime%20desc&includeItemsFromAllDrives=true&supportsAllDrives=true&fields=files(id,name,mimeType,size,modifiedTime,parents,appProperties)");
-  const data = await response.json();
-  return (Array.isArray(data.files) ? data.files : []).filter((f: any) =>
-    f?.id && String(f.name || "") === name &&
-    (!f.appProperties?.orthoPatientId || String(f.appProperties.orthoPatientId) === String(patientId).slice(0, 100)));
+  const fields = "&spaces=drive&pageSize=50&orderBy=modifiedTime%20desc&includeItemsFromAllDrives=true&supportsAllDrives=true&fields=files(id,name,mimeType,size,modifiedTime,parents,appProperties)";
+  const queries = [
+    "name = '" + escapeDriveQuery(name) + "' and trashed = false",
+    // Name-only search missed a renamed/duplicate-healed file; the
+    // appProperties tag identifies this patient's note-images file
+    // exactly, whatever its current name is.
+    "appProperties has { key='orthoKind' and value='note-images' } and " +
+      "appProperties has { key='orthoPatientId' and value='" +
+      escapeDriveQuery(String(patientId).slice(0, 100)) + "' } and trashed = false",
+  ];
+  const byId = new Map<string, any>();
+  let lastError: any = null;
+  for (const query of queries) {
+    try {
+      const response = await driveRequest(DRIVE_API + "?q=" + encodeURIComponent(query) + fields);
+      const data = await response.json();
+      for (const f of (Array.isArray(data.files) ? data.files : [])) {
+        if (!f?.id) continue;
+        const tagged = String(f.appProperties?.orthoKind || "") === "note-images" &&
+          String(f.appProperties?.orthoPatientId || "") === String(patientId).slice(0, 100);
+        if (tagged || (String(f.name || "") === name &&
+          (!f.appProperties?.orthoPatientId || String(f.appProperties.orthoPatientId) === String(patientId).slice(0, 100))))
+          byId.set(String(f.id), f);
+      }
+    } catch (e) { lastError = e; }
+  }
+  if (!byId.size && lastError) throw lastError;
+  return [...byId.values()];
 }
 async function downloadNoteImagesFile(fileId: string): Promise<NoteImageDriveEntry[]> {
-  const token = await freshAccessToken(await accessToken());
-  const response = await fetchWithTimeout(
-    DRIVE_API + "/" + encodeURIComponent(String(fileId)) + "?alt=media&supportsAllDrives=true",
-    { headers: { Authorization: "Bearer " + token } }, 60000);
+  // driveRequest retries once on a stale-token 401; the raw fetch did
+  // not, so an expired web token silently hid note images from others.
+  const response = await driveRequest(
+    DRIVE_API + "/" + encodeURIComponent(String(fileId)) + "?alt=media&supportsAllDrives=true");
   if (!response.ok) throw new Error("Note images download failed (HTTP " + response.status + ").");
-  const parsed = JSON.parse(await response.text());
+  const text = await response.text();
+  let parsed: any = null;
+  try { parsed = JSON.parse(text); } catch {
+    const start = text.indexOf("{"), end = text.lastIndexOf("}");
+    if (start >= 0 && end > start) { try { parsed = JSON.parse(text.slice(start, end + 1)); } catch {} }
+  }
+  if (!parsed) throw new Error("Note images file could not be read.");
   return mergeNoteImageDriveEntries([], Array.isArray(parsed?.entries) ? parsed.entries : []);
 }
 export async function downloadNoteImagesFromDrive(patientId: string): Promise<NoteImageDriveEntry[]> {
@@ -2668,7 +2695,20 @@ async function noteImageDataUri(uri: string): Promise<string> {
     } catch { return ""; }
   }
   if (/^(file|content):\/\//i.test(value)) {
-    const base64 = await FileSystem.readAsStringAsync(value, { encoding: FileSystem.EncodingType.Base64 });
+    let base64 = "";
+    try {
+      base64 = await FileSystem.readAsStringAsync(value, { encoding: FileSystem.EncodingType.Base64 });
+    } catch {
+      // Android picker content:// URIs are not always directly readable;
+      // copy into cache first, or the upload silently had no bytes and
+      // other users never saw the note image.
+      if (!FileSystem.cacheDirectory) throw new Error("Device cache storage is unavailable.");
+      const staged = FileSystem.cacheDirectory + "ortho-note-image-" + Date.now() + ".jpg";
+      await FileSystem.copyAsync({ from: value, to: staged });
+      try { base64 = await FileSystem.readAsStringAsync(staged, { encoding: FileSystem.EncodingType.Base64 }); }
+      finally { await FileSystem.deleteAsync(staged, { idempotent: true }).catch(() => {}); }
+    }
+    if (!base64) return "";
     const ext = (value.split("?")[0].split(".").pop() || "jpg").toLowerCase();
     const mime = ext === "png" ? "image/png" : ext === "webp" ? "image/webp" : "image/jpeg";
     return "data:" + mime + ";base64," + base64;
@@ -2698,17 +2738,30 @@ export async function uploadNoteImagesToDrive(
   let lastError: any = null;
   // Write the full merged set into an existing file this account can
   // modify; a read-only shared duplicate must not block the upload.
+  // Verify by reading back: an upload that "succeeded" into a file
+  // other devices cannot find/read left the image on this phone only
+  // with no error. Only confirmed entries count as uploaded.
+  const verify = async (): Promise<boolean> => {
+    try {
+      const back = await downloadNoteImagesFromDrive(patientId);
+      return prepared.every((entry) => entry.deletedAt
+        ? back.some((b) => ((entry.id && b.id === entry.id) || (entry.hash && b.hash === entry.hash)) && b.deletedAt)
+        : back.some((b) => ((entry.id && b.id === entry.id) || (entry.hash && b.hash === entry.hash)) && !b.deletedAt && !!b.dataUri));
+    } catch { return false; }
+  };
   for (const file of existingFiles) {
     try {
       await uploadContent(text, String(file.id), undefined, noteImagesFileName(patientId), { appProperties });
-      return merged;
+      if (await verify()) return merged;
+      lastError = new Error("Note image upload could not be confirmed in Drive.");
     } catch (e) { lastError = e; }
   }
   try {
     const folder = await getOrCreatePatientImagePdfFolder();
     await uploadContent(text, undefined, undefined, noteImagesFileName(patientId),
       { parents: [String(folder.id)], appProperties });
-    return merged;
+    if (await verify()) return merged;
+    throw new Error("Note image upload could not be confirmed in Drive.");
   } catch (e) { throw lastError || e; }
 }
 

@@ -4,7 +4,7 @@ import test from "node:test";
 import { parsePatientImageMeta, serializePatientImageMeta, reconcilePatientImageMeta, liveImageMeta, resolveNotePageImages, unionImageMetaTombstones } from "../frontend/src/utils/patient-image-policy.ts";
 const read=(p)=>readFileSync(p,"utf8");
 const app=JSON.parse(read("frontend/app.json"));
-test("version/runtime",()=>{assert.equal(app.expo.version,"1.6.33");assert.equal(app.expo.runtimeVersion,"1.6.5");});
+test("version/runtime",()=>{assert.equal(app.expo.version,"1.6.34");assert.equal(app.expo.runtimeVersion,"1.6.5");});
 test("delete middle of 3 keeps tombstone alignment, live=2",()=>{
  const meta=[{id:"a",hash:"ha",addedById:"u1",addedByName:"",addedByEmail:"",addedAt:"",source:"upload"},{id:"b",hash:"hb",addedById:"u1",addedByName:"",addedByEmail:"",addedAt:"",source:"upload"},{id:"c",hash:"hc",addedById:"u1",addedByName:"",addedByEmail:"",addedAt:"",source:"upload"}];
  const r=reconcilePatientImageMeta({existing:meta,client:meta,addedHashes:[],removedHashes:["hb"],user:{id:"u1",role:"doctor"},nowIso:"2026-12-21T00:00:00Z",makeId:()=>"x"});
