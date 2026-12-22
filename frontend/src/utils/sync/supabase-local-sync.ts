@@ -1373,10 +1373,11 @@ async function runSync(workspaceId: string, deviceId: string, userId: string): P
         }
       }
       const registrationKey = workspaceId + ":" + deviceId + ":" + userId;
-      // Presence heartbeat: re-register at most once a minute so admin
-      // User management can show who is live now and whether this phone
-      // has Google connected, without a write on every sync pass.
-      if (registeredDeviceKey !== registrationKey || Date.now() - registeredDeviceAt > 120_000) {
+      // Presence heartbeat: re-register at most every 45 s so admin
+      // User management can show online/offline + last online accurately
+      // (online threshold 150 s) on Android and web, without a write on
+      // every sync pass.
+      if (registeredDeviceKey !== registrationKey || Date.now() - registeredDeviceAt > 45_000) {
         const googleEmail = await getGoogleConnectionStatus().catch(() => null);
         await registerOrthoDevice({ workspaceId, userId, deviceId, label: "Ortho Logbook mobile device", googleEmail });
         registeredDeviceKey = registrationKey;

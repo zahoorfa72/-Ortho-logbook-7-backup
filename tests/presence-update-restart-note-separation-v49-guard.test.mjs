@@ -1,0 +1,121 @@
+// v49 guards: (1) admin User management online/offline + last online,
+// (2) update Restart one-time, no black screen, no second prompt for the
+// same update, (3) note images ONLY on the note page for everyone —
+// never main patient file / Edit Patient / patient Drive PDF, healed by
+// exact identity without deleting the note copy.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import { presenceLabel, ONLINE_THRESHOLD_MS } from "../frontend/src/utils/presence-logic.ts";
+import {
+  noteImageContentHash, resolveNotePageImages, separateNoteImagesFromPhotos,
+} from "../frontend/src/utils/patient-image-policy.ts";
+
+const read = (p) => readFileSync(p, "utf8");
+const app = JSON.parse(read("frontend/app.json"));
+const um = read("app/user-management.tsx".replace("app/", "frontend/app/"));
+const sync = read("frontend/src/utils/sync/supabase-local-sync.ts");
+const logic = read("frontend/src/utils/app-update-logic.ts");
+const service = read("frontend/src/utils/app-update.ts");
+const prompt = read("frontend/src/components/app-update-prompt.tsx");
+const store = read("frontend/src/department/dept-store.ts");
+const download = read("frontend/src/utils/storage/patient-image-download.ts");
+const page = read("frontend/app/patient-file.tsx");
+const form = read("frontend/app/patient-form.tsx");
+
+test("version/runtime", () => {
+  assert.equal(app.expo.version, "1.6.36");
+  assert.equal(app.expo.runtimeVersion, "1.6.5");
+});
+
+test("presence: online now, offline last online how long ago", () => {
+  const now = Date.parse("2026-12-22T20:00:00Z");
+  assert.deepEqual(presenceLabel(new Date(now - 30_000).toISOString(), now),
+    { online: true, label: "● Online now" });
+  assert.equal(presenceLabel(new Date(now - ONLINE_THRESHOLD_MS - 1).toISOString(), now).online, false);
+  assert.equal(presenceLabel(new Date(now - 5 * 60_000).toISOString(), now).label,
+    "○ Offline · last online 5 min ago");
+  assert.equal(presenceLabel(new Date(now - 3 * 3600_000).toISOString(), now).label,
+    "○ Offline · last online 3 hr ago");
+  assert.equal(presenceLabel(new Date(now - 2 * 86400_000).toISOString(), now).label,
+    "○ Offline · last online 2 days ago");
+  assert.equal(presenceLabel(null, now).label, "○ Offline · never online yet");
+  assert.equal(presenceLabel("garbage", now).online, false);
+});
+
+test("presence wired: heartbeat, both user lists, live refresh", () => {
+  assert.match(sync, /registeredDeviceAt > 45_000/); // heartbeat web+Android sync pass
+  assert.match(um, /presenceLabel\(device\?\.last_seen_at, presenceNow\)/);
+  assert.match(um, /Online now: \{live\} of \{members\.length\}/);
+  assert.match(um, /refetchInterval: 15_000/);
+  assert.match(um, /setInterval\(\(\) => setPresenceNow\(Date\.now\(\)\), 30_000\)/);
+  // Accounts section too, matched by email -> cloud member -> device.
+  assert.match(um, /m\.email\.toLowerCase\(\) === u\.email\.toLowerCase\(\)/);
+  assert.doesNotMatch(um, /● Live now/);
+});
+
+test("update: same running update never prompts again", () => {
+  assert.match(logic, /input\.availableUpdateId === input\.runningUpdateId\) return "hide"/);
+  assert.match(service, /availableId === String\(Updates\.updateId\)/);
+  assert.match(prompt, /pendingUpdateId === currentlyRunning\.updateId/);
+  assert.match(prompt, /stalePending/);
+});
+
+test("update: one restart, modal closed first, light reload screen, auto-finish", () => {
+  assert.match(prompt, /setRestarting\(true\);\s*\n\s*setDismissed\(true\);\s*\n\s*setTimeout\(\(\) => \{ void restartForAppUpdate\(pendingUpdateId\); \}, 350\)/);
+  assert.match(service, /reloadScreenOptions: \{\s*\n\s*backgroundColor: "#F9F8F6"/);
+  assert.match(service, /spinner: \{ enabled: true/);
+  assert.match(service, /if \(restartInFlight\) return; \/\/ one restart only/);
+  assert.match(service, /RESTART_RECORD_KEY/);
+  // Reopen after a failed/black reload finishes the one restart itself.
+  assert.match(prompt, /record\.attempts !== 1/);
+  assert.match(prompt, /autoRestartedFor\.current = pendingUpdateId/);
+});
+
+test("note image admin-added: heals out of main file, note copy kept exact", () => {
+  const noteUri = "file:///data/ortho-note-images/note-admin.jpg";
+  const patientUri = "data:image/jpeg;base64,PATIENTIMAGE";
+  const hash = noteImageContentHash(noteUri);
+  const meta = [
+    { id: "img-patient", hash: noteImageContentHash(patientUri), addedById: "admin", addedByName: "Admin", addedByEmail: "", addedAt: "", source: "upload" },
+    { id: "img-note-copy", hash, addedById: "admin", addedByName: "Admin", addedByEmail: "", addedAt: "", source: "upload" },
+  ];
+  const out = separateNoteImagesFromPhotos({
+    photos: [patientUri, noteUri], meta,
+    noteRefs: [{ id: "note-img-admin", hash }], noteUris: [noteUri],
+  });
+  assert.deepEqual(out.photos, [patientUri]); // main file/Edit Patient/PDF set
+  assert.equal(out.removed.length, 1);
+  assert.equal(out.meta.find((e) => e.id === "img-note-copy").source, "note-separation");
+  // Note page still shows the exact image for everyone (local map bytes).
+  assert.deepEqual(resolveNotePageImages({
+    imageUris: [null], imageRefs: [{ id: "note-img-admin", hash }],
+    photos: out.photos, meta: out.meta, localMap: { "note-img-admin": noteUri },
+  }), [noteUri]);
+  // Idempotent heal.
+  assert.equal(separateNoteImagesFromPhotos({
+    photos: out.photos, meta: out.meta,
+    noteRefs: [{ id: "note-img-admin", hash }], noteUris: [noteUri],
+  }).removed.length, 0);
+});
+
+test("note separation enforced on every surface/path", () => {
+  // Single exact-identity source + display filter.
+  assert.match(store, /export function getNoteImageIdentity/);
+  assert.match(store, /export function filterNoteImagesFromPhotos/);
+  // Main patient file pictures never include note images.
+  assert.match(page, /filterNoteImagesFromPhotos\(patient\.id, patient\.photos\)/);
+  assert.doesNotMatch(page, /dedupeExactImageUris\(patient\.photos\)/);
+  // Import (file/Edit Patient/sync auto-download/merge) heals first and
+  // never imports a PDF page that is a note image.
+  assert.match(download, /separateNoteImagesForPatient\(id\)/);
+  assert.match(download, /noteRefIds\.has\(entry\.id\)/);
+  assert.match(download, /noteRefHashes\.has\(entry\.hash\)/);
+  // PDF rebuild heals after merge, before upload: PDF itself heals.
+  assert.match(download, /separateNoteImagesForPatient\(patientId\); \} catch \{\}\s*\n\s*try \{\s*\n\s*return await ensurePatientImagePdfOnDrive/);
+  // Edit Patient heal stays.
+  assert.match(form, /separateNoteImagesForPatient\(String\(id\)\)/);
+  // Attach stays note-only.
+  assert.match(store, /Attach an image to a NOTE PAGE only/);
+  assert.match(page, /attachNoteImage\(patient\.id, entry\.uri, user\)/);
+});

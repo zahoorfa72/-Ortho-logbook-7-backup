@@ -70,8 +70,14 @@ export function decidePrompt(input: {
   availableUpdateId?: string | null;
   snoozedUpdateId?: string | null;
   snoozedAt?: number | null;
+  // The update already running on this phone. The SAME update must never
+  // prompt again (second-restart bug: after Restart the reopened app
+  // asked to restart again for the update it was already running).
+  runningUpdateId?: string | null;
   now: number;
 }): UpdatePromptDecision {
+  if (input.availableUpdateId && input.runningUpdateId &&
+      input.availableUpdateId === input.runningUpdateId) return "hide";
   if (input.phase === "ready") return "restart";
   if (input.phase !== "available" && input.phase !== "downloading") return "hide";
   if (

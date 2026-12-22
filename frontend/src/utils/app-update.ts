@@ -14,6 +14,7 @@ import {
 const SNOOZE_KEY = "ortho_app_update_snooze_v1";
 const LAST_CHECK_KEY = "ortho_app_update_last_check_v1";
 const AUTOMATIC_UPDATES_KEY = "ortho_automatic_updates_enabled_v1";
+const RESTART_RECORD_KEY = "ortho_app_update_restart_v1";
 
 /** Automatic updates switch (Settings, all roles): default ON, per phone. */
 export async function getAutomaticUpdatesEnabled(): Promise<boolean> {
@@ -115,6 +116,7 @@ export async function promptDecisionNow(): Promise<"show" | "hide" | "restart"> 
     availableUpdateId: state.availableUpdateId,
     snoozedUpdateId: snooze.updateId,
     snoozedAt: snooze.at,
+    runningUpdateId: Updates.updateId ? String(Updates.updateId) : null,
     now: Date.now(),
   });
 }
@@ -161,9 +163,20 @@ export async function checkForAppUpdate(manual = false): Promise<AppUpdateState>
       await AsyncStorage.setItem(LAST_CHECK_KEY, String(Date.now())).catch(() => undefined);
       if (result.isAvailable) {
         const manifest: any = (result as any).manifest;
+        const availableId = manifest?.id ? String(manifest.id) : "available";
+        // Already running this exact update: never prompt/download again.
+        if (Updates.updateId && availableId === String(Updates.updateId)) {
+          const next: AppUpdateState = {
+            phase: "up-to-date",
+            availableUpdateId: null,
+            message: `You already have the latest published update (${currentVersionLabel()}).`,
+          };
+          setState(next);
+          return next;
+        }
         const next: AppUpdateState = {
           phase: "available",
-          availableUpdateId: manifest?.id ? String(manifest.id) : "available",
+          availableUpdateId: availableId,
           message: null,
         };
         setState(next);
@@ -230,7 +243,68 @@ export async function downloadAppUpdate(): Promise<AppUpdateState> {
   }
 }
 
-export async function restartForAppUpdate(): Promise<void> {
+export type AppUpdateRestartRecord = { updateId: string; attempts: number; at: number };
+
+/** Which update the user already tapped Restart for, and how many times.
+ * If the reload did not apply (black screen / app closed), the reopened
+ * app finishes that ONE restart itself instead of asking again. */
+export async function getAppUpdateRestartRecord(): Promise<AppUpdateRestartRecord | null> {
+  try {
+    const raw = await AsyncStorage.getItem(RESTART_RECORD_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed?.updateId) return null;
+    // Already running it: the restart worked, forget the record.
+    if (Updates.updateId && String(parsed.updateId) === String(Updates.updateId)) {
+      await AsyncStorage.removeItem(RESTART_RECORD_KEY).catch(() => undefined);
+      return null;
+    }
+    return {
+      updateId: String(parsed.updateId),
+      attempts: Math.max(0, Number(parsed.attempts) || 0),
+      at: Math.max(0, Number(parsed.at) || 0),
+    };
+  } catch {
+    return null;
+  }
+}
+
+let restartInFlight = false;
+
+export async function restartForAppUpdate(updateId?: string | null): Promise<void> {
   if (Platform.OS === "web") { (globalThis as any).window?.location?.reload?.(); return; }
-  await Updates.reloadAsync();
+  if (restartInFlight) return; // one restart only, double-tap safe
+  restartInFlight = true;
+  const targetId = updateId || state.availableUpdateId || "";
+  if (targetId) {
+    try {
+      const previous = await getAppUpdateRestartRecord();
+      const attempts = previous && previous.updateId === targetId ? previous.attempts + 1 : 1;
+      await AsyncStorage.setItem(RESTART_RECORD_KEY,
+        JSON.stringify({ updateId: targetId, attempts, at: Date.now() }));
+    } catch {
+      // Record is a convenience; never block the restart on it.
+    }
+  }
+  setState({ ...state, phase: "idle", availableUpdateId: null, message: null });
+  try {
+    // Light reload screen with spinner, never the black screen: the
+    // default reload surface + the still-open prompt Modal left a black
+    // screen that never applied, so reopening asked to restart again.
+    await Updates.reloadAsync({
+      reloadScreenOptions: {
+        backgroundColor: "#F9F8F6",
+        fade: true,
+        spinner: { enabled: true, color: "#2F5D46", size: "large" },
+      },
+    });
+  } catch (error: any) {
+    restartInFlight = false;
+    setState({
+      phase: "ready",
+      availableUpdateId: targetId || state.availableUpdateId,
+      message: "Restart could not finish: " + String(error?.message || error || "unknown error") +
+        ". Close the app fully and open it again; the downloaded update applies then, no second download.",
+    });
+  }
 }

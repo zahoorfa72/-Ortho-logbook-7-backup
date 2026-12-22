@@ -9,7 +9,7 @@ const download = readFileSync("frontend/src/utils/storage/patient-image-download
 const backup = readFileSync("frontend/src/utils/storage/backup.ts", "utf8");
 
 test("version/runtime", () => {
-  assert.equal(app.expo.version, "1.6.35");
+  assert.equal(app.expo.version, "1.6.36");
   assert.equal(app.expo.runtimeVersion, "1.6.5");
 });
 
@@ -74,7 +74,7 @@ test("patient images never auto-add to note; note images explicit only", () => {
   const downloadSrc = readFileSync("frontend/src/utils/storage/patient-image-download.ts", "utf8");
   assert.match(downloadSrc, /presentHashes\.has\(hash\)/);
   assert.match(downloadSrc, /identityMap\[entry\.id\]/);
-  assert.match(page, /dedupeExactImageUris\(patient\.photos\)/);
+  assert.match(page, /dedupeExactImageUris\(filterNoteImagesFromPhotos\(patient\.id, patient\.photos\)\)/);
 });
 test("auto-download idempotent on reopen: stamp, page hash, stable filename", () => {
   const src = readFileSync("frontend/src/utils/storage/patient-image-download.ts", "utf8");

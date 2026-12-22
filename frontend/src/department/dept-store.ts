@@ -725,15 +725,18 @@ export function recordNoteImageTombstones(patientId: string, refs: DeletedNoteIm
   } catch {}
 }
 
-/** Heal note images older builds also put in patient photos. Returns the
- * removed entries (uri + owner) so the caller can upload live ones to
- * the Drive note-images file and sync the patient row. Entries with
- * deleted=true were deleted from the note: never upload them live. */
-export function separateNoteImagesForPatient(patientId: string): { uri: string; ref: NoteImageRef; owner: NoteImageOwner | null; deleted?: boolean }[] {
+/** Exact identity of every note-page image for this patient: live refs +
+ * payload URIs from note pages and the owner map, plus deleted refs.
+ * Note images belong ONLY on the note page, for every user: this is the
+ * single identity source the heal, the patient-file display filter and
+ * the Drive PDF import/upload all use, so a note image can never sit in
+ * the main patient file, Edit Patient or the patient PDF. */
+export function getNoteImageIdentity(patientId: string): {
+  refs: NoteImageRef[]; uris: string[]; deletedRefs: DeletedNoteImageRef[];
+} {
+  const refs: NoteImageRef[] = [];
+  const uris: string[] = [];
   try {
-    initializeDatabase();
-    const refs: NoteImageRef[] = [];
-    const uris: string[] = [];
     for (const page of listUnifiedNotePages(patientId)) {
       for (const ref of (Array.isArray(page.payload.imageRefs) ? page.payload.imageRefs : [])) {
         if (ref && (ref.id || ref.hash)) refs.push({ id: String(ref.id || ""), hash: String(ref.hash || "") });
@@ -742,12 +745,42 @@ export function separateNoteImagesForPatient(patientId: string): { uri: string; 
         if (typeof uri === "string" && uri) uris.push(uri);
       }
     }
-    // Note-owner refs are exact note-image identity too (recorded at
-    // attach / Drive download), even if the page payload lost its refs.
     for (const owner of Object.values(getNoteImageOwners(patientId))) {
       if (owner.id || owner.hash) refs.push({ id: owner.id || "", hash: owner.hash || "" });
     }
-    const deletedRefs = getNoteImageTombstones(patientId);
+  } catch {}
+  return { refs, uris, deletedRefs: getNoteImageTombstones(patientId) };
+}
+
+/** Patient-photo list with every exact note image removed (display
+ * guarantee for the main patient file, even before the heal below has
+ * run or while Drive import is still in flight). Exact URI, exact
+ * content hash, or the device-local identity map entry for a note ref;
+ * a genuine patient photo is never hidden. */
+export function filterNoteImagesFromPhotos(patientId: string, photos: string[]): string[] {
+  try {
+    const { refs, uris, deletedRefs } = getNoteImageIdentity(patientId);
+    if (!refs.length && !uris.length && !deletedRefs.length) return photos;
+    const noteUris = new Set(uris);
+    const noteHashes = new Set([...refs, ...deletedRefs].map((r) => r.hash).filter(Boolean));
+    const localMap = getNoteImageLocalMap(patientId);
+    for (const ref of [...refs, ...deletedRefs]) {
+      if (ref.id && localMap[ref.id]) noteUris.add(localMap[ref.id]);
+      if (ref.hash && localMap[ref.hash]) noteUris.add(localMap[ref.hash]);
+    }
+    return (photos || []).filter((uri) =>
+      !noteUris.has(uri) && !noteHashes.has(noteImageContentHash(uri)));
+  } catch { return photos; }
+}
+
+/** Heal note images older builds also put in patient photos. Returns the
+ * removed entries (uri + owner) so the caller can upload live ones to
+ * the Drive note-images file and sync the patient row. Entries with
+ * deleted=true were deleted from the note: never upload them live. */
+export function separateNoteImagesForPatient(patientId: string): { uri: string; ref: NoteImageRef; owner: NoteImageOwner | null; deleted?: boolean }[] {
+  try {
+    initializeDatabase();
+    const { refs, uris, deletedRefs } = getNoteImageIdentity(patientId);
     const row = db.getFirstSync<any>("SELECT photos_json, photo_uri, custom_data_json FROM patients WHERE id=? LIMIT 1", [patientId]);
     if (!row) return [];
     let photos: string[] = [];
