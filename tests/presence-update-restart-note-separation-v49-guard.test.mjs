@@ -163,3 +163,27 @@ test("pills: safe default, auto-move off buttons/other pill, saved kept", () => 
   assert.match(read("frontend/src/utils/storage/drive-sync-status.tsx"), /safePillDefaults\(\{ width, height, topInset: insets\.top, bottomInset: insets\.bottom \}\)\.backup/);
   assert.match(read("frontend/src/components/supabase-sync-status.tsx"), /safePillDefaults\(\{ width, height, topInset: insets\.top, bottomInset: insets\.bottom \}\)\.sync/);
 });
+
+test("PDF badge: auto retry, tap manual retry, clears only confirmed", () => {
+  const idx = read("frontend/app/(tabs)/index.tsx");
+  const drive = read("frontend/src/utils/storage/google-drive.ts");
+  const auto = read("frontend/src/utils/storage/drive-auto-backup.ts");
+  // Auto retry: app start + 5 min + foreground (existing queue) and
+  // every minute while Logbook open with a badge showing.
+  assert.match(auto, /retryPendingPatientImagePdfUploads\(\)/);
+  assert.match(auto, /5 \* 60 \* 1000/);
+  assert.match(idx, /const timer = setInterval\(\(\) => \{ void autoRetry\(\); \}, 60_000\)/);
+  assert.match(idx, /await retryPendingPatientImagePdfUploads\(\)\.catch/);
+  // Tap badge = manual retry for that patient, double-tap safe.
+  assert.match(idx, /testID=\{`pdf-not-uploaded-\$\{item\.id\}`\}/);
+  assert.match(idx, /void retryPatientPdfBadge\(String\(item\.id\)\)/);
+  assert.match(idx, /await uploadMergedPatientImagePdf\(patientId\)/);
+  assert.match(idx, /pdfRetryingIds\.has\(patientId\)/);
+  assert.match(idx, /Uploading PDF…/);
+  // Badge clears only on Drive confirmation: pending list re-read after
+  // the attempt; still pending keeps badge with honest reason.
+  assert.match(idx, /if \(!ids\.map\(String\)\.includes\(patientId\)\)/);
+  assert.match(idx, /The badge stays until Drive confirms\./);
+  assert.match(drive, /locallyPendingPdfArchives/);
+  assert.match(drive, /driveSourceStamp \|\| ""\) !== String\(archive\.sourceStamp/);
+});
