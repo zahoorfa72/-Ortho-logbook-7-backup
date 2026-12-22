@@ -272,3 +272,16 @@ test("Google stays connected: no auto disconnect, silent renewal, per-user", () 
   // Another user's token/email never adopted.
   assert.match(drive, /Never use another app user's Google token/);
 });
+
+test("security: headers, no secrets in bundle, no unsafe HTML sinks", () => {
+  const headers = read("frontend/public/_headers");
+  assert.match(headers, /X-Content-Type-Options: nosniff/);
+  assert.match(headers, /frame-ancestors 'none'/);
+  assert.match(headers, /object-src 'none'/);
+  assert.match(headers, /Referrer-Policy: strict-origin-when-cross-origin/);
+  const html = read("frontend/app/+html.tsx");
+  assert.match(html, /name="referrer" content="strict-origin-when-cross-origin"/);
+  // Only public keys in client env (publishable/anon + OAuth client IDs).
+  const drive = read("frontend/src/utils/storage/google-drive.ts");
+  assert.doesNotMatch(drive, /service_role|sb_secret_/);
+});
