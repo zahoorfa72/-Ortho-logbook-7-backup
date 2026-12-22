@@ -9,7 +9,7 @@ const download = readFileSync("frontend/src/utils/storage/patient-image-download
 const backup = readFileSync("frontend/src/utils/storage/backup.ts", "utf8");
 
 test("version/runtime", () => {
-  assert.equal(app.expo.version, "1.6.31");
+  assert.equal(app.expo.version, "1.6.32");
   assert.equal(app.expo.runtimeVersion, "1.6.5");
 });
 

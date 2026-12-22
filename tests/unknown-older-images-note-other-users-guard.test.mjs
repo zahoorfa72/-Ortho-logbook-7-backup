@@ -16,7 +16,7 @@ const doctor = { id: "rizwan", email: "r@clinic", name: "Dr. Rizwan", role: "doc
 const staff = { id: "arif", email: "a@clinic", name: "Arif", role: "staff" };
 
 test("version/runtime", () => {
-  assert.equal(app.expo.version, "1.6.31");
+  assert.equal(app.expo.version, "1.6.32");
   assert.equal(app.expo.runtimeVersion, "1.6.5");
 });
 

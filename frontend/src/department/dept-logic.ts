@@ -140,7 +140,7 @@ export function isToday(dateIso: string | null | undefined, now: Date = new Date
 /** Pen stroke points, normalized 0..1. `c` is the optional pen colour
  * chosen when the stroke was written; old strokes without it render in
  * the default blue. It saves/backups as plain JSON with the points. */
-export type Stroke = { x: number; y: number; c?: string }[];
+export type Stroke = { x: number; y: number; c?: string; a?: 1 }[];
 
 /** Pen colours offered in the note page and every pen field. Blue is
  * the long-standing default; red/black/green added 2026-12-20. */
@@ -530,6 +530,29 @@ export function autoAdjustHandwriting(
   const usableW = Math.max(24, pageW - left - right);
   const wordSpace = Math.max(10, lineH * 0.38);
   const targetH = lineH * 0.72;
+  // Idempotent align (2026-12-22 "still same"): strokes already aligned
+  // carry a:1 on every point and must NEVER be aligned again — a second
+  // align pass (pending-count miscount, mode switch, save flush) was
+  // shrinking clear writing again and again into a tiny scribble.
+  const isAdjusted = (s: Stroke) => !!s?.length && s.every((pt) => pt.a === 1);
+  const pendingList = (pending || []).filter((s) => s?.length);
+  if (pendingList.length && pendingList.some(isAdjusted)) {
+    const fresh = pendingList.filter((s) => !isAdjusted(s));
+    if (!fresh.length) {
+      return {
+        strokes: pendingList,
+        cursor: { line, xPx: cursorX, scale: Number(page.startScale) > 0 ? Number(page.startScale) : undefined },
+        words: 0,
+      };
+    }
+    const adjustedFresh = autoAdjustHandwriting(fresh, page);
+    let fi = 0;
+    return {
+      strokes: pendingList.map((s) => (isAdjusted(s) ? s : adjustedFresh.strokes[fi++])),
+      cursor: adjustedFresh.cursor,
+      words: adjustedFresh.words,
+    };
+  }
 
   type Word = { strokes: Stroke[]; minX: number; maxX: number; minY: number; maxY: number; lineBreak: boolean; gapBeforePx: number };
   const words: Word[] = [];
@@ -575,13 +598,15 @@ export function autoAdjustHandwriting(
   const refPool = refHeights.length ? refHeights : heights;
   const medianH = refPool.length ? refPool[Math.floor(refPool.length / 2)] : targetH;
   const carried = Number(page.startScale) > 0 ? Number(page.startScale) : 0;
-  // Readable floor (screenshot 2026-12-22: clear large "hello" became
-  // tiny unreadable at the top after align): align may MOVE writing
-  // onto the ruled line, but it must never crush it. Scale never goes
-  // below 0.55 — tall writing reserves more ruled lines instead of
-  // shrinking, so aligned writing stays at least half the size the
-  // doctor wrote and remains readable.
-  const READABLE_SCALE_FLOOR = 0.55;
+  // Readable floor (screenshots 2026-12-22: clear large "hello"
+  // ~185x160px became a ~24px tiny scribble at the top after align,
+  // and 0.55 still read as "still same" on the phone): align may MOVE
+  // writing onto the ruled line, but it must not visibly shrink it.
+  // Scale never goes below 0.85 — tall writing reserves more ruled
+  // lines instead of shrinking, so aligned writing stays essentially
+  // the size the doctor wrote and remains readable. The only shrink
+  // below this is a single word wider than the whole page line.
+  const READABLE_SCALE_FLOOR = 0.85;
   const commonScale = Math.max(READABLE_SCALE_FLOOR, Math.min(2.2,
     carried && words.length <= 2 ? carried : targetH / Math.max(1, medianH)));
   // Lines this row reserves: tall writing gets 2-5 ruled lines with one
@@ -589,7 +614,7 @@ export function autoAdjustHandwriting(
   // Reserve by the TALLEST word, not the median: a taller word in the
   // group otherwise clips/clamps at the top of its reserved lines.
   const tallestH = heights.length ? heights[heights.length - 1] : medianH;
-  const rowLines = Math.max(1, Math.min(5,
+  const rowLines = Math.max(1, Math.min(maxLine + 1,
     Math.ceil((tallestH * commonScale + Math.max(2, lineH * 0.06)) / lineH)));
   if (line + rowLines - 1 > maxLine) line = Math.max(0, maxLine - rowLines + 1);
 
@@ -642,11 +667,11 @@ export function autoAdjustHandwriting(
     scale = Math.max(0.05, scale);
     const scaledW = wPx * scale;
     // Writer's spacing preserved: proportional to the raw gap at the
-    // common scale, at least one word space, at most ~1.1 line heights
+    // common scale, at least one word space, at most ~1.8 line heights
     // (a bigger sentence gap stays visibly bigger than a word gap).
     // First word on a line gets no leading space.
     let spaceBefore = firstWord || cursorX <= left + 1 ? 0
-      : Math.max(wordSpace, Math.min(lineH * 1.1, word.gapBeforePx * commonScale));
+      : Math.max(wordSpace, Math.min(lineH * 1.8, word.gapBeforePx * commonScale));
     if (word.lineBreak && cursorX > left + 1 && line + rowLines <= maxLine) { line += rowLines; cursorX = left; spaceBefore = 0; }
     if (cursorX + spaceBefore + scaledW > pageW - right && cursorX > left + 1 && line + rowLines <= maxLine) {
       line += rowLines; cursorX = left; spaceBefore = 0;
@@ -658,6 +683,7 @@ export function autoAdjustHandwriting(
         x: Math.max(0.002, Math.min(0.998, (placeX + (pt.x * pageW - word.minX) * scale) / pageW)),
         y: Math.max(0.002, Math.min(0.998, (bottom - (word.maxY - pt.y * pageH) * scale) / pageH)),
         ...(pt.c ? { c: pt.c } : {}),
+        a: 1 as const,
       })));
     }
     cursorX = placeX + scaledW;

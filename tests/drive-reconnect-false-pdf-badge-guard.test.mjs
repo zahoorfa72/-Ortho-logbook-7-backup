@@ -10,7 +10,7 @@ const signin = readFileSync("frontend/src/utils/google-signin.ts", "utf8");
 const app = JSON.parse(readFileSync("frontend/app.json", "utf8"));
 
 test("version 1.6.17 runtime stays 1.6.5", () => {
-  assert.equal(app.expo.version, "1.6.31");
+  assert.equal(app.expo.version, "1.6.32");
   assert.equal(app.expo.runtimeVersion, "1.6.5");
 });
 
