@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { AppState, InteractionManager, Text, View, useWindowDimensions } from "react-native";
 import { MovableOverlayPill } from "@/src/components/movable-overlay-pill";
+import { safePillDefaults } from "@/src/components/pill-position-logic";
 import Ionicons from "@react-native-vector-icons/ionicons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAuth } from "@/src/auth/AuthContext";
@@ -226,7 +227,7 @@ export function SupabaseSyncStatus() {
   return (
     <MovableOverlayPill
       storageKey="ortho_sync_pill_position_v4"
-      defaultPosition={{ x: Math.max(8, width - 178), y: Math.max(insets.top + 120, height - insets.bottom - 150) }}
+      defaultPosition={safePillDefaults({ width, height, topInset: insets.top, bottomInset: insets.bottom }).sync}
       onTap={() => { void refresh(); void checkConnection(); }}
       style={{
       maxWidth: 220, minHeight: 28,

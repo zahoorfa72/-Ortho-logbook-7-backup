@@ -10,7 +10,7 @@ test("pills movable over whole screen, position saved and clamped",()=>{
   assert.match(pill,/transform: position\.getTranslateTransform\(\)/);
   assert.match(pill,/AsyncStorage\.setItem\(storageKey/);
   assert.match(pill,/AsyncStorage\.getItem\(storageKey\)/);
-  assert.match(pill,/Math\.min\(Math\.max\(4, x\)/);
+  assert.match(read("frontend/src/components/pill-position-logic.ts"),/Math\.min\(Math\.max\(4, pos\.x\)/);
   const drive=read("frontend/src/utils/storage/drive-sync-status.tsx");
   assert.match(drive,/MovableOverlayPill/);
   assert.match(drive,/ortho_drive_pill_position_v4/);

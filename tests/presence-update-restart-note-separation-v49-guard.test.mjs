@@ -10,6 +10,9 @@ import { presenceLabel, ONLINE_THRESHOLD_MS } from "../frontend/src/utils/presen
 import {
   noteImageContentHash, resolveNotePageImages, separateNoteImagesFromPhotos,
 } from "../frontend/src/utils/patient-image-policy.ts";
+import {
+  pillInForbiddenZone, pillsOverlap, resolvePillPosition, safePillDefaults,
+} from "../frontend/src/components/pill-position-logic.ts";
 
 const read = (p) => readFileSync(p, "utf8");
 const app = JSON.parse(read("frontend/app.json"));
@@ -118,4 +121,45 @@ test("note separation enforced on every surface/path", () => {
   // Attach stays note-only.
   assert.match(store, /Attach an image to a NOTE PAGE only/);
   assert.match(page, /attachNoteImage\(patient\.id, entry\.uri, user\)/);
+});
+
+test("pills: safe default, auto-move off buttons/other pill, saved kept", () => {
+  const bounds = { width: 390, height: 844, topInset: 47, bottomInset: 34 };
+  const size = { width: 180, height: 30 };
+  const defaults = safePillDefaults(bounds);
+  // Right edge, vertically centred, stacked, no overlap, no forbidden zone.
+  assert.equal(defaults.backup.x, 390 - 190 - 8);
+  assert.ok(!pillInForbiddenZone(defaults.backup, size, bounds));
+  assert.ok(!pillInForbiddenZone(defaults.sync, size, bounds));
+  assert.ok(!pillsOverlap({ ...defaults.backup, ...size }, { ...defaults.sync, ...size }));
+  // Old bottom default (over tab/Save buttons) auto-moves to safe default.
+  const oldBottom = resolvePillPosition({
+    saved: { x: 192, y: 844 - 34 - 192 }, fallback: defaults.backup, size, bounds,
+  });
+  assert.equal(oldBottom.moved, true);
+  assert.deepEqual(oldBottom.position, defaults.backup);
+  // Header-zone saved position auto-moves too.
+  assert.equal(resolvePillPosition({
+    saved: { x: 200, y: 50 }, fallback: defaults.sync, size, bounds,
+  }).moved, true);
+  // User's own safe saved position is kept exactly (movable + saved).
+  const kept = resolvePillPosition({
+    saved: { x: 20, y: 300 }, fallback: defaults.sync, size, bounds,
+  });
+  assert.deepEqual(kept, { position: { x: 20, y: 300 }, moved: false });
+  // Overlapping the other pill auto-moves below it, still safe.
+  const other = { ...defaults.backup, ...size };
+  const shifted = resolvePillPosition({
+    saved: { ...defaults.backup }, fallback: defaults.sync, size, bounds, other,
+  });
+  assert.equal(shifted.moved, true);
+  assert.ok(!pillsOverlap({ ...shifted.position, ...size }, other));
+  assert.ok(!pillInForbiddenZone(shifted.position, size, bounds));
+  // Wiring: both indicators use safe defaults; component settles + saves.
+  const pill = read("frontend/src/components/movable-overlay-pill.tsx");
+  assert.match(pill, /resolvePillPosition/);
+  assert.match(pill, /otherPillRect\(storageKey\)/);
+  assert.match(pill, /AsyncStorage\.setItem\(storageKey, JSON\.stringify\(settled\)\)/);
+  assert.match(read("frontend/src/utils/storage/drive-sync-status.tsx"), /safePillDefaults\(\{ width, height, topInset: insets\.top, bottomInset: insets\.bottom \}\)\.backup/);
+  assert.match(read("frontend/src/components/supabase-sync-status.tsx"), /safePillDefaults\(\{ width, height, topInset: insets\.top, bottomInset: insets\.bottom \}\)\.sync/);
 });
