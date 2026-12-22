@@ -49,7 +49,8 @@ import {
   type ReminderState,
 } from "@/src/utils/backup-reminder";
 import { buildPatientListHtml, generateAndSharePdf } from "@/src/utils/pdf";
-import { deletePatientImagePdfFromDrive, getPatientPdfUploadStatus, getPendingPatientPdfPatientIds, type PatientPdfUploadStatus } from "@/src/utils/storage/google-drive";
+import { deletePatientImagePdfFromDrive, getPatientPdfUploadStatus, getPendingPatientPdfPatientIds, retryPendingPatientImagePdfUploads, type PatientPdfUploadStatus } from "@/src/utils/storage/google-drive";
+import { uploadMergedPatientImagePdf } from "@/src/utils/storage/patient-image-download";
 import { operationNoteUndonePatientIds, ensureOperationNoteReminders } from "@/src/department/dept-store";
 import { processEmailQueue } from "@/src/department/dept-email";
 
@@ -395,6 +396,7 @@ export default function Logbook() {
   // the only place the staff user is told why the PDFs are not uploading.
   const [pdfUploadStatus, setPdfUploadStatus] = useState<PatientPdfUploadStatus | null>(null);
   const [pendingPdfPatientIds, setPendingPdfPatientIds] = useState<Set<string>>(new Set());
+  const [pdfRetryingIds, setPdfRetryingIds] = useState<Set<string>>(new Set());
   const [labOcrEnabled, setLabOcrEnabled] = useState(false);
   const labOcrEnabledRef = useRef(false);
   const [labWarningsEnabled, setLabWarningsEnabled] = useState(true);
@@ -502,21 +504,67 @@ export default function Logbook() {
   useFocusEffect(
     useCallback(() => {
       let cancelled = false;
-      getPatientPdfUploadStatus().then((status) => {
-        if (!cancelled) setPdfUploadStatus(status);
-      }).catch(() => {
-        if (!cancelled) setPdfUploadStatus(null);
-      });
-      getPendingPatientPdfPatientIds().then((ids) => {
-        if (!cancelled) setPendingPdfPatientIds(new Set(ids.map(String)));
-      }).catch(() => {
-        if (!cancelled) setPendingPdfPatientIds(new Set());
-      });
+      const refreshPdfBadge = async () => {
+        const [status, ids] = await Promise.all([
+          getPatientPdfUploadStatus().catch(() => null),
+          getPendingPatientPdfPatientIds().catch(() => [] as string[]),
+        ]);
+        if (cancelled) return [] as string[];
+        setPdfUploadStatus(status);
+        setPendingPdfPatientIds(new Set(ids.map(String)));
+        return ids.map(String);
+      };
+      // Auto retry upload while the Logbook is open: on focus, then every
+      // minute while any badge is showing. The badge clears ONLY when
+      // Drive confirms the PDF (pending list re-read after the attempt);
+      // a failed/offline attempt keeps the badge, never false success.
+      const autoRetry = async () => {
+        const ids = await refreshPdfBadge();
+        if (cancelled || !ids.length) return;
+        await retryPendingPatientImagePdfUploads().catch(() => {});
+        if (!cancelled) await refreshPdfBadge();
+      };
+      void autoRetry();
+      const timer = setInterval(() => { void autoRetry(); }, 60_000);
       return () => {
         cancelled = true;
+        clearInterval(timer);
       };
     }, []),
   );
+
+  // Tap the badge: manual retry for that one patient (merge existing
+  // Drive images first, note images separated out, upload same PDF file).
+  const retryPatientPdfBadge = useCallback(async (patientId: string) => {
+    if (pdfRetryingIds.has(patientId)) return;
+    setPdfRetryingIds((prev) => new Set(prev).add(patientId));
+    let errorMessage = "";
+    try {
+      await uploadMergedPatientImagePdf(patientId);
+    } catch (error: any) {
+      errorMessage = String(error?.message || error || "");
+    }
+    try {
+      const [status, ids] = await Promise.all([
+        getPatientPdfUploadStatus().catch(() => null),
+        getPendingPatientPdfPatientIds().catch(() => [] as string[]),
+      ]);
+      setPdfUploadStatus(status);
+      setPendingPdfPatientIds(new Set(ids.map(String)));
+      if (!ids.map(String).includes(patientId)) {
+        Alert.alert("PDF uploaded", "Drive confirmed this patient's PDF. The badge is cleared.");
+      } else {
+        Alert.alert(
+          "PDF not uploaded yet",
+          (status?.message || errorMessage ||
+            "Drive has not confirmed this PDF yet. It will auto-retry; tap the badge to retry now.") +
+          " The badge stays until Drive confirms.",
+        );
+      }
+    } finally {
+      setPdfRetryingIds((prev) => { const next = new Set(prev); next.delete(patientId); return next; });
+    }
+  }, [pdfRetryingIds]);
 
   const dismissReminder = useCallback(async () => {
     await dismissReminderForToday();
@@ -1516,10 +1564,22 @@ export default function Logbook() {
                   </View>
                 ) : null}
                 {pendingPdfPatientIds.has(String(item.id)) ? (
-                  <View testID={`pdf-not-uploaded-${item.id}`} style={{ flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: spacing.sm, paddingVertical: 3, borderRadius: radius.pill, backgroundColor: "#FDE8E8" }}>
+                  <Pressable
+                    testID={`pdf-not-uploaded-${item.id}`}
+                    accessibilityRole="button"
+                    accessibilityLabel="PDF not uploaded to Drive. Tap to retry upload."
+                    disabled={pdfRetryingIds.has(String(item.id))}
+                    onPress={(event: any) => {
+                      event?.stopPropagation?.();
+                      void retryPatientPdfBadge(String(item.id));
+                    }}
+                    style={{ flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: spacing.sm, paddingVertical: 3, borderRadius: radius.pill, backgroundColor: "#FDE8E8", opacity: pdfRetryingIds.has(String(item.id)) ? 0.6 : 1 }}
+                  >
                     <Ionicons name="cloud-upload-outline" size={12} color="#B3261E" />
-                    <Text style={{ color: "#B3261E", fontFamily: fontFamily.semibold, fontSize: fontSize.xs }}>PDF not uploaded to Drive</Text>
-                  </View>
+                    <Text style={{ color: "#B3261E", fontFamily: fontFamily.semibold, fontSize: fontSize.xs }}>
+                      {pdfRetryingIds.has(String(item.id)) ? "Uploading PDF…" : "PDF not uploaded to Drive · tap to retry"}
+                    </Text>
+                  </Pressable>
                 ) : null}
               </View>
               {(
