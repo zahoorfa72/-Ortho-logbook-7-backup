@@ -41,6 +41,29 @@ function loadScopedSession() {
   webAccessToken = lsGet(scoped(LS_TOKEN));
   webTokenExpiresAt = Number(lsGet(scoped(LS_EXPIRES)) || 0) || 0;
   webTokenScopes = lsGet(scoped(LS_SCOPES));
+  // Clinic Google is ONE shared account: if this app user has no saved
+  // session but another app user on this browser already connected the
+  // clinic account, adopt that session instead of showing Google
+  // disconnected (note images/backup then never downloaded for other
+  // users while admin saw them). Explicit Disconnect still forgets
+  // only the current user's copy; reconnecting can switch accounts.
+  if (!webEmail) {
+    try {
+      const ls:any=(globalThis as any).localStorage;
+      for(let i=0;i<(ls?.length||0);i++){
+        const k=String(ls.key(i)||"");
+        if(k.startsWith(LS_EMAIL+":") && k!==scoped(LS_EMAIL) && lsGet(k)){
+          const other=k.slice(LS_EMAIL.length+1);
+          webEmail=lsGet(k);
+          webAccessToken=lsGet(LS_TOKEN+":"+other);
+          webTokenExpiresAt=Number(lsGet(LS_EXPIRES+":"+other)||0)||0;
+          webTokenScopes=lsGet(LS_SCOPES+":"+other);
+          persistWebSession();
+          break;
+        }
+      }
+    } catch {}
+  }
   // One-time migration of the old unscoped session to the first app
   // user who opens the app after this update, then forget the shared
   // copy so no other user inherits it.

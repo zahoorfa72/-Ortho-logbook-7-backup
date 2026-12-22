@@ -13,7 +13,7 @@
 export type PillRect = { x: number; y: number; width: number; height: number };
 export type PillBounds = { width: number; height: number; topInset: number; bottomInset: number };
 
-export const PILL_HEADER_ZONE = 56; // below status bar: header/back/action buttons
+export const PILL_HEADER_ZONE = 168; // below status bar: header/back buttons + screen title + first options row (pills overlapped the title at 56)
 export const PILL_BOTTOM_ZONE = 170; // tab bar + bottom Save/action buttons (old defaults sat here)
 export const PILL_GAP = 8;
 

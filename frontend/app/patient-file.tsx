@@ -222,11 +222,11 @@ export default function PatientFileScreen() {
         if (separateNoteImagesForPatient(patientId).length && !cancelled) reload();
         if (!cancelled && (result.status === "google-not-connected" || result.status === "drive-unavailable")) {
           const connectedEmail = getConnectedGoogleAccount();
-          setDriveImageNotice(connectedEmail
+          setDriveImageNotice((prev) => prev.startsWith("Note image") ? prev : (connectedEmail
             ? "Google connected: " + connectedEmail + ". Tap here to renew Drive access once, then images auto-download to this file."
             : "Patient images may be in Google Drive, but Google is not connected on this phone. " +
               "Tap here to connect the clinic Google account (one-time per phone, no admin permission needed), " +
-              "then images auto-download to this file.");
+              "then images auto-download to this file."));
         }
         if (!cancelled && result.imported > 0) {
           toast("Downloaded " + result.imported + " image(s) from this patient's Drive PDF.", "success");
@@ -1050,7 +1050,11 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
       const existingUris: string[] = isNew ? [] : (Array.isArray(page.payload.imageUris) ? page.payload.imageUris : []);
       const existingRefs: any[] = isNew ? [] : (Array.isArray(page.payload.imageRefs) ? page.payload.imageRefs : []);
       const entries = [
-        ...existingUris.map((uri: string, i: number) => ({ uri, ref: existingRefs[i] || null })),
+        // Refs-only synced pages: imageUris stripped to [] while refs
+        // survive. Iterating uris only dropped the exact note image
+        // from the page on the next save by another user.
+        ...Array.from({ length: Math.max(existingUris.length, existingRefs.length) },
+          (_, i) => ({ uri: existingUris[i] || "", ref: existingRefs[i] || null })),
         ...extraImages.map((uri: string) => ({ uri, ref: null as any })),
       ].filter((entry) => {
         if (!entry.uri && !entry.ref) return false;
