@@ -63,6 +63,11 @@ export default function PatientFileScreen() {
   const imageAutoRunRef = useRef("");
   const noteImageRetryRef = useRef(0);
   const [imageRun, setImageRun] = useState(0);
+  // Downloaded note-image bytes held in memory too: on web the
+  // device-local map lives in sql.js/IndexedDB and a lost/failed
+  // persist made the exact downloaded image vanish from the note
+  // even though Drive download had succeeded.
+  const [noteDriveMap, setNoteDriveMap] = useState<Record<string, string>>({});
   useFocusEffect(useCallback(() => { reload(); }, [reload]));
   // Notes/reviews/labs synced from web or another phone must appear in an
   // already-open patient file, not only after leaving and reopening it.
@@ -113,6 +118,11 @@ export default function PatientFileScreen() {
           const live = noteEntries.filter((e) => !e.deletedAt && e.dataUri);
           const dead = noteEntries.filter((e) => e.deletedAt);
           if (live.length) {
+            setNoteDriveMap((prev) => {
+              const next = { ...prev };
+              for (const e of live) { if (e.id) next[e.id] = e.dataUri as string; if (e.hash) next[e.hash] = e.dataUri as string; }
+              return next;
+            });
             recordNoteImageLocalMap(patientId, live.map((e) => ({ id: e.id, hash: e.hash, uri: e.dataUri as string })));
             recordNoteImageOwners(patientId, live.map((e) => ({
               id: e.id, hash: e.hash, addedById: e.addedById || "", addedByName: e.addedByName || "",
@@ -142,27 +152,39 @@ export default function PatientFileScreen() {
           const inDrive = new Set(live.flatMap((e) => [e.id, e.hash].filter(Boolean)));
           const missing = collectLocalNoteImages(patientId).filter((e) =>
             !(e.id && inDrive.has(e.id)) && !(e.hash && inDrive.has(e.hash)));
-          if (missing.length) await uploadNoteImagesToDrive(patientId, missing).catch((e: any) =>
-            toast("Note image is on this phone only. Drive upload waiting: " + String(e?.message || e), "info"));
+          let uploadFailed = false;
+          if (missing.length) await uploadNoteImagesToDrive(patientId, missing).catch((e: any) => {
+            uploadFailed = true;
+            toast("Note image is on this phone only. Drive upload waiting: " + String(e?.message || e), "info");
+          });
           if ((live.length || dead.length) && !cancelled) reload();
           // Note refs synced but bytes not in Drive yet (adder upload
           // still pending / duplicate file not visible): do not burn
           // the once-only run. Retry while this file stays open so
           // the image appears in the note without reopening.
-          const localMapNow = getNoteImageLocalMap(patientId);
+          const localMapNow = { ...getNoteImageLocalMap(patientId), ...noteDriveMap };
           const deadKeys = new Set(dead.flatMap((e) => [e.id, e.hash].filter(Boolean)));
           const uncovered = listUnifiedNotePages(patientId).some((page: any) =>
             (Array.isArray(page.payload.imageRefs) ? page.payload.imageRefs : []).some((ref: any) =>
               ref && (ref.id || ref.hash) && !deadKeys.has(ref.id) && !deadKeys.has(ref.hash) &&
               !localMapNow[ref.id] && !localMapNow[ref.hash]));
-          if (uncovered && noteImageRetryRef.current < 8 && !cancelled) {
+          // Retry while the file stays open for BOTH directions: refs
+          // whose bytes have not arrived here, and this phone's heal
+          // upload that failed (previously no retry, so other users
+          // never received the image until this file was reopened).
+          if ((uncovered || uploadFailed) && noteImageRetryRef.current < 12 && !cancelled) {
             noteImageRetryRef.current += 1;
-            setTimeout(() => { imageAutoRunRef.current = ""; setImageRun((n) => n + 1); }, 20000);
-          } else if (!uncovered) noteImageRetryRef.current = 0;
+            setTimeout(() => { imageAutoRunRef.current = ""; setImageRun((n) => n + 1); }, 15000);
+          } else if (!uncovered && !uploadFailed) noteImageRetryRef.current = 0;
         } catch {
-          // Do not burn the once-only run on a Drive failure: next
-          // focus/open retries, so other users' note images still arrive.
+          // Do not burn the once-only run on a Drive failure, and do
+          // not wait for focus/open either: retry while open so other
+          // users' note images still arrive in this session.
           imageAutoRunRef.current = "";
+          if (noteImageRetryRef.current < 12 && !cancelled) {
+            noteImageRetryRef.current += 1;
+            setTimeout(() => setImageRun((n) => n + 1), 15000);
+          }
         }
         const result = await importPatientImagesFromDrive(patientId, { mode: "auto", user: deptUser as any });
         // Import must never put note images back into patient photos.
@@ -257,7 +279,8 @@ export default function PatientFileScreen() {
         ) : null}
       </View>
 
-      <LinedNotePages key={section} patient={patient} pages={data.notePages}
+      <LinedNotePages key={section} patient={patient} pages={data.notePages} noteDriveMap={noteDriveMap}
+        onNoteImageError={() => { imageAutoRunRef.current = ""; setImageRun((n) => n + 1); }}
         category={noteCategoryForSection(section)} user={deptUser} onChanged={reload} />
       <View style={styles.sectionHead}>
         <Ionicons name={SECTION_ICONS[section] as any} size={18} color="#2F5D46" />
@@ -523,7 +546,7 @@ function Labs({ patient, labs, user, onChanged }: any) {
  * page. The page shows HANDWRITING ONLY — typed text is converted to
  * cursive handwriting strokes and the typed words never show on the page.
  * No inner pen box/button/preview inside the paper. */
-function LinedNotePages({ patient, pages: allPages, category, user, onChanged }: any) {
+function LinedNotePages({ patient, pages: allPages, category, user, onChanged, noteDriveMap, onNoteImageError }: any) {
   const styles = useStyles();
   // Strict category: selected chip decides which pages swipe shows.
   // Selecting Operation Note shows ONLY operation pages (and their images).
@@ -542,7 +565,7 @@ function LinedNotePages({ patient, pages: allPages, category, user, onChanged }:
   // Read meta/local-map ONCE per render, not per page (DB + JSON parse
   // per page made note opening lag).
   const noteMeta = getPatientImageMetaForPatient(patient.id);
-  const noteLocalMap = getNoteImageLocalMap(patient.id);
+  const noteLocalMap = { ...getNoteImageLocalMap(patient.id), ...(noteDriveMap || {}) };
   const pageImages = (page: DeptRecord): string[] => resolveNotePageImages({
     imageUris: page.payload.imageUris,
     imageRefs: page.payload.imageRefs,
@@ -605,7 +628,7 @@ function LinedNotePages({ patient, pages: allPages, category, user, onChanged }:
                 images) made opening a patient/note lag. */}
             {Math.abs(pageIdx - current) <= 1 ? (
               <LinedNotePage patient={patient} page={page} user={user} width={pageWidth}
-                images={pageImages(page)} onChanged={onChanged} onWritingChange={setWriting}
+                images={pageImages(page)} onChanged={onChanged} onWritingChange={setWriting} onNoteImageError={onNoteImageError}
                 onZoom={(images: string[], index: number) => setViewer({ images, index })} />
             ) : (
               <View style={{ height: NOTE_PAGE_H, backgroundColor: "#FFFDF4", borderWidth: 1, borderColor: "#D8DEC9", borderRadius: 12 }} />
@@ -642,7 +665,7 @@ const NOTE_PAGE_H = NOTE_LINE_H * 10;
 // shrinks when options render left lines in the top ~45% with empty
 // cream below (2026-12-20 screenshot).
 const FULL_LINE_H = 34;
-function LinedNotePage({ patient, page, defaultCategory, user, width, images, onChanged, onZoom, onWritingChange }: any) {
+function LinedNotePage({ patient, page, defaultCategory, user, width, images, onChanged, onZoom, onWritingChange, onNoteImageError }: any) {
   const styles = useStyles();
   const toast = useToast();
   const isNew = !page;
@@ -1020,7 +1043,8 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
           .map((entry, i) => ({ id: imageRefs[entries.indexOf(entry)]?.id || "", hash: imageRefs[entries.indexOf(entry)]?.hash || "",
             uri: getNoteImageLocalMap(patient.id)[imageRefs[entries.indexOf(entry)]?.id || ""] ||
               getNoteImageLocalMap(patient.id)[imageRefs[entries.indexOf(entry)]?.hash || ""] || entry.uri,
-            addedById: user.id, addedByName: user.name, addedByEmail: user.email }));
+            addedById: user.id, addedByName: user.name, addedByEmail: user.email,
+            addedAt: new Date().toISOString() }));
         const deletedEntries = (isNew ? [] : existingRefs
           .filter((ref: any) => ref && (ref.id || ref.hash) &&
             !imageRefs.some((r) => (r.id && r.id === ref.id) || (r.hash && r.hash === ref.hash)))
@@ -1214,7 +1238,8 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
           {shownImages.map((uri: string, i: number) => (
             <View key={`${uri}-${i}`}>
               <Pressable onPress={() => onZoom(shownImages, i)} accessibilityLabel="Open note image, pinch to zoom">
-                <Image source={{ uri }} style={styles.photo} resizeMode="cover" />
+                <Image source={{ uri }} style={styles.photo} resizeMode="cover"
+                  onError={() => onNoteImageError?.()} />
               </Pressable>
               {canDeleteNoteImage(uri) && (
                 <Pressable testID="note-image-delete" accessibilityLabel="Delete note image" onPress={() => deleteImage(uri)}

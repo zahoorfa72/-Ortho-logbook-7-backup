@@ -7,7 +7,7 @@ const drive = read("frontend/src/utils/storage/google-drive.ts");
 const app = JSON.parse(read("frontend/app.json"));
 
 test("version/runtime", () => {
-  assert.equal(app.expo.version, "1.6.33");
+  assert.equal(app.expo.version, "1.6.34");
   assert.equal(app.expo.runtimeVersion, "1.6.5");
 });
 

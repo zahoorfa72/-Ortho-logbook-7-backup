@@ -795,7 +795,17 @@ export function mergeNoteImageDriveEntries(
     const key = clean(entry.id) ? "id:" + clean(entry.id) : "hash:" + clean(entry.hash);
     const prev = byKey.get(key);
     if (!prev) { byKey.set(key, { ...entry }); continue; }
-    if (entry.deletedAt && !prev.deletedAt) byKey.set(key, { ...prev, ...entry, dataUri: "" });
+    // Timestamp decides delete vs re-add: a live entry explicitly saved
+    // after the delete (addedAt newer than deletedAt) revives the exact
+    // image; a delete at/after the add still wins and never resurrects.
+    // A poisoned tombstone (separation/delete heal) previously hid a
+    // live note image from every other user forever.
+    if (entry.deletedAt && !prev.deletedAt &&
+        !(prev.dataUri && prev.addedAt && String(prev.addedAt) > String(entry.deletedAt)))
+      byKey.set(key, { ...prev, ...entry, dataUri: "" });
+    else if (prev.deletedAt && entry.dataUri && entry.addedAt &&
+        String(entry.addedAt) > String(prev.deletedAt))
+      byKey.set(key, { ...entry });
     else if (!prev.deletedAt && entry.dataUri && !prev.dataUri) byKey.set(key, { ...prev, ...entry });
     else if (!prev.deletedAt && entry.addedById && !prev.addedById) byKey.set(key, { ...entry, dataUri: prev.dataUri || entry.dataUri });
   }
