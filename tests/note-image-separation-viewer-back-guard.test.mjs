@@ -13,7 +13,7 @@ const drive = readFileSync("frontend/src/utils/storage/google-drive.ts", "utf8")
 const viewer = readFileSync("frontend/src/components/ZoomableImageViewer.tsx", "utf8");
 
 test("version/runtime", () => {
-  assert.equal(app.expo.version, "1.6.29");
+  assert.equal(app.expo.version, "1.6.30");
   assert.equal(app.expo.runtimeVersion, "1.6.5");
 });
 

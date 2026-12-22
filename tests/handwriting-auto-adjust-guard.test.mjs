@@ -97,7 +97,7 @@ test("note page + PenPad flush on completion, never mid-stroke, type strokes not
   for (const src of [file, pen]) {
     assert.match(src, /autoAdjustHandwriting/);
     assert.match(src, /handwritingCursorAfterExisting/);
-    assert.match(src, /setTimeout\(\(\) => \{ adjustTimerRef\.current = null; flushHandwritingAdjust\(\); \}, 1100\)/);
+    assert.match(src, /setTimeout\(\(\) => \{ adjustTimerRef\.current = null; flushHandwritingAdjust\(\); \}, 2200\)/);
     assert.match(src, /cancelAdjustTimer\(\);\n      onWritingChange|measureCanvas\(\);\n      cancelAdjustTimer\(\)/);
     assert.match(src, /pendingPenRef\.current \+= 1/);
     assert.match(src, /useEffect\(\(\) => cancelAdjustTimer, \[\]\)/);

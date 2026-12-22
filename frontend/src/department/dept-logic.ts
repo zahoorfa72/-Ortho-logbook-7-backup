@@ -575,8 +575,17 @@ export function autoAdjustHandwriting(
   const refPool = refHeights.length ? refHeights : heights;
   const medianH = refPool.length ? refPool[Math.floor(refPool.length / 2)] : targetH;
   const carried = Number(page.startScale) > 0 ? Number(page.startScale) : 0;
-  const commonScale = Math.max(0.05, Math.min(2.2,
+  // Readable floor: a huge/diagonal word (screenshot "Come" across 3
+  // lines) must never shrink to a tiny unreadable scribble. Below this
+  // scale the writing reserves more ruled lines instead of shrinking.
+  const READABLE_SCALE_FLOOR = 0.32;
+  const commonScale = Math.max(READABLE_SCALE_FLOOR, Math.min(2.2,
     carried && words.length <= 2 ? carried : targetH / Math.max(1, medianH)));
+  // Lines this row reserves: tall writing gets 2-3 ruled lines with one
+  // shared baseline, instead of being crushed into one line.
+  const rowLines = Math.max(1, Math.min(3,
+    Math.ceil((medianH * commonScale) / lineH - 0.08)));
+  if (line + rowLines - 1 > maxLine) line = Math.max(0, maxLine - rowLines + 1);
 
   // A merged sentence-as-one-word (joined finger writing, e.g. "My name
   // is..." written big) must NOT shrink to fit one line — that made
@@ -619,7 +628,10 @@ export function autoAdjustHandwriting(
     // every word; shrink this word further only if it would exceed
     // the ruled line height or the line width.
     let scale = commonScale;
-    if (hPx * scale > lineH * 0.92) scale = (lineH * 0.92) / hPx;
+    // No height crush: tall words reserve ruled lines (rowLines) and
+    // stay readable. Shrink for height only if the page itself runs out.
+    const maxH = (maxLine - line + 1) * lineH * 0.98;
+    if (hPx * scale > maxH) scale = maxH / hPx;
     if (wPx * scale > usableW) scale = usableW / wPx;
     scale = Math.max(0.05, scale);
     const scaledW = wPx * scale;
@@ -629,12 +641,12 @@ export function autoAdjustHandwriting(
     // First word on a line gets no leading space.
     let spaceBefore = firstWord || cursorX <= left + 1 ? 0
       : Math.max(wordSpace, Math.min(lineH * 1.1, word.gapBeforePx * commonScale));
-    if (word.lineBreak && cursorX > left + 1 && line < maxLine) { line += 1; cursorX = left; spaceBefore = 0; }
-    if (cursorX + spaceBefore + scaledW > pageW - right && cursorX > left + 1 && line < maxLine) {
-      line += 1; cursorX = left; spaceBefore = 0;
+    if (word.lineBreak && cursorX > left + 1 && line + rowLines <= maxLine) { line += rowLines; cursorX = left; spaceBefore = 0; }
+    if (cursorX + spaceBefore + scaledW > pageW - right && cursorX > left + 1 && line + rowLines <= maxLine) {
+      line += rowLines; cursorX = left; spaceBefore = 0;
     }
     const placeX = cursorX + spaceBefore;
-    const bottom = (line + 1) * lineH - Math.max(2, lineH * 0.06);
+    const bottom = (line + rowLines) * lineH - Math.max(2, lineH * 0.06);
     for (const stroke of word.strokes) {
       out.push(stroke.map((pt) => ({
         x: Math.max(0.002, Math.min(0.998, (placeX + (pt.x * pageW - word.minX) * scale) / pageW)),
@@ -647,12 +659,13 @@ export function autoAdjustHandwriting(
   }
   // Cursor for the next word/sentence: one word space after the last
   // word, or the next line's margin if this line is complete.
-  if (words.length && cursorX + wordSpace > pageW - right && line < maxLine) {
-    line += 1; cursorX = left;
+  if (words.length && cursorX + wordSpace > pageW - right && line + rowLines <= maxLine) {
+    line += rowLines; cursorX = left;
   } else if (words.length) {
     cursorX += wordSpace;
   }
-  return { strokes: out, cursor: { line, xPx: cursorX, scale: commonScale }, words: words.length };
+  // Cursor line is the baseline line, so the next word shares it.
+  return { strokes: out, cursor: { line: line + rowLines - 1, xPx: cursorX, scale: commonScale }, words: words.length };
 }
 
 /** Reference pen canvas size strokes are normalized against. Rendering at
