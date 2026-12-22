@@ -9,6 +9,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { KeyboardAwareScrollView } from "@/src/components/keyboard";
 import Ionicons from "@react-native-vector-icons/ionicons";
 import * as ImagePicker from "expo-image-picker";
+import * as FileSystem from "expo-file-system/legacy";
 import * as Print from "expo-print";
 import * as Sharing from "expo-sharing";
 import { printHtmlWeb } from "@/src/utils/web-file";
@@ -27,7 +28,7 @@ import { REVIEW_QUICK_REPLIES, reviewQuickReplyText, templatesForCategory, templ
 import { ZoomableImageViewer } from "@/src/components/ZoomableImageViewer";
 import {
   activeAdmissionForPatient, addDosage, addLabReport,
-  attachPhotoToPatient, attachNoteImage, collectLocalNoteImages, backfillNoteImageRefs, separateNoteImagesForPatient, applyDeletedNoteImages, recordNoteImageLocalMap, recordNoteImageOwners, removeNoteImageLocalMap, getNoteImageOwners, dischargePatient, getDeptRecord, getPatientForDepartment,
+  attachPhotoToPatient, attachNoteImage, collectLocalNoteImages, backfillNoteImageRefs, separateNoteImagesForPatient, applyDeletedNoteImages, recordNoteImageLocalMap, recordNoteImageOwners, removeNoteImageLocalMap, removeNoteImageLocalMapByUri, getNoteImageOwners, dischargePatient, getDeptRecord, getPatientForDepartment,
   listDeptRecords, listDepartmentUsers, replyReview, requestReview, stopDosage,
   addVitals, addOrder, addTask, addOperation, completeDeptEntry,
   addNotePage, deleteNotePage, deletePatientHistory, transferPatient, updateNotePage, userCanDelete, listUnifiedNotePages, getNoteImageLocalMap, getPatientImageMetaForPatient, type DeptRecord, type DeptUser,
@@ -62,13 +63,24 @@ export default function PatientFileScreen() {
   const reload = useCallback(() => setRefresh((n) => n + 1), []);
   const imageAutoRunRef = useRef("");
   const noteImageRetryRef = useRef(0);
+  const noteImageUncoveredRef = useRef(false);
+  const noteImageErrorUriRef = useRef("");
   const [imageRun, setImageRun] = useState(0);
   // Downloaded note-image bytes held in memory too: on web the
   // device-local map lives in sql.js/IndexedDB and a lost/failed
   // persist made the exact downloaded image vanish from the note
   // even though Drive download had succeeded.
   const [noteDriveMap, setNoteDriveMap] = useState<Record<string, string>>({});
-  useFocusEffect(useCallback(() => { reload(); }, [reload]));
+  useFocusEffect(useCallback(() => {
+    reload();
+    // Returning to this file after connecting Google / adder uploading
+    // must retry note images even if the in-session retries ran out.
+    if (noteImageUncoveredRef.current) {
+      noteImageRetryRef.current = 0;
+      imageAutoRunRef.current = "";
+      setImageRun((n) => n + 1);
+    }
+  }, [reload]));
   // Notes/reviews/labs synced from web or another phone must appear in an
   // already-open patient file, not only after leaving and reopening it.
   useEffect(() => {
@@ -172,11 +184,30 @@ export default function PatientFileScreen() {
           // whose bytes have not arrived here, and this phone's heal
           // upload that failed (previously no retry, so other users
           // never received the image until this file was reopened).
+          noteImageUncoveredRef.current = !!(uncovered || uploadFailed);
+          if ((uncovered || uploadFailed) && !cancelled) {
+            // Never silent: other user must see why the note image is
+            // not shown and the exact next step, not a blank note.
+            const connectedEmail = getConnectedGoogleAccount();
+            setDriveImageNotice(uploadFailed
+              ? "Note image is on this phone only — Drive upload waiting. Keep Google connected (" +
+                (connectedEmail || "not connected") + ") and reopen this patient file to retry."
+              : connectedEmail
+                ? "Note image not shown yet: its bytes are not in Drive for this patient. The user who added it must open this patient once with Google connected (" +
+                  connectedEmail + "), then reopen here. It shows in the note only."
+                : "Note image not shown yet: Google is not connected on this phone. Connect the clinic Google account in Settings, then reopen this patient file. It shows in the note only.");
+          } else if (!cancelled) {
+            setDriveImageNotice((prev) => prev.startsWith("Note image") ? "" : prev);
+          }
           if ((uncovered || uploadFailed) && noteImageRetryRef.current < 12 && !cancelled) {
             noteImageRetryRef.current += 1;
             setTimeout(() => { imageAutoRunRef.current = ""; setImageRun((n) => n + 1); }, 15000);
           } else if (!uncovered && !uploadFailed) noteImageRetryRef.current = 0;
-        } catch {
+        } catch (noteError: any) {
+          noteImageUncoveredRef.current = true;
+          if (!cancelled) setDriveImageNotice(
+            "Note image not shown yet: " + String(noteError?.message || noteError) +
+            " It shows in the note only, not patient file images.");
           // Do not burn the once-only run on a Drive failure, and do
           // not wait for focus/open either: retry while open so other
           // users' note images still arrive in this session.
@@ -280,7 +311,14 @@ export default function PatientFileScreen() {
       </View>
 
       <LinedNotePages key={section} patient={patient} pages={data.notePages} noteDriveMap={noteDriveMap}
-        onNoteImageError={() => { imageAutoRunRef.current = ""; setImageRun((n) => n + 1); }}
+        onNoteImageError={(uri?: string) => {
+          // Blank thumbnail: drop the dead local URI once and re-download
+          // exact bytes from Drive. Same URI failing again must not loop.
+          if (uri && noteImageErrorUriRef.current === uri) return;
+          if (uri) { noteImageErrorUriRef.current = uri; removeNoteImageLocalMapByUri(patientId, uri); }
+          noteImageUncoveredRef.current = true;
+          imageAutoRunRef.current = ""; setImageRun((n) => n + 1);
+        }}
         category={noteCategoryForSection(section)} user={deptUser} onChanged={reload} />
       <View style={styles.sectionHead}>
         <Ionicons name={SECTION_ICONS[section] as any} size={18} color="#2F5D46" />
@@ -462,7 +500,24 @@ function Overview({ patient, admission, admissions, discharges, user, onChanged,
 // embedded in the Drive backup or synced. Convert to a data URI at pick
 // time so note/lab images upload to Drive and show on other devices.
 async function persistablePickedImage(uri: string): Promise<string> {
-  if (Platform.OS !== "web" || !/^blob:/i.test(uri)) return uri;
+  if (Platform.OS !== "web") {
+    // Android picker returns a cache file; cache can be cleared before
+    // Drive upload/heal, leaving a blank thumbnail and no bytes to send
+    // other users. Copy into persistent app storage at pick time.
+    try {
+      if (/^(file|content):\/\//i.test(uri) && FileSystem.documentDirectory) {
+        const dir = FileSystem.documentDirectory + "ortho-note-images/";
+        await FileSystem.makeDirectoryAsync(dir, { intermediates: true }).catch(() => {});
+        const ext = (uri.split("?")[0].split(".").pop() || "jpg").toLowerCase().replace(/[^a-z0-9]/g, "") || "jpg";
+        const dest = dir + "note-" + Date.now().toString(36) + "-" +
+          Math.floor(Math.random() * 1000000).toString(36) + "." + ext;
+        await FileSystem.copyAsync({ from: uri, to: dest });
+        return dest;
+      }
+    } catch { /* fall back to picker URI; upload still tries it */ }
+    return uri;
+  }
+  if (!/^blob:/i.test(uri)) return uri;
   try {
     const blob = await (await fetch(uri)).blob();
     return await new Promise<string>((resolve, reject) => {
@@ -1239,7 +1294,7 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
             <View key={`${uri}-${i}`}>
               <Pressable onPress={() => onZoom(shownImages, i)} accessibilityLabel="Open note image, pinch to zoom">
                 <Image source={{ uri }} style={styles.photo} resizeMode="cover"
-                  onError={() => onNoteImageError?.()} />
+                  onError={() => onNoteImageError?.(uri)} />
               </Pressable>
               {canDeleteNoteImage(uri) && (
                 <Pressable testID="note-image-delete" accessibilityLabel="Delete note image" onPress={() => deleteImage(uri)}

@@ -2645,6 +2645,36 @@ async function findNoteImagesFiles(patientId: string): Promise<any[]> {
       }
     } catch (e) { lastError = e; }
   }
+  // Global name/tag search does not reliably return a file that lives
+  // inside a folder shared with this account (other user connected
+  // their own Google, clinic folder shared to them): patient PDF
+  // download already searches the folder tree for exactly this reason,
+  // note images did not — adder saw it, other user never did. Search
+  // every Patient Image PDFs folder's children directly too.
+  try {
+    for (const folder of await findPatientImagePdfFolders()) {
+      if (!folder?.id) continue;
+      for (const query of [
+        "'" + escapeDriveQuery(String(folder.id)) + "' in parents and name = '" +
+          escapeDriveQuery(name) + "' and trashed = false",
+        "'" + escapeDriveQuery(String(folder.id)) + "' in parents and " +
+          "appProperties has { key='orthoKind' and value='note-images' } and trashed = false",
+      ]) {
+        try {
+          const response = await driveRequest(DRIVE_API + "?q=" + encodeURIComponent(query) + fields);
+          const data = await response.json();
+          for (const f of (Array.isArray(data.files) ? data.files : [])) {
+            if (!f?.id) continue;
+            const tagged = String(f.appProperties?.orthoKind || "") === "note-images" &&
+              String(f.appProperties?.orthoPatientId || "") === String(patientId).slice(0, 100);
+            if (tagged || (String(f.name || "") === name &&
+              (!f.appProperties?.orthoPatientId || String(f.appProperties.orthoPatientId) === String(patientId).slice(0, 100))))
+              byId.set(String(f.id), f);
+          }
+        } catch (e) { lastError = e; }
+      }
+    }
+  } catch (e) { lastError = e; }
   if (!byId.size && lastError) throw lastError;
   return [...byId.values()];
 }
@@ -2721,12 +2751,24 @@ export async function uploadNoteImagesToDrive(
 ): Promise<NoteImageDriveEntry[]> {
   if (!entries.length) return downloadNoteImagesFromDrive(patientId).catch(() => []);
   const prepared: NoteImageDriveEntry[] = [];
+  let unreadable = 0;
   for (const entry of entries) {
-    const dataUri = entry.deletedAt ? "" : (entry.dataUri || await noteImageDataUri(entry.uri || ""));
-    if (!entry.deletedAt && !dataUri) continue;
-    prepared.push({ ...entry, uri: undefined, dataUri } as NoteImageDriveEntry);
+    // One unreadable/missing local file must not block every other
+    // note image's upload (a cleared picker cache file threw here and
+    // all images stayed on this phone only). Entries with no local
+    // bytes at all (synced page edited here, bytes already in Drive)
+    // are skipped, not an error.
+    if (!entry.deletedAt && !entry.dataUri && !entry.uri) continue;
+    try {
+      const dataUri = entry.deletedAt ? "" : (entry.dataUri || await noteImageDataUri(entry.uri || ""));
+      if (!entry.deletedAt && !dataUri) { unreadable += 1; continue; }
+      prepared.push({ ...entry, uri: undefined, dataUri } as NoteImageDriveEntry);
+    } catch { unreadable += 1; }
   }
-  if (!prepared.length) throw new Error("Note image bytes could not be read on this phone.");
+  if (!prepared.length) {
+    if (unreadable) throw new Error("Note image bytes could not be read on this phone.");
+    return downloadNoteImagesFromDrive(patientId).catch(() => []);
+  }
   // Merge every duplicate first. If existing entries cannot be read,
   // abort instead of overwriting the file with only this phone's
   // entries (that erased other users' note images).

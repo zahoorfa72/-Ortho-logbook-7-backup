@@ -7,7 +7,7 @@ const layout = readFileSync("frontend/app/_layout.tsx", "utf8");
 const dbweb = readFileSync("frontend/src/db/database.web.ts", "utf8");
 const dash = readFileSync("frontend/app/(tabs)/index.tsx", "utf8");
 test("web routes lazy-load in production, native unchanged", () => {
-  assert.equal(app.expo.version, "1.6.34");
+  assert.equal(app.expo.version, "1.6.35");
   assert.equal(app.expo.runtimeVersion, "1.6.5");
   const router = app.expo.plugins.find((p) => Array.isArray(p) && p[0] === "expo-router");
   assert.deepEqual(router[1].asyncRoutes, { web: "production", default: false });

@@ -49,7 +49,9 @@ export async function processEmailQueue(user: DeptUser): Promise<{ sent: number;
       if (!jobs.some((j) => j.status !== "sent")) continue;
       // Only the sender phone sends, so two phones never duplicate email;
       // the idempotency key also protects against retry duplicates.
-      if (String(record.payload.senderEmail || record.createdByEmail || "").toLowerCase() !== mine) continue;
+      const sender = String(record.payload.senderEmail || "").toLowerCase();
+      if (record.payload.systemReminder !== true &&
+          String(sender || record.createdByEmail || "").toLowerCase() !== mine) continue;
       const ctx = record.payload.emailContext || {};
       const email = buildDoctorEmail({
         category: record.payload.category || "review",
@@ -59,6 +61,7 @@ export async function processEmailQueue(user: DeptUser): Promise<{ sent: number;
         diagnosis: ctx.diagnosis, reviewType: ctx.reviewType,
         requestText: ctx.requestText, requesterName: ctx.requesterName || record.payload.senderName,
         urgency: ctx.urgency,
+        links: Array.isArray(ctx.links) ? ctx.links : undefined,
       });
       const nextJobs: EmailJob[] = [];
       for (const job of jobs) {

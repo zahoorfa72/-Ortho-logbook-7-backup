@@ -35,7 +35,7 @@ assert.equal(emailJobsForNotification({
 }).length, 0);
 
 // Defaults: review email on, bulk categories off until opted in.
-assert.deepEqual(normalizeEmailPrefs(undefined), { visit: false, review: true, admission: false, discharge: false });
+assert.deepEqual(normalizeEmailPrefs(undefined), { visit: false, review: true, admission: false, discharge: false, operation_note: true });
 assert.equal(emailJobsForNotification({
   notificationId: "n3", category: "admission", audience: { type: "all_doctors" },
   senderEmail: "zahoor@example.com", users, emailPrefsByEmail: {},
