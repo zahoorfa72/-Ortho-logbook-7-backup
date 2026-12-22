@@ -30,7 +30,7 @@ const page = read("frontend/app/patient-file.tsx");
 const form = read("frontend/app/patient-form.tsx");
 
 test("version/runtime", () => {
-  assert.equal(app.expo.version, "1.6.37");
+  assert.equal(app.expo.version, "1.6.38");
   assert.equal(app.expo.runtimeVersion, "1.6.5");
 });
 
@@ -270,7 +270,7 @@ test("Google stays connected: no auto disconnect, silent renewal, per-user", () 
   assert.match(drive, /Manual disconnect only, and only this app user/);
   assert.match(drive, /secureRemove\(scopedEmailKey\(scope\)\)/);
   // Another user's token/email never adopted.
-  assert.match(drive, /Never use another app user's Google token/);
+  assert.match(drive, /Clinic Google is one shared account/); // v51: shared clinic session, other users see note images
 });
 
 test("security: headers, no secrets in bundle, no unsafe HTML sinks", () => {

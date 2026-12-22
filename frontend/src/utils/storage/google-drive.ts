@@ -266,11 +266,19 @@ async function resolveAccessToken(): Promise<string> {
     throw new Error("Google Drive is not connected in this app. Open Settings → Google Drive and connect your account once, then retry.");
   }
   const savedEmail = saved || current?.user?.email || "";
-  // Never use another app user's Google token on a shared phone/browser.
-  if (saved && current?.user?.email &&
-      current.user.email.toLowerCase() !== saved.toLowerCase()) {
-    throw new Error("Google connected for this user: " + saved +
-      ". Tap Connect Google once to renew Drive access, then retry.");
+  // Clinic Google is one shared account on the device/browser: if a
+  // live session exists (connected under another app user), adopt it
+  // for this user instead of failing every Drive read — that left
+  // note images visible to admin only and other users with a blank
+  // note. Only an explicit Connect/Disconnect changes the account.
+  if (current?.user?.email &&
+      (!saved || current.user.email.toLowerCase() !== saved.toLowerCase())) {
+    savedGoogleEmail = current.user.email;
+    try {
+      const scope = await googleAccountScope();
+      savedGoogleScope = scope;
+      await storage.secureSet(scopedEmailKey(scope), current.user.email);
+    } catch {}
   }
   try {
     let tokens;
@@ -2724,7 +2732,8 @@ async function findNoteImagesFiles(patientId: string): Promise<any[]> {
   // note images did not — adder saw it, other user never did. Search
   // every Patient Image PDFs folder's children directly too.
   try {
-    for (const folder of await findPatientImagePdfFolders()) {
+    const backupFolderId = await findBackupFolderId().catch(() => null);
+    for (const folder of [...await findPatientImagePdfFolders(), ...(backupFolderId ? [{ id: backupFolderId }] : [])]) {
       if (!folder?.id) continue;
       for (const query of [
         "'" + escapeDriveQuery(String(folder.id)) + "' in parents and name = '" +
