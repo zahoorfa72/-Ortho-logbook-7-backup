@@ -1,6 +1,18 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Animated, PanResponder, useWindowDimensions } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import {
+  clampPill, resolvePillPosition, type PillRect,
+} from "@/src/components/pill-position-logic";
+
+// Live rects of the mounted pills, so each pill can auto-move when it
+// would overlap the other indicator. Keyed by storageKey.
+const pillRects = new Map<string, PillRect>();
+function otherPillRect(storageKey: string): PillRect | null {
+  for (const [key, rect] of pillRects) if (key !== storageKey) return rect;
+  return null;
+}
 
 // A status pill that floats over the whole app screen and can be dragged
 // anywhere on it. The old Drive/Supabase pills created a PanResponder but
@@ -25,6 +37,7 @@ export function MovableOverlayPill({
   children: React.ReactNode;
 }) {
   const { width, height } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
   const [position] = useState(() => new Animated.ValueXY(defaultPosition));
   const sizeRef = useRef({ width: 160, height: 30 });
   const boundsRef = useRef({ width, height });
@@ -33,12 +46,28 @@ export function MovableOverlayPill({
   onTapRef.current = onTap;
   const currentRef = useRef(defaultPosition);
 
-  const clamp = (x: number, y: number) => {
-    const { width: w, height: h } = boundsRef.current;
-    return {
-      x: Math.min(Math.max(4, x), Math.max(4, w - sizeRef.current.width - 4)),
-      y: Math.min(Math.max(4, y), Math.max(4, h - sizeRef.current.height - 4)),
-    };
+  const bounds = () => ({
+    width: boundsRef.current.width, height: boundsRef.current.height,
+    topInset: insets.top, bottomInset: insets.bottom,
+  });
+  const clamp = (x: number, y: number) =>
+    clampPill({ x, y }, sizeRef.current, bounds());
+
+  // Sit at the saved/default spot unless it overlaps header/bottom
+  // buttons or the other pill: then auto-move to a safe spot and save
+  // it. Still draggable anywhere safe, position saved as before.
+  const settle = (candidate: { x: number; y: number } | null, persist: boolean) => {
+    const { position: next, moved } = resolvePillPosition({
+      saved: candidate, fallback: defaultPosition,
+      size: sizeRef.current, bounds: bounds(), other: otherPillRect(storageKey),
+    });
+    currentRef.current = next;
+    position.setValue(next);
+    pillRects.set(storageKey, { ...next, ...sizeRef.current });
+    if (persist && moved) {
+      AsyncStorage.setItem(storageKey, JSON.stringify(next)).catch(() => {});
+    }
+    return next;
   };
 
   // Restore the saved position once; clamp it to this screen so a position
@@ -50,23 +79,19 @@ export function MovableOverlayPill({
         if (!active || !raw) return;
         const saved = JSON.parse(raw);
         if (typeof saved?.x === "number" && typeof saved?.y === "number") {
-          const next = clamp(saved.x, saved.y);
-          currentRef.current = next;
-          position.setValue(next);
+          settle({ x: saved.x, y: saved.y }, true);
+        } else {
+          settle(null, false);
         }
       })
-      .catch(() => {});
-    return () => { active = false; };
+      .catch(() => { if (active) settle(null, false); });
+    return () => { active = false; pillRects.delete(storageKey); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [storageKey]);
 
   // Rotation / window resize: pull the pill back inside the new bounds.
   useEffect(() => {
-    const next = clamp(currentRef.current.x, currentRef.current.y);
-    if (next.x !== currentRef.current.x || next.y !== currentRef.current.y) {
-      currentRef.current = next;
-      position.setValue(next);
-    }
+    settle({ ...currentRef.current }, true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [width, height]);
 
@@ -85,13 +110,15 @@ export function MovableOverlayPill({
       onPanResponderRelease: (_, gesture) => {
         position.flattenOffset();
         const dropped = clamp(currentRef.current.x + gesture.dx, currentRef.current.y + gesture.dy);
-        currentRef.current = dropped;
-        position.setValue(dropped);
         // A short touch is a tap (refresh/retry); a drag only moves the pill.
         if (Math.abs(gesture.dx) < 8 && Math.abs(gesture.dy) < 8) {
+          currentRef.current = dropped;
+          position.setValue(dropped);
+          pillRects.set(storageKey, { ...dropped, ...sizeRef.current });
           onTapRef.current?.();
         } else {
-          AsyncStorage.setItem(storageKey, JSON.stringify(dropped)).catch(() => {});
+          const settled = settle(dropped, false);
+          AsyncStorage.setItem(storageKey, JSON.stringify(settled)).catch(() => {});
         }
       },
       onPanResponderTerminate: () => {
@@ -111,6 +138,7 @@ export function MovableOverlayPill({
           width: event.nativeEvent.layout.width,
           height: event.nativeEvent.layout.height,
         };
+        settle({ ...currentRef.current }, true);
       }}
       style={[
         {

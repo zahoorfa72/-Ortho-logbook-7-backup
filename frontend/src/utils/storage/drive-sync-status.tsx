@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { ActivityIndicator, Text, useWindowDimensions } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { MovableOverlayPill } from "@/src/components/movable-overlay-pill";
+import { safePillDefaults } from "@/src/components/pill-position-logic";
 
 export type DriveSyncState =
   | { phase: "idle"; updates: number; message: string; source?: "backup" | "pdf" }
@@ -163,7 +164,7 @@ export function DriveSyncIndicator() {
   return (
     <MovableOverlayPill
       storageKey="ortho_drive_pill_position_v4"
-      defaultPosition={{ x: Math.max(8, width - 198), y: Math.max(insets.top + 160, height - insets.bottom - 192) }}
+      defaultPosition={safePillDefaults({ width, height, topInset: insets.top, bottomInset: insets.bottom }).backup}
       onTap={() => refreshHandler?.()}
       style={{ maxWidth: 260, flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 7, paddingVertical: 4, borderRadius: 14, backgroundColor, opacity: 0.94 }}
     >
