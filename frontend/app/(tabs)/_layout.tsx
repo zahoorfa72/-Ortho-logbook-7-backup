@@ -42,12 +42,13 @@ export default function TabsLayout() {
               <NativeTabs.Trigger.Icon sf="cross.case.fill" />
               <NativeTabs.Trigger.Label>Procedures</NativeTabs.Trigger.Label>
             </NativeTabs.Trigger>
-            <NativeTabs.Trigger name="stats">
-              <NativeTabs.Trigger.Icon sf="chart.bar.fill" />
-              <NativeTabs.Trigger.Label>Stats</NativeTabs.Trigger.Label>
-            </NativeTabs.Trigger>
           </>
         ) : null}
+        {/* Statistics for every signed-in user: admin, doctor and staff. */}
+        <NativeTabs.Trigger name="stats">
+          <NativeTabs.Trigger.Icon sf="chart.bar.fill" />
+          <NativeTabs.Trigger.Label>Stats</NativeTabs.Trigger.Label>
+        </NativeTabs.Trigger>
       </NativeTabs>
     );
   }
@@ -82,7 +83,7 @@ export default function TabsLayout() {
       <Tabs.Screen name="inventory" options={{ href: fullApp ? undefined : null, title: "Inventory", tabBarIcon: ({ color, size, focused }) => (<Ionicons name={focused ? "cube" : "cube-outline"} size={size} color={color} />) }} />
       <Tabs.Screen name="stock" options={{ href: fullApp ? undefined : null, title: "Stock", tabBarIcon: ({ color, size, focused }) => (<Ionicons name={focused ? "cube" : "cube-outline"} size={size} color={color} />) }} />
       <Tabs.Screen name="procedures" options={{ href: fullApp ? undefined : null, title: "Procedures", tabBarIcon: ({ color, size, focused }) => (<Ionicons name={focused ? "medkit" : "medkit-outline"} size={size} color={color} />) }} />
-      <Tabs.Screen name="stats" options={{ href: fullApp ? undefined : null, title: "Stats", tabBarIcon: ({ color, size, focused }) => (<Ionicons name={focused ? "stats-chart" : "stats-chart-outline"} size={size} color={color} />) }} />
+      <Tabs.Screen name="stats" options={{ title: "Stats", tabBarIcon: ({ color, size, focused }) => (<Ionicons name={focused ? "stats-chart" : "stats-chart-outline"} size={size} color={color} />) }} />
     </Tabs>
   );
 }

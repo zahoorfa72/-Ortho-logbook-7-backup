@@ -11,12 +11,10 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { api } from "@/src/api/client";
 import { useAuth } from "@/src/auth/AuthContext";
 import { EmptyState } from "@/src/components/EmptyState";
-import { PinPromptModal } from "@/src/components/PinPromptModal";
 import { Segmented } from "@/src/components/Segmented";
 import { useToast } from "@/src/components/toast";
 import { usesNativeTabs } from "@/src/navigation";
 import { fontFamily, fontSize, makeStyles, radius, spacing, useTheme } from "@/src/theme";
-import { hasAdminPin } from "@/src/utils/admin-pin";
 import { buildSecondProcedureStatsHtml, buildStatsHtml, generateAndSharePdf } from "@/src/utils/pdf";
 
 type Stats = { total_patients: number; procedures: { name: string; count: number }[]; proceduresII?: { name: string; count: number }[] };
@@ -47,7 +45,6 @@ export default function StatsScreen() {
   const [month, setMonth] = useState(now.getMonth() + 1);
   const [fromDate, setFromDate] = useState(isoToday().slice(0, 8) + "01");
   const [toDate, setToDate] = useState(isoToday());
-  const [pinPromptOpen, setPinPromptOpen] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [exportSecondProcedure, setExportSecondProcedure] = useState(false);
 
@@ -91,10 +88,11 @@ export default function StatsScreen() {
     }
   }, [branding, data, periodLabel, toast]);
 
+  // Statistics PDF download/share is for admin, doctor and staff:
+  // no admin-only button and no admin PIN gate.
   const requestExport = useCallback(async (secondProcedure = false) => {
     setExportSecondProcedure(secondProcedure);
-    if (await hasAdminPin()) setPinPromptOpen(true);
-    else doExport(secondProcedure);
+    doExport(secondProcedure);
   }, [doExport]);
 
   return (
@@ -112,7 +110,7 @@ export default function StatsScreen() {
           <View style={[styles.heroContent, { paddingTop: insets.top + spacing.lg }]}>
             <View style={styles.heroTopRow}>
               <Text style={styles.heroLabel}>Statistics</Text>
-              {user?.role === "admin" ? (
+              {user ? (
                 <View style={{ flexDirection: "row", gap: spacing.xs }}>
                 <Pressable
                   testID="stats-export-pdf"
@@ -251,16 +249,6 @@ export default function StatsScreen() {
         </View>
       </ScrollView>
 
-      <PinPromptModal
-        visible={pinPromptOpen}
-        title="Admin PIN required"
-        description="Enter admin PIN to export statistics."
-        onSuccess={() => {
-          setPinPromptOpen(false);
-          doExport(exportSecondProcedure);
-        }}
-        onCancel={() => setPinPromptOpen(false)}
-      />
     </View>
   );
 }
