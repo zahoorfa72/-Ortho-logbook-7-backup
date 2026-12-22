@@ -30,7 +30,7 @@ const page = read("frontend/app/patient-file.tsx");
 const form = read("frontend/app/patient-form.tsx");
 
 test("version/runtime", () => {
-  assert.equal(app.expo.version, "1.6.36");
+  assert.equal(app.expo.version, "1.6.37");
   assert.equal(app.expo.runtimeVersion, "1.6.5");
 });
 
@@ -200,7 +200,7 @@ test("PWA shortcut: manifest/icons, banner rules, Android prompt, iPhone steps",
   const html = read("frontend/app/+html.tsx");
   assert.match(html, /rel="manifest" href="manifest\.json"/);
   assert.match(html, /apple-mobile-web-app-capable/);
-  assert.match(html, /apple-touch-icon" sizes="512x512" href="assets\/assets\/images\/icon\.[a-f0-9]+\.png"/);
+  assert.match(html, /apple-touch-icon" sizes="180x180" href="apple-touch-icon\.png"/);
   assert.equal(installPlatform("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0) Safari"), "ios");
   assert.equal(installPlatform("Mozilla/5.0 (Linux; Android 14) Chrome"), "android");
   assert.equal(installPlatform("Mozilla/5.0 (Windows NT 10.0) Chrome"), "other");

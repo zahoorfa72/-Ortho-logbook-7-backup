@@ -15,7 +15,8 @@ export default function Root({ children }: PropsWithChildren) {
         <meta name="apple-mobile-web-app-capable" content="yes" />
         <meta name="apple-mobile-web-app-status-bar-style" content="default" />
         <meta name="apple-mobile-web-app-title" content="Ortho Logbook" />
-        <link rel="apple-touch-icon" sizes="512x512" href="assets/assets/images/icon.774eb333337fcb6291776694b8784238.png" />
+        <link rel="icon" type="image/png" sizes="64x64" href="favicon.png" />
+        <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png" />
         {/* No service worker: a stale SW/loader served mixed bundle parts,
             which made expo-router route modules undefined on patient open.
             Unregister any old SW and clear its caches once per load. */}
