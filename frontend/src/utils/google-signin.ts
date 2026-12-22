@@ -15,6 +15,11 @@ const LS_EMAIL = "ortho_web_google_email_v1";
 const LS_TOKEN = "ortho_web_google_token_v1";
 const LS_EXPIRES = "ortho_web_google_token_expires_v1";
 const LS_SCOPES = "ortho_web_google_scopes_v1";
+// Per-app-user isolation: each signed-in app user (admin/doctor/staff)
+// has their own saved Google session on a shared browser/phone. One
+// user connecting/disconnecting never touches another user's session.
+let accountScope = "device";
+const scoped = (key: string) => key + ":" + accountScope;
 
 function lsGet(key: string): string {
   try { return String((globalThis as any).localStorage?.getItem(key) || ""); } catch { return ""; }
@@ -26,18 +31,35 @@ function lsDel(key: string) {
   try { (globalThis as any).localStorage?.removeItem(key); } catch {}
 }
 
-let webAccessToken = lsGet(LS_TOKEN);
-let webEmail = lsGet(LS_EMAIL);
+let webAccessToken = "";
+let webEmail = "";
 let webScopes = "";
-let webTokenExpiresAt = Number(lsGet(LS_EXPIRES) || 0) || 0;
-let webTokenScopes = lsGet(LS_SCOPES);
+let webTokenExpiresAt = 0;
+let webTokenScopes = "";
+function loadScopedSession() {
+  webEmail = lsGet(scoped(LS_EMAIL));
+  webAccessToken = lsGet(scoped(LS_TOKEN));
+  webTokenExpiresAt = Number(lsGet(scoped(LS_EXPIRES)) || 0) || 0;
+  webTokenScopes = lsGet(scoped(LS_SCOPES));
+  // One-time migration of the old unscoped session to the first app
+  // user who opens the app after this update, then forget the shared
+  // copy so no other user inherits it.
+  if (!webEmail && lsGet(LS_EMAIL)) {
+    webEmail = lsGet(LS_EMAIL);
+    webAccessToken = lsGet(LS_TOKEN);
+    webTokenExpiresAt = Number(lsGet(LS_EXPIRES) || 0) || 0;
+    webTokenScopes = lsGet(LS_SCOPES);
+    persistWebSession();
+    lsDel(LS_EMAIL); lsDel(LS_TOKEN); lsDel(LS_EXPIRES); lsDel(LS_SCOPES);
+  }
+}
 let tokenInFlight: Promise<void> | null = null;
 
 function persistWebSession() {
-  if (webEmail) lsSet(LS_EMAIL, webEmail); else lsDel(LS_EMAIL);
-  if (webAccessToken) lsSet(LS_TOKEN, webAccessToken); else lsDel(LS_TOKEN);
-  if (webTokenExpiresAt) lsSet(LS_EXPIRES, String(webTokenExpiresAt)); else lsDel(LS_EXPIRES);
-  if (webTokenScopes) lsSet(LS_SCOPES, webTokenScopes); else lsDel(LS_SCOPES);
+  if (webEmail) lsSet(scoped(LS_EMAIL), webEmail); else lsDel(scoped(LS_EMAIL));
+  if (webAccessToken) lsSet(scoped(LS_TOKEN), webAccessToken); else lsDel(scoped(LS_TOKEN));
+  if (webTokenExpiresAt) lsSet(scoped(LS_EXPIRES), String(webTokenExpiresAt)); else lsDel(scoped(LS_EXPIRES));
+  if (webTokenScopes) lsSet(scoped(LS_SCOPES), webTokenScopes); else lsDel(scoped(LS_SCOPES));
 }
 function tokenStillValid(): boolean {
   if (!webAccessToken) return false;
@@ -100,15 +122,31 @@ async function webRequestToken(prompt: string): Promise<void> {
     });
     client.requestAccessToken(hint ? { prompt, hint } : { prompt });
   });
+  const previousEmail = hint || "";
   try {
     const res = await fetch("https://www.googleapis.com/oauth2/v3/userinfo", {
       headers: { Authorization: "Bearer " + webAccessToken },
     });
     if (res.ok) {
       const info = await res.json().catch(() => ({}));
-      if (info?.email) webEmail = String(info.email);
+      if (info?.email) {
+        // Silent renewal must stay on the same saved account for this
+        // app user; a different Google identity is never adopted
+        // silently (per-user isolation).
+        if (!prompt && previousEmail &&
+            String(info.email).toLowerCase() !== previousEmail.toLowerCase()) {
+          webAccessToken = ""; webTokenExpiresAt = 0;
+          persistWebSession();
+          throw Object.assign(
+            new Error("Google authorization needs reconnecting once."),
+            { code: "SIGN_IN_REQUIRED" });
+        }
+        webEmail = String(info.email);
+      }
     }
-  } catch {}
+  } catch (error: any) {
+    if (error?.code === "SIGN_IN_REQUIRED") throw error;
+  }
   persistWebSession();
 }
 
@@ -137,6 +175,17 @@ async function renewTokenSilently(): Promise<void> {
   }
   scheduleTokenRenewal();
 }
+let renewalListenersArmed = false;
+function armRenewalListeners() {
+  if (renewalListenersArmed || typeof window === "undefined") return;
+  renewalListenersArmed = true;
+  const kick = () => { void renewTokenSilently(); };
+  window.addEventListener("focus", kick);
+  window.addEventListener("online", kick);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") kick();
+  });
+}
 function armGestureRenewal() {
   if (gestureRenewalArmed || typeof document === "undefined") return;
   gestureRenewalArmed = true;
@@ -156,9 +205,19 @@ function requestTokenOnce(prompt: string): Promise<void> {
 }
 
 const webGoogleSignin = {
+  setAccountScope(scope: string) {
+    const next = String(scope || "device").trim() || "device";
+    if (next === accountScope && webEmail) return;
+    accountScope = next;
+    loadScopedSession();
+    if (webEmail && !tokenStillValid()) armGestureRenewal();
+    scheduleTokenRenewal();
+  },
   configure(options: any) {
     const scopes = (options?.scopes || []).join(" ");
     if (scopes) webScopes = scopes;
+    if (!webEmail) loadScopedSession();
+    armRenewalListeners();
     if (webEmail && !tokenStillValid()) armGestureRenewal();
     scheduleTokenRenewal();
   },

@@ -68,6 +68,27 @@ let accessTokenInFlight: Promise<string> | null = null;
 // runs, so screens checking it synchronously showed "not connected" and
 // asked to connect again every time even though the account was saved.
 let savedGoogleEmail = "";
+let savedGoogleScope = "";
+// Per-app-user isolation: the saved Google account belongs to the
+// signed-in app user (admin/doctor/staff), not the whole phone/browser.
+// Connect once per user; only that user's manual Disconnect forgets it.
+async function googleAccountScope(): Promise<string> {
+  try {
+    const current = await storage.secureGet("ortho_current_user", "");
+    const scope = String(current || "").trim();
+    return scope || "device";
+  } catch { return "device"; }
+}
+async function applyGoogleScope(): Promise<string> {
+  const scope = await googleAccountScope();
+  if (scope !== savedGoogleScope) {
+    savedGoogleScope = scope;
+    savedGoogleEmail = "";
+  }
+  try { GoogleSignin.setAccountScope?.(scope); } catch {}
+  return scope;
+}
+const scopedEmailKey = (scope: string) => "ortho_drive_account_email:" + scope;
 
 // Serialize manual backup, automatic sync and archive maintenance. A second
 // operation used to restart progress near 100% and repeat huge uploads.
@@ -94,19 +115,26 @@ function configure() {
   configured = true;
 }
 
-export async function connectGoogleAccount() {
+export async function connectGoogleAccount(options?: { switchAccount?: boolean }) {
   configure();
+  const scope = await applyGoogleScope();
   try {
     await GoogleSignin.hasPlayServices({ showPlayServicesUpdateDialog: true });
-    // This is an explicit account-selection action. Clear only the app's
-    // local Google sign-in session first so the native chooser lets the user
-    // select a different Google identity after disconnect/reconnect.
-    try { await GoogleSignin.signOut(); } catch {}
+    // Connect/renew must NEVER sign out first: that forgot the saved
+    // account, so cancelling or a failed renewal disconnected Google
+    // every time. Only an explicit switch-account tap (already
+    // connected, native chooser) clears the native session, and the
+    // saved email below is kept until the new sign-in succeeds.
+    if (options?.switchAccount && Platform.OS !== "web") {
+      try { await GoogleSignin.signOut(); } catch {}
+    }
     const result = await GoogleSignin.signIn();
     if (!result || result.type === "cancelled") throw new Error("Google account selection was cancelled.");
     const current = GoogleSignin.getCurrentUser();
     if (!current?.user?.email) throw new Error("Google account was not returned.");
     savedGoogleEmail = current.user.email;
+    savedGoogleScope = scope;
+    await storage.secureSet(scopedEmailKey(scope), current.user.email);
     await storage.secureSet("ortho_drive_account_email", current.user.email);
     await storage.secureSet(DRIVE_SCOPE_VERSION_KEY, DRIVE_SCOPE_VERSION);
 
@@ -132,20 +160,44 @@ export async function connectGoogleAccount() {
 }
 
 export async function disconnectGoogleAccount() {
+  // Manual disconnect only, and only this app user's saved Google
+  // account. Other users on this phone/browser stay connected.
   configure();
+  const scope = await applyGoogleScope();
+  const email = savedGoogleEmail || await loadSavedGoogleEmail();
   savedGoogleEmail = "";
-  try { await storage.secureRemove("ortho_drive_account_email"); } catch {}
-  try { await GoogleSignin.signOut(); } catch {}
+  try { await storage.secureRemove(scopedEmailKey(scope)); } catch {}
+  try {
+    const nativeEmail = GoogleSignin.getCurrentUser()?.user?.email || "";
+    if (Platform.OS === "web" || !email ||
+        nativeEmail.toLowerCase() === email.toLowerCase()) {
+      await GoogleSignin.signOut();
+    }
+  } catch {}
 }
 
 export function getConnectedGoogleAccount(): string | null {
   configure();
-  return GoogleSignin.getCurrentUser()?.user?.email || savedGoogleEmail || null;
+  // Scoped saved email is the truth for this app user; a native session
+  // belonging to another app user must not show as this user's account.
+  if (savedGoogleEmail) return savedGoogleEmail;
+  return GoogleSignin.getCurrentUser()?.user?.email || null;
 }
 
 async function loadSavedGoogleEmail(): Promise<string> {
+  const scope = await applyGoogleScope();
   if (!savedGoogleEmail) {
-    try { savedGoogleEmail = String((await storage.secureGet("ortho_drive_account_email", "")) || ""); } catch {}
+    try {
+      savedGoogleEmail = String((await storage.secureGet(scopedEmailKey(scope), "")) || "");
+      if (!savedGoogleEmail) {
+        // Migrate the old shared saved email to this app user once.
+        const legacy = String((await storage.secureGet("ortho_drive_account_email", "")) || "");
+        if (legacy) {
+          savedGoogleEmail = legacy;
+          await storage.secureSet(scopedEmailKey(scope), legacy);
+        }
+      }
+    } catch {}
   }
   return savedGoogleEmail;
 }
@@ -156,10 +208,13 @@ export async function restoreGoogleAccountSilently(): Promise<string | null> {
   const saved = await loadSavedGoogleEmail();
   try {
     const currentEmail = GoogleSignin.getCurrentUser()?.user?.email;
-    if (currentEmail) { savedGoogleEmail = currentEmail; return currentEmail; }
-    if (!GoogleSignin.hasPreviousSignIn() && !saved) return null;
+    if (currentEmail && (!saved || currentEmail.toLowerCase() === saved.toLowerCase())) {
+      savedGoogleEmail = currentEmail; return currentEmail;
+    }
+    if (!saved) return null;
     await GoogleSignin.signInSilently();
     const email = GoogleSignin.getCurrentUser()?.user?.email || saved || null;
+    if (email && saved && email.toLowerCase() !== saved.toLowerCase()) return saved;
     if (email) savedGoogleEmail = email;
     return email;
   } catch {
@@ -210,9 +265,26 @@ async function resolveAccessToken(): Promise<string> {
   if (!current && !saved) {
     throw new Error("Google Drive is not connected in this app. Open Settings → Google Drive and connect your account once, then retry.");
   }
-  const savedEmail = current?.user?.email || saved || "";
+  const savedEmail = saved || current?.user?.email || "";
+  // Never use another app user's Google token on a shared phone/browser.
+  if (saved && current?.user?.email &&
+      current.user.email.toLowerCase() !== saved.toLowerCase()) {
+    throw new Error("Google connected for this user: " + saved +
+      ". Tap Connect Google once to renew Drive access, then retry.");
+  }
   try {
-    const tokens = await GoogleSignin.getTokens();
+    let tokens;
+    try {
+      tokens = await GoogleSignin.getTokens();
+    } catch (tokenError: any) {
+      // Silent renewal once before asking the user: native Play services
+      // and web GIS both renew the short token without a chooser when
+      // the saved account is still authorized.
+      if (saved) {
+        await GoogleSignin.signInSilently().catch(() => {});
+        tokens = await GoogleSignin.getTokens();
+      } else throw tokenError;
+    }
     if (!tokens.accessToken) throw new Error("Google did not return a Drive access token. Reconnect Google Drive from Settings.");
     return tokens.accessToken;
   } catch (error: any) {

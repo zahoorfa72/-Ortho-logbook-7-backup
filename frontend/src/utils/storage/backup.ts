@@ -2152,9 +2152,11 @@ const usedExpenseIds=new Set<string>();
    }
    if (typeof settings.googleAccountEmail === "string" && settings.googleAccountEmail.trim()) {
      if (!(await storage.secureSet("ortho_drive_account_email", settings.googleAccountEmail))) throw new Error("Could not save Google account recovery email.");
-   } else {
-     await storage.secureRemove("ortho_drive_account_email");
    }
+   // Never clear the saved Google account on restore/sync: a backup made
+   // on a phone/browser without Google (or by another user) used to wipe
+   // this user's connected account, so Google disconnected every time.
+   // Only manual Disconnect forgets it.
  }
  await restoreLabSettings(backup.appSettings);
  await restoreAsyncStorageSettings(backup.appSettings);
@@ -2469,9 +2471,11 @@ for (const h of backup.patientHistory) {
    }
    if (typeof settings.googleAccountEmail === "string" && settings.googleAccountEmail.trim()) {
      if (!(await storage.secureSet("ortho_drive_account_email", settings.googleAccountEmail))) throw new Error("Could not save Google account recovery email.");
-   } else {
-     await storage.secureRemove("ortho_drive_account_email");
    }
+   // Never clear the saved Google account on restore/sync: a backup made
+   // on a phone/browser without Google (or by another user) used to wipe
+   // this user's connected account, so Google disconnected every time.
+   // Only manual Disconnect forgets it.
  }
  await restoreLabSettings(backup.appSettings);
  await restoreAsyncStorageSettings(backup.appSettings);

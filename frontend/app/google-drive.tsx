@@ -55,7 +55,7 @@ export default function GoogleDriveConnectionScreen() {
     setBusy(true);
     setMessage("Opening Google account selection…");
     try {
-      const email = await connectGoogleAccount();
+      const email = await connectGoogleAccount({ switchAccount: !!connectedEmail });
       setConnectedEmail(email);
       setMessage("Checking the clinic Google Drive account and patient PDF folder…");
       // Archive/upload first so the backup worker does not race the local PDF
