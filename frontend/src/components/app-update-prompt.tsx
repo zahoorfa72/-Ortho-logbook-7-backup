@@ -6,6 +6,7 @@ import { fontFamily, fontSize, makeStyles, radius, spacing, useTheme } from "@/s
 import {
   checkForAppUpdate,
   downloadAppUpdate,
+  getAppUpdateRestartRecord,
   promptDecisionNow,
   restartForAppUpdate,
   snoozeAppUpdate,
@@ -26,7 +27,7 @@ export function AppUpdatePrompt() {
   if (Platform.OS === "web") return null; // web reloads to latest; no OTA prompt
   const styles = useStyles();
   const { colors } = useTheme();
-  const { downloadProgress, isUpdatePending } = Updates.useUpdates();
+  const { downloadProgress, isUpdatePending, downloadedUpdate, currentlyRunning } = Updates.useUpdates();
   const [update, setUpdate] = useState<AppUpdateState>({
     phase: "idle",
     availableUpdateId: null,
@@ -35,6 +36,8 @@ export function AppUpdatePrompt() {
   const [decisionVisible, setDecisionVisible] = useState(false);
   const [dismissed, setDismissed] = useState(false);
   const autoDownloadedFor = useRef<string | null>(null);
+  const autoRestartedFor = useRef<string | null>(null);
+  const [restarting, setRestarting] = useState(false);
 
   useEffect(() => subscribeAppUpdate(setUpdate), []);
 
@@ -73,10 +76,36 @@ export function AppUpdatePrompt() {
     }
   }, [update.phase, update.availableUpdateId]);
 
-  const visible = !dismissed && (isUpdatePending || decisionVisible);
+  const pendingUpdateId = downloadedUpdate?.updateId || update.availableUpdateId || null;
+  // Downloaded update is the one already running: stale pending state,
+  // never ask for a second restart for the same update.
+  const stalePending = !!pendingUpdateId && !!currentlyRunning?.updateId &&
+    pendingUpdateId === currentlyRunning.updateId;
+  const pendingReady = isUpdatePending && !stalePending;
+
+  // The user already tapped Restart for this exact update once, but the
+  // reload did not apply (black screen / app closed first). Finish that
+  // one restart automatically on reopen instead of asking again. Only
+  // one automatic retry: if it still does not apply, the prompt returns
+  // with the error instead of looping.
+  useEffect(() => {
+    if (!pendingReady || !pendingUpdateId) return;
+    if (autoRestartedFor.current === pendingUpdateId) return;
+    let active = true;
+    void getAppUpdateRestartRecord().then((record) => {
+      if (!active || !record) return;
+      if (record.updateId !== pendingUpdateId || record.attempts !== 1) return;
+      autoRestartedFor.current = pendingUpdateId;
+      setDismissed(true);
+      setTimeout(() => { void restartForAppUpdate(pendingUpdateId); }, 600);
+    });
+    return () => { active = false; };
+  }, [pendingReady, pendingUpdateId]);
+
+  const visible = !dismissed && !restarting && (pendingReady || decisionVisible);
   if (!visible) return null;
 
-  const ready = isUpdatePending || update.phase === "ready";
+  const ready = pendingReady || update.phase === "ready";
   const downloading = update.phase === "downloading";
   const percent = progressPercent(downloadProgress);
 
@@ -124,7 +153,14 @@ export function AppUpdatePrompt() {
                 </Pressable>
                 <Pressable
                   style={styles.primaryBtn}
-                  onPress={() => void restartForAppUpdate()}
+                  onPress={() => {
+                    // Close the Modal BEFORE reloading: reloading with
+                    // the Modal window open left a black screen and the
+                    // update never applied, so reopening asked again.
+                    setRestarting(true);
+                    setDismissed(true);
+                    setTimeout(() => { void restartForAppUpdate(pendingUpdateId); }, 350);
+                  }}
                   testID="app-update-restart"
                 >
                   <Text style={styles.primaryText}>Restart now</Text>

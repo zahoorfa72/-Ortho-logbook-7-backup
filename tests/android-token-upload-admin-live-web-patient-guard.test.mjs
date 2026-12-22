@@ -29,7 +29,7 @@ test("pills stack below header, short error label", () => {
 
 test("admin sees live users and Google not connected", () => {
   const u = read("frontend/app/user-management.tsx");
-  assert.match(u, /Live now:/);
+  assert.match(u, /Online now:/);
   assert.match(u, /Google not connected/);
   assert.match(read("frontend/src/utils/sync/supabase-local-sync.ts"), /registeredDeviceAt/);
   assert.match(read("supabase/migrations/20261221030000_ortho_device_google_status.sql"), /google_connected/);

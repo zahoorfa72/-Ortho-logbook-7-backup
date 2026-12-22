@@ -52,7 +52,7 @@ import {
   readPatientPhotoRow,
 } from "@/src/utils/storage/patient-image-archive";
 import { downloadPatientImageArchiveForPatient, ensurePatientImagePdfOnDrive } from "@/src/utils/storage/google-drive";
-import { getNoteImageLocalMap, recordNoteImageLocalMap } from "@/src/department/dept-store";
+import { getNoteImageIdentity, getNoteImageLocalMap, recordNoteImageLocalMap, separateNoteImagesForPatient } from "@/src/department/dept-store";
 import {
   currentImageUser,
   writeLocalPatientPhotos,
@@ -185,6 +185,13 @@ async function doImportPatientImagesFromDrive(
   initializeDatabase();
   const user = options.user || await currentImageUser();
   if (!user) throw new Error("Sign in before downloading patient images.");
+  // Note images only ever belong on the note page, for every user.
+  // Heal any copy older builds / a mixed Drive PDF put in patient
+  // photos BEFORE import reads photos/meta, on every path that imports
+  // (patient file, Edit Patient, sync-pass auto-download, merge before
+  // PDF upload) — not only when the patient file happens to open.
+  // The note copy itself is untouched (exact identity map kept).
+  try { separateNoteImagesForPatient(id); } catch {}
   const row = db.getFirstSync<any>(
     "SELECT id,name,mr_no,custom_data_json FROM patients WHERE id=? LIMIT 1", [id],
   );
@@ -411,6 +418,10 @@ async function doImportPatientImagesFromDrive(
     preserved.push(uri);
     if (metaId) recordNoteImageLocalMap(id, [{ id: metaId, uri }]);
   }
+  const noteIdentity = getNoteImageIdentity(id);
+  const noteRefIds = new Set(noteIdentity.refs.map((r) => r.id).filter(Boolean));
+  const noteRefHashes = new Set(
+    [...noteIdentity.refs, ...noteIdentity.deletedRefs].map((r) => r.hash).filter(Boolean));
   const importedUris: string[] = [];
   const importedSeen: { hash: string; metaId: string }[] = [];
   const presentHashes = new Map<string, string>();
@@ -423,6 +434,12 @@ async function doImportPatientImagesFromDrive(
   for (let index = legacyStartIndex; index < pages.length; index++) {
     if (excludePages.has(index)) continue; // intentionally deleted by owner/admin
     const entry = metaByIndex[index];
+    // A PDF page that IS a note image (exact meta id/hash identity)
+    // never imports into the main patient file, even if metadata order
+    // drifted so the heal above could not match the local copy. It
+    // stays on the note page only; the next PDF rebuild drops it.
+    if (entry && ((entry.id && noteRefIds.has(entry.id)) ||
+        (entry.hash && noteRefHashes.has(entry.hash)))) continue;
     if (entry && isDeletedImageMeta(entry)) continue; // intentional delete: never re-add, any mode
     if (entry && presentMetaIds.has(entry.id)) continue;
     if (options.mode === "auto" && !isAdminUser(user) && isTombstoned(local.expired, {
@@ -577,6 +594,11 @@ export async function uploadMergedPatientImagePdf(
   const merge = await mergeDriveImagesBeforePdfUpload(patientId, {
     excludePageIndexes: options.excludePageIndexes,
   });
+  // The rebuilt Drive PDF must contain patient pictures only: heal any
+  // note image the merge brought back out of patient photos first
+  // (note copy kept by exact identity), so the PDF itself heals and
+  // other users never download the note image into their main file.
+  try { separateNoteImagesForPatient(patientId); } catch {}
   try {
     return await ensurePatientImagePdfOnDrive(patientId, options.onProgress, {
       intentionalDeleteCount: options.intentionalDeleteCount,

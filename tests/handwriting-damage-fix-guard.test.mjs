@@ -14,7 +14,7 @@ const boxPx = (strokes) => {
 };
 
 test("version/runtime", () => {
-  assert.equal(app.expo.version, "1.6.35");
+  assert.equal(app.expo.version, "1.6.36");
   assert.equal(app.expo.runtimeVersion, "1.6.5");
 });
 

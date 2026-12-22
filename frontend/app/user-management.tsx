@@ -19,6 +19,7 @@ import {
 } from "@/src/auth/supabase-auth";
 import { approveOrthoWorkspaceInvitation, listOrthoDeviceStatus, listOrthoPendingInvitations, listOrthoWorkspaceMembers } from "@/src/utils/sync/supabase-sync";
 import { api } from "@/src/api/client";
+import { presenceLabel } from "@/src/utils/presence-logic";
 import { fontFamily, fontSize, makeStyles, radius, spacing, useTheme } from "@/src/theme";
 
 type User = {
@@ -49,6 +50,11 @@ export default function UserManagement() {
   const [resetPwd, setResetPwd] = useState("");
   const [resetPwd2, setResetPwd2] = useState("");
   const [cloudWorkspaceId, setCloudWorkspaceId] = useState("");
+  const [presenceNow, setPresenceNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setPresenceNow(Date.now()), 30_000);
+    return () => clearInterval(timer);
+  }, []);
 
   // The workspace id is stable for a signed-in admin. Resolve it once when
   // this screen opens; re-resolving it every 3 seconds meant a SecureStore
@@ -342,9 +348,9 @@ export default function UserManagement() {
           const byUser = new Map<string, (typeof devices)[number]>();
           for (const d of devices) if (!byUser.has(d.user_id)) byUser.set(d.user_id, d);
           const members = cloudMembersQuery.data || [];
-          const live = members.filter((m) => { const d = byUser.get(m.user_id); return d && Date.now() - Date.parse(d.last_seen_at) < 120_000; }).length;
+          const live = members.filter((m) => presenceLabel(byUser.get(m.user_id)?.last_seen_at, presenceNow).online).length;
           const noGoogle = members.filter((m) => { const d = byUser.get(m.user_id); return !d || d.google_connected !== true; }).length;
-          return members.length ? <Text style={styles.meta}>Live now: {live} · Google not connected: {noGoogle}</Text> : null;
+          return members.length ? <Text style={styles.meta}>Online now: {live} of {members.length} · Google not connected: {noGoogle}</Text> : null;
         })()}
         {!cloudWorkspaceId ? <Text style={styles.meta}>Connect the administrator cloud account (Settings → Connect Cloud Account) with the same email used for Supabase. After connecting, workspace members and pending invitations appear here. Create a local user below to invite their email to the cloud workspace.</Text> : null}
         {cloudMembersQuery.isLoading ? <Text style={styles.meta}>Loading cloud members…</Text> : null}
@@ -366,11 +372,11 @@ export default function UserManagement() {
               ) : null}
               {(() => {
                 const device = (deviceStatusQuery.data || []).find((d) => d.user_id === member.user_id);
-                const liveNow = device ? Date.now() - Date.parse(device.last_seen_at) < 120_000 : false;
+                const presence = presenceLabel(device?.last_seen_at, presenceNow);
                 return (
                   <>
-                    <View style={[styles.badge, { backgroundColor: liveNow ? colors.brandTertiary : colors.surfaceTertiary }]}>
-                      <Text style={[styles.badgeText, { color: liveNow ? colors.onBrandTertiary : colors.onSurface }]}>{liveNow ? "● Live now" : device ? "Last seen " + new Date(device.last_seen_at).toLocaleString() : "Not seen yet"}</Text>
+                    <View style={[styles.badge, { backgroundColor: presence.online ? colors.brandTertiary : colors.surfaceTertiary }]}>
+                      <Text style={[styles.badgeText, { color: presence.online ? colors.onBrandTertiary : colors.onSurface }]}>{presence.label}</Text>
                     </View>
                     <View style={[styles.badge, { backgroundColor: device?.google_connected ? colors.brandTertiary : colors.warning }]}>
                       <Text style={[styles.badgeText, { color: device?.google_connected ? colors.onBrandTertiary : colors.onWarning }]}>{device?.google_connected ? "Google connected" + (device.google_email ? " · " + device.google_email : "") : "Google not connected"}</Text>
@@ -583,6 +589,16 @@ export default function UserManagement() {
                       <Text style={[styles.badgeText, { color: colors.onWarning }]}>Disabled</Text>
                     </View>
                   ) : null}
+                  {(() => {
+                    const member = (cloudMembersQuery.data || []).find((m) => m.email.toLowerCase() === u.email.toLowerCase());
+                    const device = member ? (deviceStatusQuery.data || []).find((d) => d.user_id === member.user_id) : undefined;
+                    const presence = presenceLabel(device?.last_seen_at, presenceNow);
+                    return (
+                      <View style={[styles.badge, { backgroundColor: presence.online ? colors.brandTertiary : colors.surfaceTertiary }]}>
+                        <Text style={[styles.badgeText, { color: presence.online ? colors.onBrandTertiary : colors.onSurface }]}>{presence.label}</Text>
+                      </View>
+                    );
+                  })()}
                 </View>
               </View>
             </View>

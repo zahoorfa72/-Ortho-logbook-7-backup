@@ -31,7 +31,7 @@ import {
   attachPhotoToPatient, attachNoteImage, collectLocalNoteImages, backfillNoteImageRefs, separateNoteImagesForPatient, applyDeletedNoteImages, recordNoteImageLocalMap, recordNoteImageOwners, removeNoteImageLocalMap, removeNoteImageLocalMapByUri, getNoteImageOwners, dischargePatient, getDeptRecord, getPatientForDepartment,
   listDeptRecords, listDepartmentUsers, replyReview, requestReview, stopDosage,
   addVitals, addOrder, addTask, addOperation, completeDeptEntry,
-  addNotePage, deleteNotePage, deletePatientHistory, transferPatient, updateNotePage, userCanDelete, listUnifiedNotePages, getNoteImageLocalMap, getPatientImageMetaForPatient, type DeptRecord, type DeptUser,
+  addNotePage, deleteNotePage, deletePatientHistory, transferPatient, updateNotePage, userCanDelete, listUnifiedNotePages, getNoteImageLocalMap, getPatientImageMetaForPatient, filterNoteImagesFromPhotos, type DeptRecord, type DeptUser,
 } from "@/src/department/dept-store";
 import { QrView, qrHtmlTable, escapeHtmlText } from "@/src/department/qr-view";
 import { processEmailQueue } from "@/src/department/dept-email";
@@ -466,12 +466,12 @@ function Overview({ patient, admission, admissions, discharges, user, onChanged,
           })();
         }}
       />
-      {dedupeExactImageUris(patient.photos).length > 0 && (
+      {dedupeExactImageUris(filterNoteImagesFromPhotos(patient.id, patient.photos)).length > 0 && (
         <>
-          <Text style={styles.sectionTitle}>Patient pictures / reports ({dedupeExactImageUris(patient.photos).length})</Text>
+          <Text style={styles.sectionTitle}>Patient pictures / reports ({dedupeExactImageUris(filterNoteImagesFromPhotos(patient.id, patient.photos)).length})</Text>
           <ScrollView horizontal showsHorizontalScrollIndicator={false}>
             <View style={{ flexDirection: "row", gap: spacing.sm }}>
-              {dedupeExactImageUris(patient.photos).map((uri: string, i: number) => (
+              {dedupeExactImageUris(filterNoteImagesFromPhotos(patient.id, patient.photos)).map((uri: string, i: number) => (
                 <Pressable key={i} onPress={() => setViewerIndex(i)} testID={`file-photo-${i}`} accessibilityLabel={`Open image ${i + 1}, pinch to zoom`}>
                   <Image source={{ uri }} style={styles.photo} resizeMode="cover" />
                 </Pressable>
@@ -479,7 +479,7 @@ function Overview({ patient, admission, admissions, discharges, user, onChanged,
             </View>
           </ScrollView>
           <Text style={styles.meta}>Tap image: pinch zoom in/out, drag zoomed image, swipe between images. Pictures stay in the patient PDF on Drive, never inside backup files.</Text>
-          <ZoomableImageViewer images={dedupeExactImageUris(patient.photos)} index={viewerIndex} onIndex={setViewerIndex} onClose={() => setViewerIndex(null)} />
+          <ZoomableImageViewer images={dedupeExactImageUris(filterNoteImagesFromPhotos(patient.id, patient.photos))} index={viewerIndex} onIndex={setViewerIndex} onClose={() => setViewerIndex(null)} />
         </>
       )}
       {discharges.map((d: any) => (

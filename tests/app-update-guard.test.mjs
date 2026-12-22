@@ -113,7 +113,7 @@ test("in-app notification, only-changes download and restart are wired", () => {
   assert.match(PROMPT, /checkForAppUpdate\(false\)/);
   assert.match(SERVICE, /Updates\.checkForUpdateAsync\(\)/);
   assert.match(SERVICE, /Updates\.fetchUpdateAsync\(\)/);
-  assert.match(SERVICE, /Updates\.reloadAsync\(\)/);
+  assert.match(SERVICE, /Updates\.reloadAsync\(\{/);
   assert.match(SETTINGS, /settings-check-for-updates/);
   assert.match(SETTINGS, /Check for updates/);
   // No patient data / Supabase / auth involvement in the update path.
