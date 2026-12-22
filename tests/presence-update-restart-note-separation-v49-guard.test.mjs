@@ -225,3 +225,20 @@ test("PWA shortcut: manifest/icons, banner rules, Android prompt, iPhone steps",
   assert.match(banner, /testID="pwa-install-dismiss"/);
   assert.match(read("frontend/app/_layout.tsx"), /<PwaInstallBanner \/>/);
 });
+
+test("statistics + PDF for admin, doctor and staff (web+Android)", () => {
+  const layout = read("frontend/app/(tabs)/_layout.tsx");
+  const stats = read("frontend/app/(tabs)/stats.tsx");
+  // Stats tab not behind fullApp/admin gate on either tab bar.
+  assert.doesNotMatch(layout, /name="stats" options=\{\{ href: fullApp/);
+  assert.match(layout, /Statistics for every signed-in user: admin, doctor and staff/);
+  // Inventory/Stock/Procedures gates unchanged.
+  assert.match(layout, /name="inventory" options=\{\{ href: fullApp \? undefined : null/);
+  // Export/download/share buttons for any signed-in user, no admin PIN.
+  assert.match(stats, /\{user \? \(/);
+  assert.doesNotMatch(stats, /user\?\.role === "admin"/);
+  assert.doesNotMatch(stats, /hasAdminPin|PinPromptModal|Admin PIN required/);
+  assert.match(stats, /testID="stats-export-pdf"/);
+  assert.match(stats, /testID="stats-export-second-procedure-pdf"/);
+  assert.match(stats, /generateAndSharePdf/);
+});
