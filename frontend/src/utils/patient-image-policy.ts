@@ -723,7 +723,10 @@ export function resolveNotePageImages(input: {
   const meta = input.meta || [];
   const localMap = input.localMap || {};
   const out: string[] = [];
-  for (let i = 0; i < uris.length; i++) {
+  // Refs-only pages: sync/backup strip imageUris to []/nulls while
+  // imageRefs survive. Looping uris only hid downloaded note images
+  // from other users even though exact bytes were in the local map.
+  for (let i = 0; i < Math.max(uris.length, refs.length); i++) {
     const uri = typeof uris[i] === "string" ? String(uris[i]) : "";
     const ref = (refs[i] && typeof refs[i] === "object" ? refs[i] : {}) as any;
     const refId = clean(ref.id);

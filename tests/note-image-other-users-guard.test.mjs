@@ -7,7 +7,7 @@ const store = readFileSync("frontend/src/department/dept-store.ts", "utf8");
 const drive = readFileSync("frontend/src/utils/storage/google-drive.ts", "utf8");
 
 test("version/runtime", () => {
-  assert.equal(app.expo.version, "1.6.32");
+  assert.equal(app.expo.version, "1.6.33");
   assert.equal(app.expo.runtimeVersion, "1.6.5");
 });
 

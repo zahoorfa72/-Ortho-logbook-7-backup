@@ -61,6 +61,7 @@ export default function PatientFileScreen() {
   const [driveImageNotice, setDriveImageNotice] = useState("");
   const reload = useCallback(() => setRefresh((n) => n + 1), []);
   const imageAutoRunRef = useRef("");
+  const noteImageRetryRef = useRef(0);
   const [imageRun, setImageRun] = useState(0);
   useFocusEffect(useCallback(() => { reload(); }, [reload]));
   // Notes/reviews/labs synced from web or another phone must appear in an
@@ -141,8 +142,23 @@ export default function PatientFileScreen() {
           const inDrive = new Set(live.flatMap((e) => [e.id, e.hash].filter(Boolean)));
           const missing = collectLocalNoteImages(patientId).filter((e) =>
             !(e.id && inDrive.has(e.id)) && !(e.hash && inDrive.has(e.hash)));
-          if (missing.length) await uploadNoteImagesToDrive(patientId, missing).catch(() => {});
+          if (missing.length) await uploadNoteImagesToDrive(patientId, missing).catch((e: any) =>
+            toast("Note image is on this phone only. Drive upload waiting: " + String(e?.message || e), "info"));
           if ((live.length || dead.length) && !cancelled) reload();
+          // Note refs synced but bytes not in Drive yet (adder upload
+          // still pending / duplicate file not visible): do not burn
+          // the once-only run. Retry while this file stays open so
+          // the image appears in the note without reopening.
+          const localMapNow = getNoteImageLocalMap(patientId);
+          const deadKeys = new Set(dead.flatMap((e) => [e.id, e.hash].filter(Boolean)));
+          const uncovered = listUnifiedNotePages(patientId).some((page: any) =>
+            (Array.isArray(page.payload.imageRefs) ? page.payload.imageRefs : []).some((ref: any) =>
+              ref && (ref.id || ref.hash) && !deadKeys.has(ref.id) && !deadKeys.has(ref.hash) &&
+              !localMapNow[ref.id] && !localMapNow[ref.hash]));
+          if (uncovered && noteImageRetryRef.current < 8 && !cancelled) {
+            noteImageRetryRef.current += 1;
+            setTimeout(() => { imageAutoRunRef.current = ""; setImageRun((n) => n + 1); }, 20000);
+          } else if (!uncovered) noteImageRetryRef.current = 0;
         } catch {
           // Do not burn the once-only run on a Drive failure: next
           // focus/open retries, so other users' note images still arrive.

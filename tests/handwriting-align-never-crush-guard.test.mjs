@@ -24,7 +24,7 @@ const word = (x, y, w, h) => [[
 ]];
 
 test("version/runtime", () => {
-  assert.equal(app.expo.version, "1.6.32");
+  assert.equal(app.expo.version, "1.6.33");
   assert.equal(app.expo.runtimeVersion, "1.6.5");
 });
 

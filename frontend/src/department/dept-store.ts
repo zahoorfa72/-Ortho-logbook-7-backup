@@ -606,7 +606,9 @@ export function collectLocalNoteImages(patientId: string): { id: string; hash: s
     for (const page of listUnifiedNotePages(patientId)) {
       const uris: string[] = Array.isArray(page.payload.imageUris) ? page.payload.imageUris : [];
       const refs: any[] = Array.isArray(page.payload.imageRefs) ? page.payload.imageRefs : [];
-      uris.forEach((uri, i) => {
+      // Refs may outlive uris (sync/backup strip); iterate both.
+      Array.from({ length: Math.max(uris.length, refs.length) }).forEach((_, i) => {
+        const uri = uris[i] || "";
         const ref = refs[i] || {};
         const id = String(ref.id || ""), hash = String(ref.hash || "");
         if ((!id && !hash) || isDead(id, hash)) return;

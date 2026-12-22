@@ -2617,27 +2617,41 @@ export async function downloadPatientImageArchiveForPatient(
 function noteImagesFileName(patientId: string): string {
   return "Note Images - " + String(patientId || "").replace(/[^a-zA-Z0-9-]/g, "").slice(-24) + ".json";
 }
-async function findNoteImagesFile(patientId: string): Promise<any | null> {
+async function findNoteImagesFiles(patientId: string): Promise<any[]> {
   const name = noteImagesFileName(patientId);
   const q = encodeURIComponent("name = '" + escapeDriveQuery(name) + "' and trashed = false");
   const response = await driveRequest(DRIVE_API + "?q=" + q +
-    "&spaces=drive&pageSize=20&orderBy=modifiedTime%20desc&includeItemsFromAllDrives=true&supportsAllDrives=true&fields=files(id,name,mimeType,size,modifiedTime,parents,appProperties)");
+    "&spaces=drive&pageSize=50&orderBy=modifiedTime%20desc&includeItemsFromAllDrives=true&supportsAllDrives=true&fields=files(id,name,mimeType,size,modifiedTime,parents,appProperties)");
   const data = await response.json();
-  const files = (Array.isArray(data.files) ? data.files : []).filter((f: any) =>
+  return (Array.isArray(data.files) ? data.files : []).filter((f: any) =>
     f?.id && String(f.name || "") === name &&
     (!f.appProperties?.orthoPatientId || String(f.appProperties.orthoPatientId) === String(patientId).slice(0, 100)));
-  return files[0] || null;
 }
-export async function downloadNoteImagesFromDrive(patientId: string): Promise<NoteImageDriveEntry[]> {
-  const file = await findNoteImagesFile(patientId);
-  if (!file?.id) return [];
+async function downloadNoteImagesFile(fileId: string): Promise<NoteImageDriveEntry[]> {
   const token = await freshAccessToken(await accessToken());
   const response = await fetchWithTimeout(
-    DRIVE_API + "/" + encodeURIComponent(String(file.id)) + "?alt=media&supportsAllDrives=true",
+    DRIVE_API + "/" + encodeURIComponent(String(fileId)) + "?alt=media&supportsAllDrives=true",
     { headers: { Authorization: "Bearer " + token } }, 60000);
   if (!response.ok) throw new Error("Note images download failed (HTTP " + response.status + ").");
   const parsed = JSON.parse(await response.text());
   return mergeNoteImageDriveEntries([], Array.isArray(parsed?.entries) ? parsed.entries : []);
+}
+export async function downloadNoteImagesFromDrive(patientId: string): Promise<NoteImageDriveEntry[]> {
+  // Duplicate note-images files exist (each phone/folder heal could
+  // create one). Reading only the newest orphaned images stored in
+  // the others, so other users never saw them. Merge ALL duplicates;
+  // tombstones still win, exact id/hash only.
+  const files = await findNoteImagesFiles(patientId);
+  if (!files.length) return [];
+  let merged: NoteImageDriveEntry[] = [];
+  let lastError: any = null;
+  let readAny = false;
+  for (const file of files) {
+    try { merged = mergeNoteImageDriveEntries(merged, await downloadNoteImagesFile(String(file.id))); readAny = true; }
+    catch (e) { lastError = e; }
+  }
+  if (!readAny && lastError) throw lastError;
+  return merged;
 }
 async function noteImageDataUri(uri: string): Promise<string> {
   const value = String(uri || "");
@@ -2673,16 +2687,29 @@ export async function uploadNoteImagesToDrive(
     prepared.push({ ...entry, uri: undefined, dataUri } as NoteImageDriveEntry);
   }
   if (!prepared.length) throw new Error("Note image bytes could not be read on this phone.");
-  const existingFile = await findNoteImagesFile(patientId).catch(() => null);
-  const existing = existingFile ? await downloadNoteImagesFromDrive(patientId).catch(() => []) : [];
+  // Merge every duplicate first. If existing entries cannot be read,
+  // abort instead of overwriting the file with only this phone's
+  // entries (that erased other users' note images).
+  const existingFiles = await findNoteImagesFiles(patientId);
+  const existing = existingFiles.length ? await downloadNoteImagesFromDrive(patientId) : [];
   const merged = mergeNoteImageDriveEntries(existing, prepared);
-  const folder = await getOrCreatePatientImagePdfFolder();
   const text = JSON.stringify({ version: 1, patientId, entries: merged });
-  await uploadContent(text, existingFile?.id ? String(existingFile.id) : undefined, undefined,
-    noteImagesFileName(patientId),
-    { parents: existingFile?.id ? undefined : [String(folder.id)],
-      appProperties: { orthoPatientId: String(patientId).slice(0, 100), orthoKind: "note-images" } });
-  return merged;
+  const appProperties = { orthoPatientId: String(patientId).slice(0, 100), orthoKind: "note-images" };
+  let lastError: any = null;
+  // Write the full merged set into an existing file this account can
+  // modify; a read-only shared duplicate must not block the upload.
+  for (const file of existingFiles) {
+    try {
+      await uploadContent(text, String(file.id), undefined, noteImagesFileName(patientId), { appProperties });
+      return merged;
+    } catch (e) { lastError = e; }
+  }
+  try {
+    const folder = await getOrCreatePatientImagePdfFolder();
+    await uploadContent(text, undefined, undefined, noteImagesFileName(patientId),
+      { parents: [String(folder.id)], appProperties });
+    return merged;
+  } catch (e) { throw lastError || e; }
 }
 
 async function uploadContent(backupText: string, existingId?: string, onProgress?: (stage: string) => void, fileName: string = BACKUP_NAME, extraMetadata?: Record<string, any>) {
