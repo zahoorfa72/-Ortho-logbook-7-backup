@@ -13,6 +13,9 @@ import {
 import {
   pillInForbiddenZone, pillsOverlap, resolvePillPosition, safePillDefaults,
 } from "../frontend/src/components/pill-position-logic.ts";
+import {
+  installBannerText, installPlatform, isStandaloneDisplay, shouldShowInstallBanner,
+} from "../frontend/src/components/pwa-install-logic.ts";
 
 const read = (p) => readFileSync(p, "utf8");
 const app = JSON.parse(read("frontend/app.json"));
@@ -186,4 +189,39 @@ test("PDF badge: auto retry, tap manual retry, clears only confirmed", () => {
   assert.match(idx, /The badge stays until Drive confirms\./);
   assert.match(drive, /locallyPendingPdfArchives/);
   assert.match(drive, /driveSourceStamp \|\| ""\) !== String\(archive\.sourceStamp/);
+});
+
+test("PWA shortcut: manifest/icons, banner rules, Android prompt, iPhone steps", () => {
+  const manifest = JSON.parse(read("frontend/public/manifest.json"));
+  assert.equal(manifest.display, "standalone");
+  assert.equal(manifest.short_name, "Ortho Logbook");
+  assert.ok(manifest.icons.every((i) => i.src.endsWith(".png")));
+  assert.ok(manifest.icons.some((i) => i.sizes === "512x512" && i.purpose === "maskable"));
+  const html = read("frontend/app/+html.tsx");
+  assert.match(html, /rel="manifest" href="manifest\.json"/);
+  assert.match(html, /apple-mobile-web-app-capable/);
+  assert.match(html, /apple-touch-icon" sizes="512x512" href="assets\/assets\/images\/icon\.[a-f0-9]+\.png"/);
+  assert.equal(installPlatform("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0) Safari"), "ios");
+  assert.equal(installPlatform("Mozilla/5.0 (Linux; Android 14) Chrome"), "android");
+  assert.equal(installPlatform("Mozilla/5.0 (Windows NT 10.0) Chrome"), "other");
+  assert.equal(isStandaloneDisplay({ displayModeStandalone: true }), true);
+  assert.equal(isStandaloneDisplay({ navigatorStandalone: true }), true);
+  // Show only not-added phones; hide installed/standalone/dismissed.
+  assert.equal(shouldShowInstallBanner({ platform: "ios", standalone: false, dismissed: false, installed: false }), true);
+  assert.equal(shouldShowInstallBanner({ platform: "android", standalone: false, dismissed: false, installed: false }), true);
+  assert.equal(shouldShowInstallBanner({ platform: "android", standalone: true, dismissed: false, installed: false }), false);
+  assert.equal(shouldShowInstallBanner({ platform: "ios", standalone: false, dismissed: true, installed: false }), false);
+  assert.equal(shouldShowInstallBanner({ platform: "ios", standalone: false, dismissed: false, installed: true }), false);
+  assert.equal(shouldShowInstallBanner({ platform: "other", standalone: false, dismissed: false, installed: false }), false);
+  assert.match(installBannerText("ios", false).body, /Share.*Add to Home Screen/);
+  assert.equal(installBannerText("android", true).button, "Add");
+  const banner = read("frontend/src/components/pwa-install-banner.tsx");
+  assert.match(banner, /beforeinstallprompt/);
+  assert.match(banner, /promptRef\.current\.prompt\(\)/);
+  assert.match(banner, /appinstalled/);
+  assert.match(banner, /ortho_pwa_install_dismissed_v1/);
+  assert.match(banner, /localStorage\.setItem\(DISMISS_KEY, "1"\)/);
+  assert.match(banner, /testID="pwa-install-add"/);
+  assert.match(banner, /testID="pwa-install-dismiss"/);
+  assert.match(read("frontend/app/_layout.tsx"), /<PwaInstallBanner \/>/);
 });
