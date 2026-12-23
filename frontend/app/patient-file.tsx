@@ -41,6 +41,7 @@ import {
 } from "@/src/utils/storage/patient-image-download";
 import { getConnectedGoogleAccount, downloadNoteImagesFromDrive, uploadNoteImagesToDrive } from "@/src/utils/storage/google-drive";
 import { queueDriveBackupForTable } from "@/src/utils/storage/drive-auto-backup";
+import { PdfUploadBadge } from "@/src/components/PdfUploadBadge";
 import { canDeleteImage, dedupeExactImageUris, noteImageContentHash, resolveNotePageImages } from "@/src/utils/patient-image-policy";
 import { onOrthoSyncApplied, queueOrthoRecordSync } from "@/src/utils/sync/supabase-local-sync";
 
@@ -298,6 +299,7 @@ export default function PatientFileScreen() {
             {admission ? ` · ${admission.payload.ward || ""} ${admission.payload.bed ? `Bed ${admission.payload.bed}` : ""}` : " · Not admitted"}
           </Text>
           <Text style={styles.meta}>{patient.diagnosis || patient.procedure}</Text>
+          <View style={{ marginTop: 4 }}><PdfUploadBadge patientId={patientId} /></View>
           {operationNoteUndone({ role: deptUser.role, procedure: patient.procedure, operations: data.operations, notePages: data.notePages, legacyPostOp: data.admissions.map((a: DeptRecord) => String(a.payload.postOp || "")).join(" ") }) && (
             <Text testID="operation-note-undone-badge" style={{ alignSelf: "flex-start", marginTop: 4, paddingHorizontal: 8, paddingVertical: 3, borderRadius: 10, overflow: "hidden", backgroundColor: "#FDE8E8", color: "#B3261E", fontSize: 12, fontWeight: "700" }}>Operation note undone</Text>
           )}

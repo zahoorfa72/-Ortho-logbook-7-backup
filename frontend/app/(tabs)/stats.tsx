@@ -111,7 +111,7 @@ export default function StatsScreen() {
             <View style={styles.heroTopRow}>
               <Text style={styles.heroLabel}>Statistics</Text>
               {user ? (
-                <View style={{ flexDirection: "row", gap: spacing.xs }}>
+                <View style={{ flexDirection: "row", gap: spacing.xs, flexWrap: "wrap", justifyContent: "flex-end", flexShrink: 1 }}>
                 <Pressable
                   testID="stats-export-pdf"
                   onPress={() => requestExport(false)}

@@ -1461,10 +1461,10 @@ export default function Logbook() {
           // Keep the visible patient list responsive on lower-memory Android
           // phones. The default render window can mount many expensive lab
           // result cards at once; smaller batches reduce JS/UI thread stalls.
-          initialNumToRender={6}
-          maxToRenderPerBatch={5}
-          updateCellsBatchingPeriod={40}
-          windowSize={7}
+          initialNumToRender={5}
+          maxToRenderPerBatch={4}
+          updateCellsBatchingPeriod={50}
+          windowSize={5}
           removeClippedSubviews={true}
           onEndReached={() => {
             if (hasNextPage && !isFetchingNextPage) void fetchNextPage();
@@ -1567,7 +1567,7 @@ export default function Logbook() {
                   <Pressable
                     testID={`pdf-not-uploaded-${item.id}`}
                     accessibilityRole="button"
-                    accessibilityLabel="PDF not uploaded to Drive. Tap to retry upload."
+                    accessibilityLabel="PDF not uploaded or modified on Drive. Tap to retry upload."
                     disabled={pdfRetryingIds.has(String(item.id))}
                     onPress={(event: any) => {
                       event?.stopPropagation?.();
@@ -1577,7 +1577,7 @@ export default function Logbook() {
                   >
                     <Ionicons name="cloud-upload-outline" size={12} color="#B3261E" />
                     <Text style={{ color: "#B3261E", fontFamily: fontFamily.semibold, fontSize: fontSize.xs }}>
-                      {pdfRetryingIds.has(String(item.id)) ? "Uploading PDF…" : "PDF not uploaded to Drive · tap to retry"}
+                      {pdfRetryingIds.has(String(item.id)) ? "Uploading PDF…" : "PDF not uploaded/modified on Drive · tap to retry"}
                     </Text>
                   </Pressable>
                 ) : null}

@@ -675,7 +675,15 @@ export async function generateAndSharePdf(html: string, fileNameHint: string): P
     await printHtmlWeb(html);
     return;
   }
-  const { uri } = await Print.printToFileAsync({ html, base64: false });
+  let uri = "";
+  try {
+    uri = (await Print.printToFileAsync({ html, base64: false })).uri;
+  } catch (fileError: any) {
+    // Older Android phones can fail printToFileAsync; the system print
+    // dialog still lets the user save/share the same PDF.
+    try { await Print.printAsync({ html }); return; }
+    catch { throw new Error("Could not create PDF on this phone. " + String(fileError?.message || fileError || "")); }
+  }
   let shareFailure: unknown = null;
   try {
     const canShare = await Sharing.isAvailableAsync();

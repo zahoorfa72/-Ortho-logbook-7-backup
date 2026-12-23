@@ -459,7 +459,7 @@ export default function Inventory() {
           <EmptyState icon="cloud-offline-outline" title="Local database error" subtitle="Pull to reload the local inventory." />
         </View>
       ) : (
-        <FlatList
+        <FlatList initialNumToRender={8} maxToRenderPerBatch={6} updateCellsBatchingPeriod={50} windowSize={5} removeClippedSubviews={true}
           ref={listRef}
           data={list}
           keyExtractor={(i) => i.id}
@@ -554,7 +554,7 @@ export default function Inventory() {
           <View style={[styles.modalCard, { paddingBottom: insets.bottom + spacing.lg, maxHeight: "75%" }]}>
             <View style={styles.modalHandle} />
             <Text style={styles.modalTitle}>Choose Category</Text>
-            <FlatList
+            <FlatList initialNumToRender={8} maxToRenderPerBatch={6} updateCellsBatchingPeriod={50} windowSize={5} removeClippedSubviews={true}
               data={categories}
               keyExtractor={(item) => String(item.id)}
               ListEmptyComponent={<Text style={{ color: colors.muted, paddingVertical: spacing.lg }}>No categories found. Add a category first.</Text>}
@@ -684,7 +684,7 @@ function HistoryModal({ item, onClose }: { item: InventoryItem | null; onClose: 
         <View style={styles.modalCard}>
           <Text style={styles.modalTitle}>Item History</Text>
           <Text style={styles.historyName}>{item.name}</Text>
-          <FlatList
+          <FlatList initialNumToRender={8} maxToRenderPerBatch={6} updateCellsBatchingPeriod={50} windowSize={5} removeClippedSubviews={true}
             data={data}
             keyExtractor={(x: any) => String(x.kind || "movement") + ":" + String(x.id)}
             renderItem={({ item: h }: any) => (

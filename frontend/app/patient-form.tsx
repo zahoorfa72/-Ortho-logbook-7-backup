@@ -33,6 +33,7 @@ import { PrimaryButton } from "@/src/components/PrimaryButton";
 import { Segmented } from "@/src/components/Segmented";
 import { useToast } from "@/src/components/toast";
 import { ZoomableImageViewer } from "@/src/components/ZoomableImageViewer";
+import { PdfUploadBadge } from "@/src/components/PdfUploadBadge";
 import { uniqueTempName } from "@/src/utils/unique-temp-name";
 import { formatInventoryLabel } from "@/src/utils/inventory-label";
 import { removeDuplicateProcedureAliases } from "@/src/utils/procedure-names";
@@ -2456,6 +2457,7 @@ export default function PatientForm() {
           </View>
         ) : null}
         <Text style={styles.section}>Patient photos</Text>
+        {isEdit && id ? <View style={{ marginBottom: spacing.sm }}><PdfUploadBadge patientId={String(id)} /></View> : null}
         <Text style={styles.hint}>Any user can add images to any patient. You can delete only images you added; an administrator can delete any image.</Text>
         {user && !isAdminUser(user) ? (
           <Text style={styles.hint} testID="image-expiry-note">

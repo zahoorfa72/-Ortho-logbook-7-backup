@@ -1543,7 +1543,7 @@ function runPatientImageMaintenance() {
   void (async () => {
     try { await runPatientImageExpiryCleanup(); } catch {}
     try {
-      const imported = await autoDownloadMissingPatientImages(25);
+      const imported = await autoDownloadMissingPatientImages(10);
       if (imported > 0) {
         queryClient.invalidateQueries({ queryKey: ["patients"] });
         queryClient.invalidateQueries({ queryKey: ["patients-paged"] });

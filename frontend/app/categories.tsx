@@ -182,7 +182,7 @@ export default function InventoryCategories() {
       ) : q.isError ? (
         <View style={styles.center}><Text style={styles.emptyTitle}>Could not load categories.</Text></View>
       ) : (
-        <FlatList
+        <FlatList initialNumToRender={8} maxToRenderPerBatch={6} updateCellsBatchingPeriod={50} windowSize={5} removeClippedSubviews={true}
           data={list}
           keyExtractor={x => x.id}
           contentContainerStyle={{ padding: spacing.lg, paddingBottom: insets.bottom + spacing.xl, flexGrow: 1 }}
