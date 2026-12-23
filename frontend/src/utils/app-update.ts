@@ -175,10 +175,19 @@ export async function checkForAppUpdate(manual = false): Promise<AppUpdateState>
         if (action === "download") return downloadAndRestart(manual);
         return state;
       }
+      // Never claim "latest" when the native layer rejected the
+      // server update (e.g. it black-screened once and anti-bricking
+      // marked that update ID failed on this phone: the 1.6.23 stuck
+      // phone). Surface the real reason so a screenshot names it; a
+      // freshly published update ID is not failed-marked and applies.
+      const reason = String((result as any).reason || "");
+      const rejected = reason && reason !== "noUpdateAvailableOnServer";
       const next: AppUpdateState = {
-        phase: "up-to-date",
+        phase: rejected ? "error" : "up-to-date",
         availableUpdateId: null,
-        message: `You already have the latest published update (${currentVersionLabel()}).`,
+        message: rejected
+          ? `Update found but this phone rejected it (${reason}). Tap Try again to retry; if it stays, close the app fully and open it again, then screenshot this line. (${currentVersionLabel()})`
+          : `You already have the latest published update (${currentVersionLabel()}).`,
       };
       setState(next);
       return next;
@@ -265,9 +274,9 @@ async function downloadAndRestart(manual: boolean): Promise<AppUpdateState> {
         return next;
       }
       const next: AppUpdateState = {
-        phase: "ready",
+        phase: "restart-failed",
         availableUpdateId: targetId,
-        message: `Update downloaded but could not apply automatically after ${MAX_AUTO_RESTART_ATTEMPTS} tries. Tap Restart now, or close the app fully and open it again.`,
+        message: `Restart failed: update downloaded but could not apply automatically after ${MAX_AUTO_RESTART_ATTEMPTS} tries. Tap Retry restart, or close the app fully and open it again.`,
       };
       setState(next);
       return next;
@@ -310,7 +319,18 @@ export async function maybeAutoRestartPendingUpdate(
     automaticEnabled: await getAutomaticUpdatesEnabled(),
     manual: false,
   });
-  if (action !== "restart") return false;
+  if (action !== "restart") {
+    // Automatic restarts exhausted: surface Retry restart instead of
+    // silently leaving the phone on the old version.
+    if (attempts >= MAX_AUTO_RESTART_ATTEMPTS) {
+      setState({
+        phase: "restart-failed",
+        availableUpdateId: pendingUpdateId,
+        message: `Restart failed: update downloaded but could not apply automatically after ${MAX_AUTO_RESTART_ATTEMPTS} tries. Tap Retry restart, or close the app fully and open it again.`,
+      });
+    }
+    return false;
+  }
   setState({
     phase: "ready",
     availableUpdateId: pendingUpdateId,
@@ -377,9 +397,9 @@ export async function restartForAppUpdate(
       if (!manual && previousAttempts >= MAX_AUTO_RESTART_ATTEMPTS) {
         restartInFlight = false;
         setState({
-          phase: "ready",
+          phase: "restart-failed",
           availableUpdateId: targetId,
-          message: `Update downloaded but could not apply automatically after ${MAX_AUTO_RESTART_ATTEMPTS} tries. Tap Restart now, or close the app fully and open it again.`,
+          message: `Restart failed: update downloaded but could not apply automatically after ${MAX_AUTO_RESTART_ATTEMPTS} tries. Tap Retry restart, or close the app fully and open it again.`,
         });
         return;
       }
@@ -401,6 +421,19 @@ export async function restartForAppUpdate(
     message: "Update downloaded. Restarting app to apply it…",
   });
   await new Promise((resolve) => setTimeout(resolve, 700));
+  // Watchdog: if this JS is still alive 8s after the reload started,
+  // the restart did not finish (hung/black screen). Surface an explicit
+  // Retry restart option instead of leaving no way to retry. A
+  // successful reload replaces this JS, so the timer never fires.
+  setTimeout(() => {
+    if (state.phase !== "restarting") return;
+    restartInFlight = false;
+    setState({
+      phase: "restart-failed",
+      availableUpdateId: targetId || state.availableUpdateId,
+      message: "Restart failed: the app did not restart. Tap Retry restart, or close the app fully and open it again; the downloaded update applies then, no second download.",
+    });
+  }, 8000);
   try {
     // Light reload screen with spinner, never the black screen: the
     // default reload surface + the still-open prompt Modal left a black
@@ -422,10 +455,21 @@ export async function restartForAppUpdate(
   } catch (error: any) {
     restartInFlight = false;
     setState({
-      phase: "ready",
+      phase: "restart-failed",
       availableUpdateId: targetId || state.availableUpdateId,
-      message: "Restart could not finish: " + String(error?.message || error || "unknown error") +
-        ". Close the app fully and open it again; the downloaded update applies then, no second download.",
+      message: "Restart failed: " + String(error?.message || error || "unknown error") +
+        ". Tap Retry restart, or close the app fully and open it again; the downloaded update applies then, no second download.",
     });
   }
+}
+
+/** Explicit retry after a failed restart/check (prompt + Settings).
+ * Restart-failed retries the restart of the already-downloaded update
+ * (no second download); any other failure retries check+download. */
+export async function retryAppUpdate(): Promise<void> {
+  if (state.phase === "restart-failed") {
+    await restartForAppUpdate(state.availableUpdateId, true);
+    return;
+  }
+  await downloadAppUpdate();
 }

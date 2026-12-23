@@ -8,6 +8,7 @@ import {
   downloadAppUpdate,
   maybeAutoRestartPendingUpdate,
   restartForAppUpdate,
+  retryAppUpdate,
   subscribeAppUpdate,
   type AppUpdateState,
 } from "@/src/utils/app-update";
@@ -75,18 +76,22 @@ export function AppUpdatePrompt() {
     // the Modal hides even though the update is still pending, or the
     // reload happens with the Modal window open (black screen).
     phase: update.phase === "restarting" ? "restarting"
-      : pendingReady && update.phase !== "error" ? "ready" : update.phase,
+      : pendingReady && update.phase !== "error" && update.phase !== "restart-failed"
+        ? "ready" : update.phase,
     availableUpdateId: pendingUpdateId,
     runningUpdateId: currentlyRunning?.updateId || null,
     now: Date.now(),
   });
-  const errorKey = update.phase === "error" ? `${update.availableUpdateId}:${update.message}` : null;
+  const errorKey = update.phase === "error" || update.phase === "restart-failed"
+    ? `${update.phase}:${update.availableUpdateId}:${update.message}` : null;
   const visible = update.phase !== "restarting" && decision !== "hide" && errorKey !== errorClosedFor &&
     (pendingReady || update.phase === "available" || update.phase === "downloading" ||
-      update.phase === "ready" || update.phase === "error");
+      update.phase === "ready" || update.phase === "error" ||
+      update.phase === "restart-failed");
   if (!visible) return null;
 
-  const ready = pendingReady || update.phase === "ready";
+  const restartFailed = update.phase === "restart-failed";
+  const ready = !restartFailed && (pendingReady || update.phase === "ready");
   const downloading = update.phase === "downloading";
   const percent = progressPercent(downloadProgress);
 
@@ -95,10 +100,10 @@ export function AppUpdatePrompt() {
       <View style={styles.backdrop}>
         <View style={styles.card} testID="app-update-prompt">
           <Text style={styles.title}>
-            {ready ? "Update ready" : "New update available"}
+            {restartFailed ? "Restart failed" : ready ? "Update ready" : "New update available"}
           </Text>
           <Text style={styles.body}>
-            {update.phase === "error" && update.message
+            {(update.phase === "error" || restartFailed) && update.message
               ? update.message
               : ready
                 ? (update.message ||
@@ -111,7 +116,7 @@ export function AppUpdatePrompt() {
             <ActivityIndicator color={colors.brandPrimary} style={{ marginVertical: spacing.md }} />
           ) : null}
           <View style={styles.actions}>
-            {update.phase === "error" ? (
+            {update.phase === "error" || restartFailed ? (
               <>
                 <Pressable
                   style={styles.secondaryBtn}
@@ -122,10 +127,10 @@ export function AppUpdatePrompt() {
                 </Pressable>
                 <Pressable
                   style={styles.primaryBtn}
-                  onPress={() => void downloadAppUpdate()}
-                  testID="app-update-retry"
+                  onPress={() => void retryAppUpdate()}
+                  testID={restartFailed ? "app-update-retry-restart" : "app-update-retry"}
                 >
-                  <Text style={styles.primaryText}>Try again</Text>
+                  <Text style={styles.primaryText}>{restartFailed ? "Retry restart" : "Try again"}</Text>
                 </Pressable>
               </>
             ) : ready ? (

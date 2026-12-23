@@ -13,6 +13,7 @@ export type AppUpdatePhase =
   | "downloading"
   | "ready"
   | "restarting"
+  | "restart-failed"
   | "up-to-date"
   | "unavailable"
   | "error";
@@ -83,6 +84,11 @@ export function decidePrompt(input: {
   // left the dark/black screen on every update (2026-12-23 screenshot).
   if (input.phase === "restarting") return "hide";
   if (input.phase === "ready") return "restart";
+  // A failed restart / failed check MUST surface with a retry option
+  // (2026-12-23 user: "if restart failed then it must retry option").
+  // Before this, "error" fell through to "hide", so the prompt's
+  // "Try again" button could never appear at all.
+  if (input.phase === "restart-failed" || input.phase === "error") return "show";
   if (input.phase !== "available" && input.phase !== "downloading") return "hide";
   return "show";
 }

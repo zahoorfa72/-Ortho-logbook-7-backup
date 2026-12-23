@@ -170,7 +170,15 @@ function DatabaseBootstrap({ children }: { children: React.ReactNode }) {
       </View>
     );
   }
-  if (!ready) return <View style={{ flex: 1, backgroundColor: Appearance.getColorScheme() === "dark" ? "#121614" : "#F9F8F6" }} />;
+  // Never a silent blank/black boot screen: a hang here during an OTA
+  // restart made the phone mark the new update as failed-launch and
+  // roll back to the embedded bundle, then report "latest" forever.
+  if (!ready) return (
+    <View style={{ flex: 1, backgroundColor: "#F9F8F6", alignItems: "center", justifyContent: "center", padding: 24 }}>
+      <Text style={{ fontSize: 18, fontWeight: "700", color: "#2F5D46", textAlign: "center" }}>Ortho Logbook</Text>
+      <Text style={{ fontSize: 14, color: "#5B6B62", textAlign: "center", marginTop: 8 }}>Opening… please wait, do not close the app.</Text>
+    </View>
+  );
   return <>{children}</>;
 }
 
