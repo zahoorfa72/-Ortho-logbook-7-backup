@@ -300,7 +300,8 @@ export function initializeDatabase(options?: { skipInventoryReset?: boolean }) {
     // Startup must be strictly non-destructive. User-created inventory and
     // categories are persistent local data and must never be seeded, cleaned,
     // or deleted during an app update.
-    ensureInventoryCategoryLinks();
+    // ensureInventoryCategoryLinks runs in deferred repair (1.6.56 rescue:
+    // no inventory scans during first launch of a new APK/OTA bundle).
     // Definitive fresh Stock portal cutover. Stock reads only stock_receipts.
     // Never import, copy, or display records from the old Implant Portal or legacy receipt table.
     const stockPortalFreshStart=db.getFirstSync<any>("SELECT value FROM app_meta WHERE key=? LIMIT 1",[STOCK_PORTAL_FRESH_START_MARKER]);
@@ -352,11 +353,10 @@ export function initializeDatabase(options?: { skipInventoryReset?: boolean }) {
     if (!options?.skipInventoryReset) applyHoldInventoryResetOnce();
     // Run after schema/category setup and any one-time seed handling so the same
     // repair also covers newly restored inventory snapshots.
-    mergeDuplicateInventoryRowsOnce();
     initializeOrthoSyncOutbox();
-    try { mergeDuplicateInventoryVariants(); } catch {}
-    try { recoverMissingStockReceiptsFromMovements(); } catch {}
-    try { backfillReceiveStockIntoInventory(); } catch {}
+    // Heavy duplicate/receipt scans deferred to repairDatabaseData
+    // (45s native after open) in 1.6.56: synchronous scans over this
+    // phone's preserved data during first launch are a crash suspect.
   } finally {
     // A throw anywhere in the migration pass used to strand the flag at "1":
     // the change listener then dropped every later patient/inventory edit,
@@ -874,6 +874,10 @@ export function repairDatabaseData() {
       db.runSync("UPDATE users SET disabled=CASE WHEN COALESCE(disabled,0)>0 THEN 1 ELSE 0 END WHERE COALESCE(disabled,-1)<>CASE WHEN COALESCE(disabled,0)>0 THEN 1 ELSE 0 END");
       ensureInventoryCategoryLinks();
     });
+    try { mergeDuplicateInventoryRowsOnce(); } catch {}
+    try { mergeDuplicateInventoryVariants(); } catch {}
+    try { recoverMissingStockReceiptsFromMovements(); } catch {}
+    try { backfillReceiveStockIntoInventory(); } catch {}
     return true;
   } catch (e) {
     console.error("[database] repairDatabaseData failed:", e);

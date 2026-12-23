@@ -175,9 +175,9 @@ test("service auto-downloads and auto-restarts; manual forces and reports real e
   assert.match(SETTINGS, /setUpdateStatus\(result\.message/);
 });
 
-test("version 1.6.53, runtime stays pinned 1.6.5 for the stuck phone", () => {
-  assert.equal(APP_JSON.expo.version, "1.6.55");
+test("version 1.6.56, runtime stays pinned 1.6.5 for the stuck phone", () => {
+  assert.equal(APP_JSON.expo.version, "1.6.56");
   assert.equal(APP_JSON.expo.runtimeVersion, "1.6.5");
-  assert.equal(APP_JSON.expo.android.versionCode, 83);
+  assert.equal(APP_JSON.expo.android.versionCode, 84);
   assert.equal(APP_JSON.expo.updates.requestHeaders["expo-channel-name"], "production");
 });

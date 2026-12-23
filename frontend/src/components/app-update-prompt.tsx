@@ -1,4 +1,3 @@
-import * as Updates from "expo-updates";
 import { useEffect, useRef, useState } from "react";
 import { ActivityIndicator, AppState, Modal, Platform, Pressable, Text, View } from "react-native";
 
@@ -30,7 +29,12 @@ export function AppUpdatePrompt() {
   if (Platform.OS === "web") return null; // web reloads to latest; no OTA prompt
   const styles = useStyles();
   const { colors } = useTheme();
-  const { downloadProgress, isUpdatePending, downloadedUpdate, currentlyRunning } = Updates.useUpdates();
+  // Rescue 1.6.56: no native updates hook on startup. The new APK
+  // (embedded 1.6.55, carried-over pending/failed OTA state) opened and
+  // immediately closed; the native hook reading that carried state at
+  // first render is a prime suspect. The service state below drives the
+  // prompt instead; native ON_LOAD still downloads OTA updates.
+  const downloadProgress: number | undefined = undefined;
   const [update, setUpdate] = useState<AppUpdateState>({
     phase: "idle",
     availableUpdateId: null,
@@ -44,7 +48,7 @@ export function AppUpdatePrompt() {
   useEffect(() => {
     const timer = setTimeout(() => {
       void checkForAppUpdate(false);
-    }, 1500);
+    }, 8000);
     const subscription = AppState.addEventListener("change", (next) => {
       if (next === "active") void checkForAppUpdate(false);
     });
@@ -54,12 +58,8 @@ export function AppUpdatePrompt() {
     };
   }, []);
 
-  const pendingUpdateId = downloadedUpdate?.updateId || update.availableUpdateId || null;
-  // Downloaded update is the one already running: stale pending state,
-  // never ask for a second restart for the same update.
-  const stalePending = !!pendingUpdateId && !!currentlyRunning?.updateId &&
-    pendingUpdateId === currentlyRunning.updateId;
-  const pendingReady = isUpdatePending && !stalePending;
+  const pendingUpdateId = update.availableUpdateId || null;
+  const pendingReady = update.phase === "ready";
 
   // Update downloaded in an earlier session (native ON_LOAD check, or a
   // restart that did not apply): finish it with one automatic restart
@@ -79,7 +79,7 @@ export function AppUpdatePrompt() {
       : pendingReady && update.phase !== "error" && update.phase !== "restart-failed"
         ? "ready" : update.phase,
     availableUpdateId: pendingUpdateId,
-    runningUpdateId: currentlyRunning?.updateId || null,
+    runningUpdateId: null,
     now: Date.now(),
   });
   const errorKey = update.phase === "error" || update.phase === "restart-failed"
