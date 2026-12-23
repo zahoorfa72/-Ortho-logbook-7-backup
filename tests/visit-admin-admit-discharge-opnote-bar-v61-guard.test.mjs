@@ -8,4 +8,4 @@ test("visit notify admin only",()=>{assert.match(store,/Doctor visit[\s\S]{0,200
 test("admit discharge doctors",()=>{assert.ok(store.includes('category: "admission",\n    audience: { type: "all_doctors" }'));assert.ok(store.includes('category: "discharge",\n    audience: { type: "all_doctors" }'));});
 test("opnote bar once day",()=>{assert.ok(bar.includes("ortho.opnote-bar-day"));assert.ok(idx.includes("opnote-mobile-bar"));assert.ok(idx.includes("operationNoteBarDueToday"));});
 test("admin one tap done count",()=>{assert.ok(idx.includes("done all ({operationNoteUndoneIds.size})"));assert.ok(dept.includes("one tap"));assert.ok(!dept.includes('"Mark all operation notes done?",'));});
-test("version",()=>{assert.equal(app.expo.version,"1.6.49");assert.equal(app.expo.runtimeVersion,"1.6.5");});
+test("version",()=>{assert.equal(app.expo.version,"1.6.50");assert.equal(app.expo.runtimeVersion,"1.6.5");});
