@@ -60,7 +60,7 @@ export default function StatsScreen() {
     return `/stats?scope=${isMonthly ? "monthly" : "yearly"}&year=${year}${isMonthly ? `&month=${month}` : ""}`;
   }, [isCustom, isMonthly, year, month, fromDate, toDate]);
 
-  const { data, isLoading } = useQuery<Stats>({
+  const { data, isLoading, isError, error, refetch } = useQuery<Stats>({
     queryKey: ["stats", scope, year, month, fromDate, toDate],
     queryFn: () => api.get<Stats>(statsUrl),
   });
@@ -208,7 +208,9 @@ export default function StatsScreen() {
           )}
 
           <Text style={styles.section}>Procedure Breakdown</Text>
-          {isLoading ? (
+          {isError ? (
+            <EmptyState icon="alert-circle-outline" title="Statistics could not load" subtitle={String((error as any)?.message || error || "Tap to retry.")} />
+          ) : isLoading ? (
             <ActivityIndicator color={colors.brandPrimary} style={{ marginTop: spacing.xl }} />
           ) : !data?.procedures.length ? (
             <EmptyState icon="stats-chart-outline" title="Not enough data yet" subtitle="Log patients to see stats." />

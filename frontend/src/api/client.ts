@@ -1341,13 +1341,22 @@ export const api = {
       const params = new URLSearchParams(path.split("?")[1] || "");
       const year = Number(params.get("year"));
       const month = Number(params.get("month"));
-      const me = await currentUserRow();
-      const scope = me?.role === "admin" ? "" : " AND created_by=?";
-      const scopeArgs = me?.role === "admin" ? [] : [me?.id];
-      const rows = month
-        ? db.getAllSync<any>(`SELECT * FROM patients WHERE date LIKE ?${scope}`, [`${year}-${String(month).padStart(2, "0")}-%`, ...scopeArgs])
+      const from = String(params.get("from") || "").trim();
+      const to = String(params.get("to") || "").trim();
+      // Department statistics for EVERY role (admin, doctor, staff),
+      // web and Android. The old query filtered non-admins to
+      // created_by = own id, so a doctor/staff whose patients were
+      // entered by Zahoor saw 0 / "Not enough data yet" even with
+      // 646 records in the logbook (2026-12-23).
+      const rows = from || to
+        ? db.getAllSync<any>(
+            "SELECT * FROM patients WHERE substr(date,1,10) >= ? AND substr(date,1,10) <= ?",
+            [from || "0000-01-01", to || "9999-12-31"],
+          )
+        : month
+        ? db.getAllSync<any>("SELECT * FROM patients WHERE substr(date,1,7) = ?", [`${year}-${String(month).padStart(2, "0")}`])
         : year
-        ? db.getAllSync<any>(`SELECT * FROM patients WHERE date LIKE ?${scope}`, [`${year}-%`, ...scopeArgs])
+        ? db.getAllSync<any>("SELECT * FROM patients WHERE substr(date,1,4) = ?", [String(year)])
         : await listPatients();
       const counts: Record<string, number> = {};
       const countsII: Record<string, number> = {};
