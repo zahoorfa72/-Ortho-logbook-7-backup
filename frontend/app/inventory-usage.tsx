@@ -186,7 +186,7 @@ export default function InventoryUsage() {
           <View style={styles.summaryCard}><Text style={styles.summaryValue}>{summary.low}</Text><Text style={styles.summaryLabel}>Low</Text></View>
         </View>
         {usageQuery.isLoading ? <View style={styles.center}><ActivityIndicator size="large" color={colors.brandPrimary} /></View> : usageQuery.isError ? <View style={styles.center}><Text style={styles.title}>Could not load usage data.</Text></View> : (
-          <FlatList data={usageQuery.data || []} keyExtractor={x => x.id} refreshControl={<RefreshControl refreshing={usageQuery.isRefetching} onRefresh={usageQuery.refetch} />}
+          <FlatList initialNumToRender={8} maxToRenderPerBatch={6} updateCellsBatchingPeriod={50} windowSize={5} removeClippedSubviews={true} data={usageQuery.data || []} keyExtractor={x => x.id} refreshControl={<RefreshControl refreshing={usageQuery.isRefetching} onRefresh={usageQuery.refetch} />}
             contentContainerStyle={{ padding: spacing.lg, paddingBottom: insets.bottom + spacing.xl, flexGrow: 1 }}
             ListEmptyComponent={<View style={styles.empty}><Ionicons name="analytics-outline" size={48} color={colors.muted} /><Text style={styles.emptyTitle}>No usage in this period</Text><Text style={styles.emptyText}>Inventory usage will appear here after items are used in patient records.</Text></View>}
             renderItem={({item,index}) => <View style={styles.row}>
@@ -200,7 +200,7 @@ export default function InventoryUsage() {
         <>
           <View style={styles.requirementNote}><Text style={styles.noteText}>Calculated from patient implant usage for the selected calendar year, with a 10% buffer. Every size is listed separately. You can edit each quantity; minimum is 3.</Text></View>
           {requirementsQuery.isLoading ? <View style={styles.center}><ActivityIndicator size="large" color={colors.brandPrimary} /></View> : requirementsQuery.isError ? <View style={styles.center}><Text style={styles.title}>Could not load yearly requirements.</Text></View> : (
-            <FlatList data={requirementsQuery.data || []} keyExtractor={x=>x.id} refreshControl={<RefreshControl refreshing={requirementsQuery.isRefetching} onRefresh={requirementsQuery.refetch}/>}
+            <FlatList initialNumToRender={8} maxToRenderPerBatch={6} updateCellsBatchingPeriod={50} windowSize={5} removeClippedSubviews={true} data={requirementsQuery.data || []} keyExtractor={x=>x.id} refreshControl={<RefreshControl refreshing={requirementsQuery.isRefetching} onRefresh={requirementsQuery.refetch}/>}
               contentContainerStyle={{padding:spacing.lg,paddingBottom:insets.bottom+spacing.xl,flexGrow:1}}
               ListEmptyComponent={<View style={styles.empty}><Ionicons name="clipboard-outline" size={48} color={colors.muted}/><Text style={styles.emptyTitle}>No inventory items found</Text></View>}
               renderItem={({item}) => {

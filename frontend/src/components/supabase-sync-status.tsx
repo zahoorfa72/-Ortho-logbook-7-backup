@@ -111,11 +111,11 @@ export function SupabaseSyncStatus() {
     const statusTimer = setInterval(() => {
       if (AppState.currentState !== "active") return;
       void refresh().catch(error => console.warn("[supabase-status] local status refresh deferred:", error));
-    }, 30_000);
+    }, 60_000);
     const connectionTimer = setInterval(() => {
       if (AppState.currentState !== "active") return;
       void checkConnection();
-    }, 60_000);
+    }, 120_000);
     const subscription = AppState.addEventListener("change", state => {
       if (state === "active") {
         void refresh().catch(error => console.warn("[supabase-status] local status refresh deferred:", error));

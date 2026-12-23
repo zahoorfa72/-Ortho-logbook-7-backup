@@ -790,7 +790,7 @@ function StockHistoryModal({ item, onClose }: { item: any | null; onClose: () =>
         <View style={styles.modalCard}>
           <Text style={styles.modalTitle}>Item History</Text>
           <Text style={styles.historyName}>{String(item.category || "Inventory item")}{item.size ? " · " + item.size : ""}</Text>
-          <FlatList
+          <FlatList initialNumToRender={8} maxToRenderPerBatch={6} updateCellsBatchingPeriod={50} windowSize={5} removeClippedSubviews={true}
             data={data}
             keyExtractor={(x: any) => String(x.kind || "movement") + ":" + String(x.id)}
             renderItem={({ item: h }: any) => (

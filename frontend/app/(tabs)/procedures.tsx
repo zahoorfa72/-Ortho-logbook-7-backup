@@ -88,7 +88,7 @@ export default function Procedures() {
           <EmptyState icon="cloud-offline-outline" title="Failed to load" subtitle="Pull to retry." />
         </View>
       ) : (
-        <FlatList
+        <FlatList initialNumToRender={8} maxToRenderPerBatch={6} updateCellsBatchingPeriod={50} windowSize={5} removeClippedSubviews={true}
           data={data}
           keyExtractor={(i) => i.id}
           contentContainerStyle={{ padding: spacing.lg, paddingBottom: bottomChrome + spacing.xl, flexGrow: 1 }}
