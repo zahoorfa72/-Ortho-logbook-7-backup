@@ -262,7 +262,9 @@ export function todayIso(now: Date = new Date()): string {
 // User requirement 2026-12-16: "Doctor get notified by email and also in
 // the app". In-app alert is the notification record itself; email is a
 // queued job inside that record's payload (Drive-backed-up, synced), sent
-// by the Supabase Edge Function notify-doctor-email via Brevo (no domain needed). No patient
+// through the Gmail API from the connected clinic Google account — the
+// same Gmail path as the low-stock alert email, no Brevo/Supabase secret.
+// No patient
 // pictures ever go in email; only the minimum text a doctor needs to act.
 
 export type EmailPrefs = Record<NotificationCategory, boolean>;
@@ -371,7 +373,7 @@ export function applyEmailAttempt(
 export function emailStatusLabel(jobs: EmailJob[] | null | undefined): string {
   if (!jobs || !jobs.length) return "In-app alert only (email off for this doctor)";
   if (jobs.every((j) => j.status === "sent")) return "Email sent";
-  if (jobs.some((j) => j.status === "setup_needed")) return "Email failed - check setup";
+  if (jobs.some((j) => j.status === "setup_needed")) return "Email pending - connect clinic Google Gmail";
   if (jobs.some((j) => j.status === "failed")) return "Email failed - will retry";
   return "Email pending";
 }

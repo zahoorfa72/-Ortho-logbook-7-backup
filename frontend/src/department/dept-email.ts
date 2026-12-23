@@ -1,42 +1,49 @@
 // Doctor email notification sender (client queue).
 //
-// Review save never blocks on email: notify() queues email jobs inside the
-// notification record (synced + Drive-backed-up). This module drains the
-// queue through the Supabase Edge Function `notify-doctor-email`, which
-// holds the Brevo key as a server secret — no key in the app or repo.
-// Until that function/secrets are set up, jobs stay "setup_needed" and the
-// in-app alert still works; retry runs on foreground and after each send.
-import { supabase, ORTHO_SUPABASE_CONFIGURED } from "@/src/lib/supabase";
+// Review / undone-operation-note save never blocks on email: notify()
+// queues email jobs inside the notification record (synced + Drive
+// backed up). This module drains the queue through the Gmail API from
+// the connected Google account — the exact same Gmail path the
+// low-stock alert email already uses (sendGmailApiMessage), so the
+// clinic Google set up for low-stock email is the sender and no
+// Brevo / Supabase secret is needed. In-app alert always works;
+// retry runs on foreground (Logbook / Dept open) and after each send.
+//
+// Who sends: a review email is sent by the sender's device; the
+// system undone-note digest is sent only by an admin device, because
+// that is where the clinic Google + Gmail permission (low-stock
+// setup) lives — a doctor opening the app first creates the digest,
+// the email goes out when admin next opens the app. Automatic drain
+// never pops a Google chooser/consent on app open: with no Google
+// connected, or consent cancelled in the last day, jobs stay pending
+// untouched until the clinic Google is connected / test email tapped.
 import { applyEmailAttempt, buildDoctorEmail, type EmailJob } from "@/src/department/dept-logic";
 import {
   listDeptRecords, updateDeptRecordPayload, type DeptUser,
 } from "@/src/department/dept-store";
+import {
+  getConnectedGoogleAccount, gmailConsentDeclinedRecently,
+  hasGmailSendScopeGranted, restoreGoogleAccountSilently,
+  sendGmailApiMessage,
+} from "@/src/utils/storage/google-drive";
 
 let draining = false;
 
-async function invokeEmail(body: Record<string, any>): Promise<{ ok: boolean; setupNeeded?: boolean; error?: string }> {
-  if (!ORTHO_SUPABASE_CONFIGURED) return { ok: false, setupNeeded: true, error: "Cloud not configured in this build." };
+async function invokeEmail(body: {
+  to: string; toName?: string; subject: string; text: string;
+}): Promise<{ ok: boolean; setupNeeded?: boolean; error?: string }> {
   try {
-    const { data, error } = await supabase.functions.invoke("notify-doctor-email", { body });
-    if (error) {
-      const message = String((error as any)?.message || error);
-      let serverError = "";
-      try {
-        const ctx = (error as any)?.context;
-        if (ctx?.json) serverError = String((await ctx.json())?.error || "");
-      } catch {}
-      const text = `${message} ${serverError}`;
-      const setupNeeded = /not found|404|setup|not configured|BREVO|RESEND|EMAIL_FROM/i.test(text);
-      return { ok: false, setupNeeded, error: serverError || message };
-    }
-    if (data?.ok) return { ok: true };
-    return { ok: false, setupNeeded: data?.code === "setup_needed", error: String(data?.error || "Email could not be sent.") };
+    await sendGmailApiMessage({ to: body.to, subject: body.subject, text: body.text });
+    return { ok: true };
   } catch (e: any) {
-    return { ok: false, error: String(e?.message || "Network error while sending email.") };
+    const error = String(e?.message || "Gmail could not send the email.");
+    const setupNeeded = /permission was not granted|not connected|access token|consent/i.test(error);
+    return { ok: false, setupNeeded, error };
   }
 }
 
-/** Send every pending/failed email job this phone created. Safe to call often. */
+/** Send every pending/failed email job this device is responsible for.
+ * Safe to call often; never shows a Google popup on app open. */
 export async function processEmailQueue(user: DeptUser): Promise<{ sent: number; pending: number }> {
   if (draining) return { sent: 0, pending: 0 };
   draining = true;
@@ -44,14 +51,39 @@ export async function processEmailQueue(user: DeptUser): Promise<{ sent: number;
   let pending = 0;
   try {
     const mine = user.email.trim().toLowerCase();
+    const isAdmin = String(user.role || "").trim().toLowerCase() === "admin";
+    // Collect this device's unsent jobs first, so Google is only
+    // touched when there is real email to send.
+    const work: { record: ReturnType<typeof listDeptRecords>[number]; jobs: EmailJob[] }[] = [];
     for (const record of listDeptRecords("notification")) {
       const jobs: EmailJob[] = Array.isArray(record.payload.emailJobs) ? record.payload.emailJobs : [];
       if (!jobs.some((j) => j.status !== "sent")) continue;
-      // Only the sender phone sends, so two phones never duplicate email;
-      // the idempotency key also protects against retry duplicates.
+      // Only the sender phone sends a review email, so two phones
+      // never duplicate it. The system undone-note digest is sent by
+      // an admin device only (clinic Gmail / low-stock setup there);
+      // on a doctor device it stays pending for admin, never prompts.
       const sender = String(record.payload.senderEmail || "").toLowerCase();
-      if (record.payload.systemReminder !== true &&
-          String(sender || record.createdByEmail || "").toLowerCase() !== mine) continue;
+      const mineToSend = record.payload.systemReminder === true
+        ? isAdmin
+        : String(sender || record.createdByEmail || "").toLowerCase() === mine;
+      if (!mineToSend) { pending += jobs.filter((j) => j.status !== "sent").length; continue; }
+      work.push({ record, jobs });
+    }
+    if (!work.length) return { sent, pending };
+    // No Google connected on this device: leave every job pending
+    // exactly as-is. Opening the app must never launch the Google
+    // account chooser just to retry email.
+    const connected = getConnectedGoogleAccount() || await restoreGoogleAccountSilently();
+    if (!connected) {
+      return { sent, pending: pending + work.reduce((n, w) => n + w.jobs.filter((j) => j.status !== "sent").length, 0) };
+    }
+    // Gmail permission not granted yet and consent was cancelled
+    // recently: do not re-prompt on every open. The explicit
+    // "Send test email to me" tap (admin) grants it once.
+    if (!hasGmailSendScopeGranted() && await gmailConsentDeclinedRecently()) {
+      return { sent, pending: pending + work.reduce((n, w) => n + w.jobs.filter((j) => j.status !== "sent").length, 0) };
+    }
+    for (const { record, jobs } of work) {
       const ctx = record.payload.emailContext || {};
       const email = buildDoctorEmail({
         category: record.payload.category || "review",
@@ -69,8 +101,6 @@ export async function processEmailQueue(user: DeptUser): Promise<{ sent: number;
         const result = await invokeEmail({
           to: job.email, toName: job.name,
           subject: email.subject, text: email.text,
-          category: record.payload.category || "review",
-          idempotencyKey: job.idempotencyKey,
         });
         const updated = applyEmailAttempt(job, { ...result, at: new Date().toISOString() });
         if (updated.status === "sent") sent += 1; else pending += 1;
@@ -84,20 +114,22 @@ export async function processEmailQueue(user: DeptUser): Promise<{ sent: number;
   return { sent, pending };
 }
 
-/** Admin test email to own login email; clear setup result for the UI. */
+/** Admin test email to own login email, sent via the same Gmail API
+ * as low-stock email; this explicit tap may ask Gmail permission once. */
 export async function sendTestDoctorEmail(user: DeptUser): Promise<{ ok: boolean; message: string }> {
   const result = await invokeEmail({
-    test: true,
     to: user.email.trim().toLowerCase(),
     toName: user.name,
     subject: "[Ortho Department] Test email notification",
-    text: `Assalam-o-Alaikum ${user.name},\n\nThis is a test. Doctor email notifications are working: review requests will reach the selected doctor by email and in the app (Dept tab → Alerts).\n\nOrthopaedic Department`,
-    category: "review",
-    idempotencyKey: `ortho-test-${user.email.trim().toLowerCase()}-${Date.now()}`,
+    text: `Assalam-o-Alaikum ${user.name},\n\nThis is a test. Doctor email notifications are working: review requests and undone operation note reminders will reach doctors by email (sent from the connected clinic Google account, same Gmail as low-stock alerts) and in the app (Dept tab → Alerts).\n\nOrthopaedic Department`,
   });
-  if (result.ok) return { ok: true, message: `Test email sent to ${user.email}. Check inbox/spam.` };
+  if (result.ok) {
+    // Permission is granted now: drain any queued undone/review email.
+    void processEmailQueue(user).catch(() => {});
+    return { ok: true, message: `Test email sent to ${user.email} via Gmail. Check inbox/spam.` };
+  }
   if (result.setupNeeded) {
-    return { ok: false, message: "Email setup needed: deploy notify-doctor-email function and add BREVO_API_KEY + EMAIL_FROM secrets in Supabase. In-app alerts still work." };
+    return { ok: false, message: `Gmail setup needed on this device: connect the clinic Google account (same as low-stock email) in Settings and allow Gmail sending once, then tap test again. In-app alerts still work. (${result.error || "not granted"})` };
   }
   return { ok: false, message: `Test email failed: ${result.error || "unknown error"}` };
 }
