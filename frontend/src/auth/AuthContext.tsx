@@ -18,6 +18,7 @@ type AuthState = {
   verifySignupOtp: (name: string, email: string, password: string, token: string, requestId: string) => Promise<void>;
   sendPasswordResetOtp: (email: string) => Promise<void>;
   resetPasswordWithOtp: (email: string, token: string, newPassword: string) => Promise<void>;
+  changePassword: (currentPassword: string, newPassword: string) => Promise<void>;
   logout: () => Promise<void>;
 };
 const AuthContext = createContext<AuthState | undefined>(undefined);
@@ -326,7 +327,41 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     db.runSync("UPDATE users SET password_hash=? WHERE id=?",[salt+":"+hash,r.id]);
   };
 
+  // Change password with the EXISTING password only — no email
+  // verification / OTP. The signed-in user proves the current password
+  // against this device's saved hash; the cloud password is updated too
+  // when a Supabase session for the same account is present, so the new
+  // password works on web and Android. Offline: local password changes
+  // now and cloud sign-in re-links on next online login.
+  const changePassword = async (currentPassword: string, newPassword: string) => {
+    if (!user) throw new Error("Sign in first, then change your password.");
+    if (newPassword.length < 6) throw new Error("New password must be at least 6 characters.");
+    if (newPassword === currentPassword) throw new Error("New password is the same as the existing password.");
+    initializeDatabase();
+    const r = db.getFirstSync<any>("SELECT id,email,password_hash FROM users WHERE id=? AND disabled=0 LIMIT 1", [user.id]);
+    if (!r) throw new Error("Account not found on this device.");
+    const sep = String(r.password_hash || "").indexOf(":");
+    if (sep <= 0) throw new Error("Invalid account password data.");
+    const hash = await hashPassword(currentPassword, String(r.password_hash).slice(0, sep));
+    if (hash !== String(r.password_hash).slice(sep + 1)) throw new Error("Existing password is wrong.");
+    if (ORTHO_SUPABASE_CONFIGURED) {
+      try {
+        const { data } = await supabase.auth.getSession();
+        const sessionEmail = String(data.session?.user?.email || "").trim().toLowerCase();
+        if (sessionEmail && sessionEmail === String(r.email || "").trim().toLowerCase()) {
+          const { error } = await supabase.auth.updateUser({ password: newPassword });
+          if (error && !isNetworkFailure(error)) throw new Error(error.message);
+        }
+      } catch (error) {
+        if (!isNetworkFailure(error)) throw error;
+      }
+    }
+    const salt = id();
+    const newHash = await hashPassword(newPassword, salt);
+    db.runSync("UPDATE users SET password_hash=? WHERE id=?", [salt + ":" + newHash, r.id]);
+  };
+
   const logout = async () => { await logoutOrthoCloudSession(); await storage.secureRemove(CURRENT_USER_KEY); setUser(null); queryClient.clear(); };
-  return <AuthContext.Provider value={{user,initializing,login,signup,checkAdminSignupApproval,sendSignupOtp,resendSignupOtp,verifySignupOtp,sendPasswordResetOtp,resetPasswordWithOtp,logout}}>{children}</AuthContext.Provider>;
+  return <AuthContext.Provider value={{user,initializing,login,signup,checkAdminSignupApproval,sendSignupOtp,resendSignupOtp,verifySignupOtp,sendPasswordResetOtp,resetPasswordWithOtp,changePassword,logout}}>{children}</AuthContext.Provider>;
 }
 export function useAuth(){ const ctx=useContext(AuthContext); if(!ctx) throw new Error("useAuth must be used within AuthProvider"); return ctx; }

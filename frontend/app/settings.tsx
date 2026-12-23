@@ -3,6 +3,8 @@ export const ErrorBoundary = RouteErrorBoundary;
 import { router } from "expo-router";
 import { useEffect, useState } from "react";
 import { DeviceEventEmitter, Pressable, ScrollView, Text, View, Switch } from "react-native";
+import { Field } from "@/src/components/Field";
+import { PrimaryButton } from "@/src/components/PrimaryButton";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import Ionicons from "@react-native-vector-icons/ionicons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -31,7 +33,7 @@ export default function SettingsScreen() {
   const styles = useStyles();
   const { colors, branding, scheme, themePreference, setThemePreference } = useTheme();
   const insets = useSafeAreaInsets();
-  const { user } = useAuth();
+  const { user, changePassword } = useAuth();
   const toast = useToast();
   const [pinSet, setPinSet] = useState(false);
   const [labOcrEnabled, setLabOcrEnabled] = useState(false);
@@ -40,6 +42,35 @@ export default function SettingsScreen() {
   const [updateBusy, setUpdateBusy] = useState(false);
   const [automaticUpdates, setAutomaticUpdates] = useState(true);
   const [googleEmail, setGoogleEmail] = useState<string | null>(null);
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [passwordBusy, setPasswordBusy] = useState(false);
+  const onChangePassword = async () => {
+    if (passwordBusy) return;
+    if (!currentPassword || !newPassword) { toast("Enter existing password and new password.", "error"); return; }
+    if (newPassword !== confirmPassword) { toast("New password and confirm password do not match.", "error"); return; }
+    setPasswordBusy(true);
+    try {
+      await changePassword(currentPassword, newPassword);
+      setCurrentPassword(""); setNewPassword(""); setConfirmPassword("");
+      toast("Password changed. Use the new password next login.", "success");
+    } catch (e: any) {
+      toast(e?.message || "Password change failed.", "error");
+    } finally { setPasswordBusy(false); }
+  };
+  const changePasswordCard = (
+    <View style={[styles.row, { marginBottom: spacing.md, alignItems: "stretch" }]} testID="settings-change-password">
+      <View style={{ flex: 1 }}>
+        <Text style={styles.rowLabel}>Change password</Text>
+        <Text style={[styles.rowSub, { marginBottom: spacing.md }]}>Existing password only — no email verification. Tap the eye to show password.</Text>
+        <Field label="Existing password" testID="settings-current-password" value={currentPassword} onChangeText={setCurrentPassword} placeholder="Your existing password" secureTextEntry autoCapitalize="none" />
+        <Field label="New password" testID="settings-new-password" value={newPassword} onChangeText={setNewPassword} placeholder="At least 6 characters" secureTextEntry autoCapitalize="none" />
+        <Field label="Confirm new password" testID="settings-confirm-password" value={confirmPassword} onChangeText={setConfirmPassword} placeholder="Type new password again" secureTextEntry autoCapitalize="none" />
+        <PrimaryButton title="Change password" testID="settings-change-password-button" onPress={() => void onChangePassword()} loading={passwordBusy} />
+      </View>
+    </View>
+  );
 
   const onCheckForUpdates = async () => {
     if (updateBusy) return;
@@ -205,6 +236,7 @@ export default function SettingsScreen() {
           {automaticUpdatesRow}
           {updateRow}
           {googleRow}
+          {changePasswordCard}
           {reportRow}
           <Text style={[styles.rowSub, { marginTop: spacing.md, textAlign: "center" }]}>
             Clinic options — Branding, User Management, Trash, Sync & Backup
@@ -294,6 +326,7 @@ export default function SettingsScreen() {
         {automaticUpdatesRow}
         {updateRow}
         {googleRow}
+        {changePasswordCard}
 
         {rows.map((r) => (
           <Pressable

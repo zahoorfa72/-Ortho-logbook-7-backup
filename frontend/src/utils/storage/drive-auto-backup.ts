@@ -467,8 +467,22 @@ export function startAutomaticDriveBackup() {
       // queue instead.
     });
   } catch {}
+  // Web: after a click-gesture Google token renewal, immediately retry
+  // pending PDFs/backup instead of waiting for the next timer/reconnect.
+  let tokenRenewedHandler: (() => void) | null = null;
+  try {
+    const w: any = globalThis as any;
+    if (w.addEventListener) {
+      tokenRenewedHandler = () => {
+        void retryPendingPatientImagePdfUploads().catch(() => undefined);
+        if (pendingTables.size) scheduleBackup();
+      };
+      w.addEventListener("ortho-google-token-renewed", tokenRenewedHandler);
+    }
+  } catch {}
   return () => {
     disposed = true;
+    try { if (tokenRenewedHandler) (globalThis as any).removeEventListener?.("ortho-google-token-renewed", tokenRenewedHandler); } catch {}
     unregisterRefresh();
     if (timer) clearTimeout(timer);
     clearInterval(patientPdfRetryTimer);
