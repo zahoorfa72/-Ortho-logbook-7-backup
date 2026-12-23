@@ -17,7 +17,10 @@ import {
   checkForAppUpdate,
   currentVersionLabel,
   getAutomaticUpdatesEnabled,
+  retryAppUpdate,
   setAutomaticUpdatesEnabled,
+  subscribeAppUpdate,
+  type AppUpdateState,
 } from "@/src/utils/app-update";
 import {
   getConnectedGoogleAccount,
@@ -39,6 +42,7 @@ export default function SettingsScreen() {
   const [labWarningsEnabled, setLabWarningsEnabled] = useState(true);
   const [updateStatus, setUpdateStatus] = useState("");
   const [updateBusy, setUpdateBusy] = useState(false);
+  const [updatePhase, setUpdatePhase] = useState<AppUpdateState["phase"]>("idle");
   const [automaticUpdates, setAutomaticUpdates] = useState(true);
   const [googleEmail, setGoogleEmail] = useState<string | null>(null);
   const [currentPassword, setCurrentPassword] = useState("");
@@ -120,6 +124,37 @@ export default function SettingsScreen() {
       </View>
     </View>
   );
+
+  // Failed restart/check keeps an explicit retry option in Settings
+  // even after the prompt is closed (2026-12-23 user request).
+  useEffect(() => subscribeAppUpdate((next) => {
+    setUpdatePhase(next.phase);
+    if ((next.phase === "error" || next.phase === "restart-failed") && next.message) {
+      setUpdateStatus(next.message);
+    }
+  }), []);
+  const updateRetryRow = updatePhase === "error" || updatePhase === "restart-failed" ? (
+    <Pressable
+      onPress={() => void retryAppUpdate()}
+      style={[styles.row, { marginTop: spacing.sm }]}
+      testID="settings-update-retry"
+    >
+      <View style={styles.rowIcon}>
+        <Ionicons name="refresh-outline" size={20} color={colors.brandPrimary} />
+      </View>
+      <View style={{ flex: 1 }}>
+        <Text style={styles.rowLabel}>
+          {updatePhase === "restart-failed" ? "Retry restart" : "Try update again"}
+        </Text>
+        <Text style={styles.rowSub}>
+          {updatePhase === "restart-failed"
+            ? "Restart failed. Tap to retry restarting into the downloaded update."
+            : "Update check/download failed. Tap to try again."}
+        </Text>
+      </View>
+      <Ionicons name="chevron-forward" size={20} color={colors.muted} />
+    </Pressable>
+  ) : null;
 
   const updateRow = (
     <Pressable
@@ -243,6 +278,7 @@ export default function SettingsScreen() {
           {appearanceCard}
           {automaticUpdatesRow}
           {updateRow}
+      {updateRetryRow}
           {googleRow}
           {changePasswordCard}
           {notificationsRow}
@@ -335,6 +371,7 @@ export default function SettingsScreen() {
 
         {automaticUpdatesRow}
         {updateRow}
+      {updateRetryRow}
         {googleRow}
         {notificationsRow}
         {changePasswordCard}

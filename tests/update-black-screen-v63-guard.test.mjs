@@ -57,8 +57,8 @@ test("service hides Modal and waits for unmount before every reload", () => {
   assert.match(restartFn, /spinner: \{ enabled: true/);
 });
 
-test("version 1.6.50, runtime stays pinned 1.6.5", () => {
-  assert.equal(APP_JSON.expo.version, "1.6.50");
+test("version 1.6.52, runtime stays pinned 1.6.5", () => {
+  assert.equal(APP_JSON.expo.version, "1.6.52");
   assert.equal(APP_JSON.expo.runtimeVersion, "1.6.5");
-  assert.equal(APP_JSON.expo.android.versionCode, 78);
+  assert.equal(APP_JSON.expo.android.versionCode, 80);
 });
