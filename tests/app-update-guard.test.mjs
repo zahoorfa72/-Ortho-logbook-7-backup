@@ -24,6 +24,7 @@ function loadLogic() {
   const js = LOGIC
     .replace(/export type AppUpdatePhase =[\s\S]*?;\n/, "")
     .replace(/export type UpdatePromptDecision =[^;]*;\n/, "")
+    .replace(/export type AutoUpdateAction =[^;]*;\n/, "")
     .replace(/export type AppUpdateErrorKind =[\s\S]*?;\n/, "")
     .replace(/export type AppUpdateErrorInput = \{[\s\S]*?\};\n/, "")
     .replace(/export type AppUpdateErrorClassification = \{[^}]*\};\n/, "")
@@ -34,21 +35,27 @@ function loadLogic() {
     .replace(/: number \| null/g, "")
     .replace(/: number/g, "")
     .replace(/: boolean/g, "")
-    .replace(/input: \{[\s\S]*?\}/, "input")
+    .replace(/input: \{[\s\S]*?\}/g, "input")
     .replace(/: UpdatePromptDecision/g, "")
+    .replace(/: AutoUpdateAction/g, "")
     .replace(/export /g, "");
   return new Function(
-    `${js}; return { isSnoozed, shouldAutoCheck, decidePrompt, progressPercent, UPDATE_SNOOZE_MS };`,
+    `${js}; return { shouldAutoCheck, decidePrompt, decideAutoUpdateAction, progressPercent, MAX_AUTO_RESTART_ATTEMPTS };`,
   )();
 }
 
-test("snooze hides the same update for a day, not a newer one", () => {
-  const { isSnoozed, UPDATE_SNOOZE_MS } = loadLogic();
+test("no snooze: an old Later can never hide an available update", () => {
+  const { decidePrompt, decideAutoUpdateAction } = loadLogic();
   const now = 1_000_000_000_000;
-  assert.equal(isSnoozed("u1", now - 1000, "u1", now), true);
-  assert.equal(isSnoozed("u1", now - UPDATE_SNOOZE_MS - 1, "u1", now), false);
-  assert.equal(isSnoozed("u1", now - 1000, "u2", now), false);
-  assert.equal(isSnoozed(null, null, "u1", now), false);
+  // Stuck 1.6.23 phone: snoozed an hour ago, still shows + downloads.
+  assert.equal(
+    decidePrompt({ phase: "available", availableUpdateId: "u1", snoozedUpdateId: "u1", snoozedAt: now - 3600_000, now }),
+    "show",
+  );
+  assert.equal(
+    decideAutoUpdateAction({ phase: "available", availableUpdateId: "u1", runningUpdateId: "u0", restartAttempts: 0, automaticEnabled: true, manual: false }),
+    "download",
+  );
 });
 
 test("automatic checks are throttled, first check always runs", () => {
@@ -60,7 +67,7 @@ test("automatic checks are throttled, first check always runs", () => {
   assert.equal(shouldAutoCheck(now - 7 * 60 * 60 * 1000, now), true);
 });
 
-test("prompt decision: available shows, snoozed hides, downloaded restarts", () => {
+test("prompt decision: available shows, downloaded restarts", () => {
   const { decidePrompt } = loadLogic();
   const now = 1_000_000_000_000;
   assert.equal(decidePrompt({ phase: "available", availableUpdateId: "u1", now }), "show");
@@ -72,7 +79,7 @@ test("prompt decision: available shows, snoozed hides, downloaded restarts", () 
       snoozedAt: now - 1000,
       now,
     }),
-    "hide",
+    "show",
   );
   assert.equal(decidePrompt({ phase: "ready", now }), "restart");
   assert.equal(decidePrompt({ phase: "idle", now }), "hide");

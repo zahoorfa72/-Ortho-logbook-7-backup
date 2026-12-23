@@ -16,23 +16,20 @@ export type AppUpdatePhase =
   | "unavailable"
   | "error";
 
-export const UPDATE_SNOOZE_MS = 24 * 60 * 60 * 1000;
 // Launch/foreground checks must actually run when the app opens: the old
 // 6-hour throttle (stamped even on failure) meant a newly published update
 // showed nothing on open for hours. Only debounce rapid foreground flips.
 export const UPDATE_CHECK_INTERVAL_MS = 60 * 1000;
 
-/** True when the user tapped "Later" for this exact update recently. */
-export function isSnoozed(
-  snoozedUpdateId: string | null | undefined,
-  snoozedAt: number | null | undefined,
-  updateId: string | null | undefined,
-  now: number,
-): boolean {
-  if (!snoozedUpdateId || !updateId || snoozedUpdateId !== updateId) return false;
-  if (!snoozedAt || !Number.isFinite(snoozedAt)) return false;
-  return now - snoozedAt < UPDATE_SNOOZE_MS;
-}
+// NO snooze/"Later" (2026-12-23 stuck phone on 1.6.23): tapping Later
+// hid that update for 24h and a downloaded update waited forever for a
+// manual Restart tap, so a phone could sit on an old version while the
+// server, channel and runtime were all correct. An available update now
+// downloads automatically and restarts automatically once when ready.
+// Loop protection is the restart record: at most this many automatic
+// restart attempts for the same update id, then the prompt surfaces with
+// the error and a manual Restart button instead of looping.
+export const MAX_AUTO_RESTART_ATTEMPTS = 3;
 
 /** Automatic updates preference: ON unless the user switched it off. */
 export function automaticUpdatesEnabled(stored: string | null | undefined): boolean {
@@ -61,8 +58,10 @@ export type UpdatePromptDecision = "show" | "hide" | "restart";
 
 /**
  * Decide what the in-app prompt shows.
- * - downloaded update waiting -> restart prompt (never snoozed away)
- * - available update, not snoozed for this update id -> show
+ * - downloaded update waiting -> restart (automatic, see below)
+ * - available/downloading update -> show (never hidden by an old
+ *   snooze/dismiss stored on the phone; those fields are accepted only
+ *   so old callers/fixtures keep compiling, and are ignored)
  * - everything else -> hide
  */
 export function decidePrompt(input: {
@@ -80,13 +79,39 @@ export function decidePrompt(input: {
       input.availableUpdateId === input.runningUpdateId) return "hide";
   if (input.phase === "ready") return "restart";
   if (input.phase !== "available" && input.phase !== "downloading") return "hide";
-  if (
-    input.phase === "available" &&
-    isSnoozed(input.snoozedUpdateId, input.snoozedAt, input.availableUpdateId, input.now)
-  ) {
-    return "hide";
-  }
   return "show";
+}
+
+export type AutoUpdateAction = "download" | "restart" | "none";
+
+/**
+ * Decide the automatic next step for an update.
+ * - available (and not already running) -> download automatically
+ * - downloaded/ready (and not already running) -> restart automatically,
+ *   capped by the restart-record attempts so a reload that does not
+ *   apply can never loop; a manual tap always restarts
+ * - the update already running -> none, always (no second prompt/loop)
+ * - automatic updates OFF blocks only the automatic path; a manual
+ *   "Check for updates" forces download + restart regardless
+ */
+export function decideAutoUpdateAction(input: {
+  phase: AppUpdatePhase;
+  availableUpdateId?: string | null;
+  runningUpdateId?: string | null;
+  restartAttempts?: number | null;
+  automaticEnabled: boolean;
+  manual: boolean;
+}): AutoUpdateAction {
+  if (input.availableUpdateId && input.runningUpdateId &&
+      input.availableUpdateId === input.runningUpdateId) return "none";
+  if (!input.manual && !input.automaticEnabled) return "none";
+  if (input.phase === "available") return "download";
+  if (input.phase === "ready") {
+    if (input.manual) return "restart";
+    const attempts = Math.max(0, Number(input.restartAttempts) || 0);
+    return attempts < MAX_AUTO_RESTART_ATTEMPTS ? "restart" : "none";
+  }
+  return "none";
 }
 
 /** Download progress as a whole percent, or null when unknown. */
@@ -144,9 +169,12 @@ export function classifyAppUpdateError(
     };
   }
   if (/network|internet|offline|timed? ?out|unreachable|connection|ENOTFOUND|ECONN|socket|dns/i.test(text)) {
+    // Keep the real error text visible (manual check must show why it
+    // failed, not only a generic line) so a screenshot names the cause.
+    const detail = raw ? ` (${raw.slice(0, 160)})` : code ? ` (${code})` : "";
     return {
       kind: "network",
-      message: "Could not reach the update server. Check internet and try again.",
+      message: `Could not reach the update server. Check internet and try again.${detail}`,
     };
   }
   const detail = raw ? `: ${raw.slice(0, 160)}` : code ? `: ${code}` : "";
