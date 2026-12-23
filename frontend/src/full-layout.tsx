@@ -1,0 +1,362 @@
+import { useEffect, useState } from "react";
+import { useFonts, loadAsync as loadFontAsync } from "expo-font";
+import { Stack } from "expo-router";
+import { Appearance, AppState, InteractionManager, KeyboardAvoidingView, LogBox, Platform, Pressable, StatusBar, Text, View } from "react-native";
+import { GestureHandlerRootView } from "@/src/components/gesture-root";
+import { KeyboardProvider } from "@/src/components/keyboard";
+import { SafeAreaProvider } from "react-native-safe-area-context";
+import { QueryClientProvider } from "@tanstack/react-query";
+
+import { AuthProvider, useAuth } from "@/src/auth/AuthContext";
+import { ErrorBoundary as AppErrorBoundary, RouteErrorBoundary } from "@/src/components/error-boundary";
+
+// expo-router reads a named ErrorBoundary export from route modules;
+// export a router-compatible one so it is never undefined on web.
+export const ErrorBoundary = RouteErrorBoundary;
+import { ToastProvider, useToast } from "@/src/components/toast";
+import { queryClient } from "@/src/query-client";
+import { initializeDatabase, repairDatabaseData } from "@/src/db/database";
+import { ThemeProvider, useTheme } from "@/src/theme";
+import { DriveSyncIndicator } from "@/src/utils/storage/drive-sync-status";
+// Boot-ultra-light (1.6.55): heavy engines are NOT top-level imports.
+// drive-auto-backup pulls expo-background-task/task-manager + the whole
+// Google Drive module, low-stock pulls expo-print/sharing/file-system,
+// and the Supabase pills pull the sync engine. Evaluating all of that
+// during bundle load made the first launch of a new OTA bundle hang on
+// the stuck phone (white screen, kill, anti-bricking rollback to the
+// embedded 1.6.23, update ID burned). They load dynamically, seconds
+// after first paint; no feature is removed.
+// 1.6.57: app-update-prompt (expo-updates) dynamic-imports after
+// deferredReady below, not at bundle load.
+import { PwaInstallBanner } from "@/src/components/pwa-install-banner";
+import { installGlobalErrorCapture } from "@/src/utils/problem-report";
+import { WebAlertHost, installWebAlert } from "@/src/components/web-alert";
+import { installChunkLoadRecovery } from "@/src/utils/chunk-load-recovery";
+
+installWebAlert();
+installChunkLoadRecovery();
+
+LogBox.ignoreAllLogs(true);
+
+function ThemedStatusBar() {
+  const { scheme, colors } = useTheme();
+  // Translucent over the themed shell below, so the status-bar strip is
+  // always the theme colour -- never a fixed white strip in dark mode.
+  return <StatusBar barStyle={scheme === "dark" ? "light-content" : "dark-content"} translucent backgroundColor={colors.surface} />;
+}
+
+/** Whole-screen themed shell: fills behind the translucent status bar. */
+function ThemedShell({ children }: { children: React.ReactNode }) {
+  const { colors } = useTheme();
+  if (Platform.OS !== "web") {
+    return <View style={{ flex: 1, backgroundColor: colors.surface }}>{children}</View>;
+  }
+  // Web: full width on phone browser, centred app column (max 1100px)
+  // with side borders on desktop browser.
+  return (
+    <View style={{ flex: 1, backgroundColor: colors.surfaceSecondary || colors.surface, alignItems: "center" }}>
+      <View style={{
+        flex: 1, width: "100%", maxWidth: 1100, backgroundColor: colors.surface,
+        borderLeftWidth: 1, borderRightWidth: 1, borderColor: colors.border || "rgba(0,0,0,0.08)",
+      }}>{children}</View>
+    </View>
+  );
+}
+
+function LowStockAlertBootstrap() {
+  const toast = useToast();
+  const { user } = useAuth();
+  useEffect(() => {
+    if (!user || user.role !== "admin") return;
+    let active = true;
+    let running = false;
+    const run = async () => {
+      if (running || AppState.currentState !== "active") return;
+      running = true;
+      let checkAndSendImmediateLowStockAlerts: any = null;
+      try {
+        const mod = await import("@/src/utils/low-stock-auto-report");
+        checkAndSendImmediateLowStockAlerts = mod.checkAndSendImmediateLowStockAlerts;
+        const attemptDueLowStockReport = mod.attemptDueLowStockReport;
+        const scheduled = await attemptDueLowStockReport();
+        if (active && /automatically sent|successfully/i.test(scheduled) && !/not due yet|already been sent/i.test(scheduled)) {
+          const channels = ["Gmail", "WhatsApp"].filter(channel => new RegExp("\\b" + channel + "\\b", "i").test(scheduled));
+          toast("Scheduled low-stock report sent successfully" + (channels.length ? " via " + channels.join(" and ") : "") + ".", "success");
+        }
+      } catch {
+        // Keep scheduled reports eligible for another attempt; do not spam a toast while offline.
+      }
+      try {
+        const result = await checkAndSendImmediateLowStockAlerts();
+        if (active && /sent successfully/i.test(result)) {
+          const channels = ["Gmail", "WhatsApp"].filter(channel => new RegExp("\\b" + channel + "\\b", "i").test(result));
+          toast("Low-stock alert sent successfully" + (channels.length ? " via " + channels.join(" and ") : "") + ".", "success");
+        }
+      } catch {
+        // The event remains in the local alert outbox and will retry on the next check.
+      } finally {
+        running = false;
+      }
+    };
+    void run();
+    const timer = setInterval(() => { void run(); }, 60_000);
+    const subscription = AppState.addEventListener("change", state => {
+      if (state === "active") void run();
+    });
+    return () => {
+      active = false;
+      clearInterval(timer);
+      subscription.remove();
+    };
+  }, [toast, user?.id, user?.role]);
+  return null;
+}
+
+function DeferredSupabaseSyncStatus() {
+  const [Comp, setComp] = useState<any>(null);
+  useEffect(() => {
+    let live = true;
+    const t = setTimeout(() => {
+      import("@/src/components/supabase-sync-status")
+        .then(m => { if (live) setComp(() => m.SupabaseSyncStatus); })
+        .catch(() => {});
+    }, Platform.OS === "web" ? 4000 : 12000);
+    return () => { live = false; clearTimeout(t); };
+  }, []);
+  return Comp ? <Comp /> : null;
+}
+
+function DeferredAppUpdatePrompt() {
+  const [Comp, setComp] = useState<any>(null);
+  useEffect(() => {
+    let live = true;
+    import("@/src/components/app-update-prompt")
+      .then(m => { if (live) setComp(() => m.AppUpdatePrompt); })
+      .catch(() => {});
+    return () => { live = false; };
+  }, []);
+  return Comp ? <Comp /> : null;
+}
+
+function DeferredApprovalAlert() {
+  const [Comp, setComp] = useState<any>(null);
+  useEffect(() => {
+    let live = true;
+    import("@/src/components/supabase-change-approval-alert")
+      .then(m => { if (live) setComp(() => m.SupabaseChangeApprovalAlert); })
+      .catch(() => {});
+    return () => { live = false; };
+  }, []);
+  return Comp ? <Comp /> : null;
+}
+
+function StatusOverlay() {
+  // Movable overlay pills over the whole app screen. The container lets
+  // touches through (box-none) so only the pills themselves are touchable,
+  // and because they are out of layout flow, the backup pill appearing or
+  // hiding never shifts screen content up and down.
+  return (
+    <View pointerEvents="box-none" style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: 0, zIndex: 999, elevation: 12 }}>
+      <DriveSyncIndicator />
+      <DeferredSupabaseSyncStatus />
+    </View>
+  );
+}
+
+function DatabaseBootstrap({ children }: { children: React.ReactNode }) {
+  const [ready, setReady] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const repair = () => {
+    try {
+      initializeDatabase();
+      // Repair scans local data; never during first launch of a new
+      // OTA bundle (hang -> kill -> rollback). 45s after open on
+      // native, still every launch, errors swallowed as before.
+      setTimeout(() => {
+        InteractionManager.runAfterInteractions(() => { try { repairDatabaseData(); } catch {} });
+      }, Platform.OS === "web" ? 8000 : 45000);
+      setError(null);
+      setReady(true);
+    } catch (e:any) {
+      setError(String(e?.message || e || "Local database could not be opened."));
+    }
+  };
+
+  useEffect(() => {
+    // Web: sql.js database is preloaded by +html; wait for it so the
+    // first initializeDatabase() never throws "still loading".
+    const readyPromise = Platform.OS === "web"
+      ? (globalThis as any).__ORTHO_WEB_DB_READY__
+      : null;
+    if (readyPromise && typeof readyPromise.then === "function") {
+      let cancelled = false;
+      readyPromise.then(() => { if (!cancelled) repair(); })
+        .catch((e: any) => { if (!cancelled) setError(String(e?.message || e || "Web database could not be opened.")); });
+      return () => { cancelled = true; };
+    }
+    repair();
+  }, []);
+
+  useEffect(() => {
+    if (!ready) return;
+    // Boot-light (1.6.54): let the first screen paint, become tappable
+    // and finish any OTA download before the Drive backup/PDF retry
+    // machinery starts scanning queues and uploading. On the stuck
+    // 1.6.23 phone the backup upload ran from the first second,
+    // competing with the 6.6 MB update download on a weak connection
+    // and starving the first launch of the new bundle, so the update
+    // never applied and every fresh update ID was burned the same way.
+    let stopBackup: (() => void) | null = null;
+    const t = setTimeout(
+      () => {
+        import("@/src/utils/storage/drive-auto-backup")
+          .then(m => { stopBackup = m.startAutomaticDriveBackup(); })
+          .catch(() => {});
+      },
+      Platform.OS === "web" ? 4000 : 15000,
+    );
+    return () => { clearTimeout(t); stopBackup?.(); };
+  }, [ready]);
+
+  const bootDark = Appearance.getColorScheme() === "dark";
+  if (error) {
+    return (
+      <View style={{ flex: 1, backgroundColor: bootDark ? "#121614" : "#F9F8F6", justifyContent: "center", padding: 24 }}>
+        <Text style={{ fontSize: 22, fontWeight: "700", textAlign: "center", marginBottom: 12, color: bootDark ? "#ECEFEA" : "#1C1C1E" }}>Database recovery required</Text>
+        <Text selectable style={{ fontSize: 14, textAlign: "center", marginBottom: 20, color: bootDark ? "#ECEFEA" : "#1C1C1E" }}>{error}</Text>
+        <Pressable onPress={repair} style={{ alignSelf: "center", paddingHorizontal: 24, paddingVertical: 14, borderRadius: 12, backgroundColor: "#111827" }}>
+          <Text style={{ color: "#FFFFFF", fontWeight: "700" }}>Repair and continue</Text>
+        </Pressable>
+      </View>
+    );
+  }
+  // Never a silent blank/black boot screen: a hang here during an OTA
+  // restart made the phone mark the new update as failed-launch and
+  // roll back to the embedded bundle, then report "latest" forever.
+  if (!ready) return (
+    <View style={{ flex: 1, backgroundColor: "#F9F8F6", alignItems: "center", justifyContent: "center", padding: 24 }}>
+      <Text style={{ fontSize: 18, fontWeight: "700", color: "#2F5D46", textAlign: "center" }}>Ortho Logbook</Text>
+      <Text style={{ fontSize: 14, color: "#5B6B62", textAlign: "center", marginTop: 8 }}>Opening… please wait, do not close the app.</Text>
+    </View>
+  );
+  return <>{children}</>;
+}
+
+export default function RootLayout() {
+  useEffect(() => { installGlobalErrorCapture(); }, []);
+  // Boot-light (1.6.54): non-critical bootstrap (approval alert,
+  // low-stock runner) mounts seconds after first paint on EVERY
+  // platform, not only web. A new OTA bundle must reach first render
+  // and stay responsive on old phones with big local data; starting
+  // every engine in the first second made the first launch of a new
+  // update hang on a white screen and roll back to the old version.
+  const [deferredReady, setDeferredReady] = useState(false);
+  useEffect(() => {
+    const t = setTimeout(() => setDeferredReady(true), Platform.OS === "web" ? 4000 : 12000);
+    if (Platform.OS !== "web") return () => clearTimeout(t);
+    const idle = (globalThis as any).requestIdleCallback
+      ? (globalThis as any).requestIdleCallback(() => {
+          loadFontAsync({
+            "JetBrainsMono-Regular": require("../assets/fonts/JetBrainsMono-Regular.ttf"),
+            "JetBrainsMono-Medium": require("../assets/fonts/JetBrainsMono-Medium.ttf"),
+            "JetBrainsMono-Bold": require("../assets/fonts/JetBrainsMono-Bold.ttf"),
+          }).catch(() => {});
+        }, { timeout: 8000 })
+      : null;
+    return () => { clearTimeout(t); if (idle && (globalThis as any).cancelIdleCallback) (globalThis as any).cancelIdleCallback(idle); };
+  }, []);
+
+  useFonts({
+    "PlusJakartaSans-Regular": require("../assets/fonts/PlusJakartaSans-Regular.ttf"),
+    "PlusJakartaSans-Medium": require("../assets/fonts/PlusJakartaSans-Medium.ttf"),
+    "PlusJakartaSans-SemiBold": require("../assets/fonts/PlusJakartaSans-SemiBold.ttf"),
+    "PlusJakartaSans-Bold": require("../assets/fonts/PlusJakartaSans-Bold.ttf"),
+    // Mono fonts are 815 KB and rarely visible; on web they load after
+    // first paint (below) instead of competing with the app bundle.
+    ...(Platform.OS === "web" ? {} : {
+      "JetBrainsMono-Regular": require("../assets/fonts/JetBrainsMono-Regular.ttf"),
+      "JetBrainsMono-Medium": require("../assets/fonts/JetBrainsMono-Medium.ttf"),
+      "JetBrainsMono-Bold": require("../assets/fonts/JetBrainsMono-Bold.ttf"),
+    }),
+    // Icon glyphs: without explicit registration the web build renders
+    // tofu boxes because the icon font is never loaded in the browser.
+    ...(Platform.OS === "web" ? {} : { Ionicons: require("@react-native-vector-icons/ionicons/fonts/Ionicons.ttf") }),
+  });
+
+  // Render the local app shell immediately; custom fonts swap in when ready.
+  // Blocking the entire route tree on six font files delayed first paint.
+
+  return (
+    <AppErrorBoundary>
+      <DatabaseBootstrap>
+        <GestureHandlerRootView style={{ flex: 1 }}>
+        <SafeAreaProvider>
+          <ThemeProvider>
+            <ThemedShell>
+            <QueryClientProvider client={queryClient}>
+              <KeyboardProvider>
+                <AuthProvider>
+                  <ToastProvider>
+                    {deferredReady ? <LowStockAlertBootstrap /> : null}
+                    <ThemedStatusBar />
+                    
+                    {deferredReady ? <DeferredApprovalAlert /> : null}
+                    {deferredReady ? <DeferredAppUpdatePrompt /> : null}
+                    {deferredReady ? <PwaInstallBanner /> : null}
+
+                  <KeyboardAvoidingView
+                    style={{ flex: 1 }}
+                    behavior={Platform.OS === "ios" ? "padding" : "height"}
+                    keyboardVerticalOffset={0}
+                  >
+                  <Stack initialRouteName="index" screenOptions={{ headerShown: false, freezeOnBlur: true, animation: "simple_push" }}>
+                    <Stack.Screen name="index" />
+                    <Stack.Screen name="login" />
+                    <Stack.Screen name="signup" />
+                    <Stack.Screen name="forgot-password" />
+                    <Stack.Screen name="user-management" />
+                    <Stack.Screen name="patient-history" />
+                    <Stack.Screen name="patient-file" />
+                    <Stack.Screen name="(tabs)" />
+
+                    <Stack.Screen
+                      name="patient-form"
+                      options={{ presentation: "modal" }}
+                    />
+
+                    <Stack.Screen
+                      name="backup-restore"
+                      options={{ headerShown: false }}
+                    />
+                    <Stack.Screen name="settings" options={{ freezeOnBlur: true, animation: "none" }} />
+                    <Stack.Screen name="report-problem" />
+                    <Stack.Screen name="low-stock-reports" />
+                    <Stack.Screen name="trash" options={{ headerShown: false }} />
+                    <Stack.Screen name="branding" />
+                    <Stack.Screen name="admin-pin" />
+                    <Stack.Screen name="inventory-usage" options={{ headerShown: false }} />
+                    <Stack.Screen name="join-clinic" />
+                    <Stack.Screen name="google-drive" options={{ headerShown: false }} />
+                    <Stack.Screen name="connect-cloud" />
+                    <Stack.Screen name="categories" />
+                    <Stack.Screen name="lab-test-settings" />
+                    <Stack.Screen name="patient-detail-pdf" />
+                    <Stack.Screen name="patient-fields" />
+                    <Stack.Screen name="procedures" />
+                  </Stack>
+                  </KeyboardAvoidingView>
+                    <StatusOverlay />
+                    <WebAlertHost />
+                  </ToastProvider>
+                </AuthProvider>
+              </KeyboardProvider>
+            </QueryClientProvider>
+            </ThemedShell>
+          </ThemeProvider>
+        </SafeAreaProvider>
+      </GestureHandlerRootView>
+      </DatabaseBootstrap>
+    </AppErrorBoundary>
+  );
+}

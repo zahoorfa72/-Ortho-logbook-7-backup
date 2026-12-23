@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 const update = readFileSync(new URL("../frontend/src/utils/app-update.ts", import.meta.url), "utf8");
-const layout = readFileSync(new URL("../frontend/app/_layout.tsx", import.meta.url), "utf8");
+const layout = readFileSync(new URL("../frontend/src/full-layout.tsx", import.meta.url), "utf8");
 const appJson = JSON.parse(readFileSync(new URL("../frontend/app.json", import.meta.url), "utf8"));
 
 test("check result reason is surfaced, never hidden behind latest", () => {
@@ -18,7 +18,7 @@ test("boot screen is visible light text, never silent black", () => {
 });
 
 test("version bumped for a fresh OTA update id, runtime pinned", () => {
-  assert.equal(appJson.expo.version, "1.6.57");
+  assert.equal(appJson.expo.version, "1.6.58");
   assert.equal(appJson.expo.runtimeVersion, "1.6.57");
   assert.equal(appJson.expo.updates.requestHeaders["expo-channel-name"], "production");
 });

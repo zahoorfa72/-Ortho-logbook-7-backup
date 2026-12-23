@@ -6,7 +6,7 @@ test("rescue boot: no native useUpdates hook, prompt deferred",()=>{
  const prompt=read("frontend/src/components/app-update-prompt.tsx");
  assert.doesNotMatch(prompt,/Updates\.useUpdates\(\)/);
  assert.match(prompt,/8000/);
- const layout=read("frontend/app/_layout.tsx");
+ const layout=read("frontend/src/full-layout.tsx");
  assert.match(layout,/deferredReady \? <DeferredAppUpdatePrompt \/>/);
 });
 test("rescue boot: heavy DB scans deferred to repair",()=>{
@@ -19,8 +19,8 @@ test("rescue boot: heavy DB scans deferred to repair",()=>{
 });
 test("version and pinned native deps",()=>{
  const app=JSON.parse(read("frontend/app.json"));
- assert.equal(app.expo.version,"1.6.57");
- assert.equal(app.expo.android.versionCode,85);
+ assert.equal(app.expo.version,"1.6.58");
+ assert.equal(app.expo.android.versionCode,86);
  assert.equal(app.expo.runtimeVersion,"1.6.57");
  const pkg=JSON.parse(read("frontend/package.json"));
  for(const [k,v] of Object.entries(pkg.dependencies)) assert.ok(!v.startsWith("~"),k+" floating "+v);
