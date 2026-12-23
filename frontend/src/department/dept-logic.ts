@@ -52,7 +52,7 @@ export function poolNumbersToGenerate(existingNumbers: number[], poolSize: numbe
   return out;
 }
 
-export type NotificationCategory = "visit" | "review" | "admission" | "discharge" | "operation_note";
+export type NotificationCategory = "visit" | "review" | "admission" | "discharge" | "operation_note" | "bug";
 
 export type NotificationPrefs = Record<NotificationCategory, boolean>;
 
@@ -62,6 +62,7 @@ export const DEFAULT_NOTIFICATION_PREFS: NotificationPrefs = {
   admission: true,
   discharge: true,
   operation_note: true,
+  bug: true,
 };
 
 export function normalizePrefs(raw: any): NotificationPrefs {
@@ -76,7 +77,8 @@ export function normalizePrefs(raw: any): NotificationPrefs {
 
 export type NotificationAudience =
   | { type: "all_doctors" }
-  | { type: "user"; email: string; name?: string };
+  | { type: "user"; email: string; name?: string }
+  | { type: "admins" };
 
 /**
  * Who sees a notification on this phone. Doctor-visit notifications go to
@@ -109,6 +111,7 @@ export function notificationVisibleTo(input: {
     return !!viewerName && viewerName === audienceName && (role === "doctor" || role === "admin");
   }
   const role = String(input.viewerRole || "").trim().toLowerCase();
+  if (input.audience.type === "admins") return role === "admin";
   return role === "doctor" || role === "admin";
 }
 
@@ -278,6 +281,7 @@ export const DEFAULT_EMAIL_PREFS: EmailPrefs = {
   // Undone operation note: email after 2 days is explicitly requested,
   // so ON by default (doctor can toggle off in Dept -> Alerts).
   operation_note: true,
+  bug: false,
 };
 
 export function normalizeEmailPrefs(raw: any): EmailPrefs {
@@ -329,7 +333,8 @@ export function emailJobsForNotification(input: {
     recipients = input.users
       .filter((u) => {
         const role = String(u.role || "").trim().toLowerCase();
-        return (role === "doctor" || role === "admin") && String(u.email || "").trim();
+        const wanted = input.audience.type === "admins" ? role === "admin" : (role === "doctor" || role === "admin");
+        return wanted && String(u.email || "").trim();
       })
       .map((u) => ({ name: u.name, email: String(u.email).trim().toLowerCase() }));
   }

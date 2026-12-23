@@ -10,6 +10,10 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useToast } from "@/src/components/toast";
 import { fontFamily, fontSize, makeStyles, radius, spacing, useTheme } from "@/src/theme";
 import { buildProblemReport } from "@/src/utils/problem-report";
+import { useAuth } from "@/src/auth/AuthContext";
+import { submitBugReport } from "@/src/department/dept-store";
+import { queueDriveBackupForTable } from "@/src/utils/storage/drive-auto-backup";
+import { queueOrthoRecordSync } from "@/src/utils/sync/supabase-local-sync";
 import { shareTextWeb } from "@/src/utils/web-file";
 
 export default function ReportProblemScreen() {
@@ -17,6 +21,7 @@ export default function ReportProblemScreen() {
   const styles = useStyles();
   const insets = useSafeAreaInsets();
   const toast = useToast();
+  const { user } = useAuth();
   const [description, setDescription] = useState("");
   const [report, setReport] = useState("");
   const [loading, setLoading] = useState(true);
@@ -31,6 +36,17 @@ export default function ReportProblemScreen() {
 
   useEffect(() => { void refreshReport(""); }, []);
 
+  const sendToAdmin = async () => {
+    if (!description.trim()) { toast("Write what happened first.", "error"); return; }
+    setWorking(true);
+    try {
+      const latest = await buildProblemReport(description);
+      const record = submitBugReport({ description, technicalReport: latest, user: { id: user?.id || "", email: user?.email || "", name: user?.name || "User", role: user?.role || "staff" } });
+      queueOrthoRecordSync("dept_records", record.id); queueDriveBackupForTable("dept_records");
+      setDescription(""); toast("Bug report sent to admin.", "success");
+    } catch (e: any) { toast(e?.message || "Could not send bug report.", "error"); }
+    finally { setWorking(false); }
+  };
   const copyReport = async () => {
     setWorking(true);
     try {
@@ -68,7 +84,7 @@ export default function ReportProblemScreen() {
         <View style={styles.intro}>
           <Ionicons name="bug-outline" size={30} color={colors.brandPrimary} />
           <Text style={styles.introTitle}>Help us fix the issue</Text>
-          <Text style={styles.body}>Describe what happened and when. The report includes app/build details, recent errors with stack traces, and the screen/action where a handled error occurred. Nothing is sent automatically—you choose when to copy or share it.</Text>
+          <Text style={styles.body}>Describe what happened and when. The report includes app/build details, recent errors with stack traces, and the screen/action where a handled error occurred. Tap Send to admin to send it inside the app, or copy/share it yourself.</Text>
         </View>
 
         <Text style={styles.label}>What happened?</Text>
@@ -93,6 +109,10 @@ export default function ReportProblemScreen() {
           <Text selectable style={styles.preview}>{report || "Technical diagnostics will appear here."}</Text>
         )}
 
+        <Pressable onPress={sendToAdmin} disabled={working || loading} style={({ pressed }) => [styles.primaryButton, pressed && styles.pressed, (working || loading) && styles.disabled]} accessibilityRole="button" testID="report-problem-send-admin">
+          <Ionicons name="send-outline" size={20} color={colors.onBrandPrimary} />
+          <Text style={styles.primaryText}>{working ? "Sending…" : "Send bug report to admin"}</Text>
+        </Pressable>
         <Pressable onPress={copyReport} disabled={working || loading} style={({ pressed }) => [styles.primaryButton, pressed && styles.pressed, (working || loading) && styles.disabled]} accessibilityRole="button" testID="report-problem-copy">
           <Ionicons name="copy-outline" size={20} color={colors.onBrandPrimary} />
           <Text style={styles.primaryText}>{working ? "Preparing…" : "Copy report"}</Text>

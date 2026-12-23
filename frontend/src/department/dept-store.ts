@@ -1187,6 +1187,7 @@ export const DEPT_KINDS = [
   "admission", "qr_pool", "discharge", "visit_note", "followup", "lab_report",
   "review", "dosage", "notification", "notification_pref", "notification_read",
   "vitals", "order", "task", "transfer", "operation", "delete_permission", "note_page",
+  "patient_visit_audit", "bug_report",
 ] as const;
 
 export function addDeptEntry(input: {
@@ -1813,4 +1814,66 @@ export function deleteNotePage(id: string, user: DeptUser) {
   }
   softDeleteDept(id, user);
   return { deleted: "note_page" };
+}
+
+
+// ------------------------------------------- admin activity + bug reports
+/** Record that a doctor/user opened a patient file (admin audit).
+ * Deduped: same user + same patient within 10 minutes = one visit, so
+ * reopening/refreshing never floods the list or sync. */
+export function recordPatientVisit(input: {
+  patientId: string; patientName: string; mrNo: string; user: DeptUser;
+}): DeptRecord | null {
+  if (!input.patientId || !input.user.id) return null;
+  const latest = listDeptRecords("patient_visit_audit", input.patientId)
+    .find((r) => r.createdBy === input.user.id);
+  if (latest && Date.now() - new Date(latest.createdAt).getTime() < 10 * 60 * 1000) return null;
+  return insertRecord({
+    patientId: input.patientId, kind: "patient_visit_audit",
+    title: `${input.user.name} visited ${input.patientName || "patient"}`,
+    summary: `MR ${input.mrNo || ""} · ${input.user.role}`,
+    payload: { patientName: input.patientName, mrNo: input.mrNo, visitedAt: nowIso(), role: input.user.role },
+    user: input.user,
+  });
+}
+
+export function listPatientVisits(): DeptRecord[] {
+  return listDeptRecords("patient_visit_audit");
+}
+
+/** User bug report -> stored record + in-app notification to admin only. */
+export function submitBugReport(input: {
+  description: string; technicalReport?: string; user: DeptUser;
+}): DeptRecord {
+  const description = input.description.trim();
+  if (!description) throw new Error("Write what happened first.");
+  const record = insertRecord({
+    kind: "bug_report",
+    title: `Bug report — ${input.user.name}`,
+    summary: description.slice(0, 300),
+    payload: {
+      description,
+      technicalReport: String(input.technicalReport || "").slice(0, 8000),
+      status: "open", role: input.user.role, reportedAt: nowIso(),
+    },
+    user: input.user,
+  });
+  notify({
+    category: "bug", audience: { type: "admins" },
+    title: `Bug report from ${input.user.name}`,
+    body: description.slice(0, 300),
+    patientId: "", user: input.user, email: false,
+    extraPayload: { bugReportId: record.id },
+  });
+  return record;
+}
+
+export function listBugReports(): DeptRecord[] {
+  return listDeptRecords("bug_report");
+}
+
+export function setBugReportStatus(recordId: string, status: "open" | "done", user: DeptUser) {
+  const current = getDeptRecord(recordId);
+  if (!current) return null;
+  return updateRecord(recordId, { payload: { ...current.payload, status } }, user);
 }

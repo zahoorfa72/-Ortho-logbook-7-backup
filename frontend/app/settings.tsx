@@ -25,6 +25,7 @@ import {
   getConnectedGoogleAccount,
   restoreGoogleAccountSilently,
 } from "@/src/utils/storage/google-drive";
+import { listNotificationsFor } from "@/src/department/dept-store";
 import { fontFamily, fontSize, makeStyles, radius, spacing, THEME_PREFERENCES, useTheme } from "@/src/theme";
 
 type Row = { icon: string; label: string; sub: string; to: string; testID: string };
@@ -190,6 +191,17 @@ export default function SettingsScreen() {
     </Pressable>
   );
 
+  const unreadNotifications = user ? listNotificationsFor({ id: user.id, email: user.email || "", name: user.name || "User", role: user.role || "staff" }).filter((n) => !n.read).length : 0;
+  const notificationsRow = (
+    <Pressable onPress={() => router.push("/notifications" as any)} style={styles.row} testID="settings-notifications">
+      <View style={styles.rowIcon}><Ionicons name="notifications-outline" size={20} color={colors.brandPrimary} /></View>
+      <View style={{ flex: 1 }}>
+        <Text style={styles.rowLabel}>Notifications{unreadNotifications ? ` (${unreadNotifications})` : ""}</Text>
+        <Text style={styles.rowSub}>Alerts and notification on/off settings</Text>
+      </View>
+      <Ionicons name="chevron-forward" size={20} color={colors.muted} />
+    </Pressable>
+  );
   const reportRow = (
     <Pressable
       onPress={() => router.push("/report-problem" as any)}
@@ -237,6 +249,7 @@ export default function SettingsScreen() {
           {updateRow}
           {googleRow}
           {changePasswordCard}
+          {notificationsRow}
           {reportRow}
           <Text style={[styles.rowSub, { marginTop: spacing.md, textAlign: "center" }]}>
             Clinic options — Branding, User Management, Trash, Sync & Backup
@@ -259,7 +272,8 @@ export default function SettingsScreen() {
     { icon: "flask-outline", label: "Lab Test Reference Ranges", sub: "Add, edit or delete male/female ranges for offline OCR checks", to: "/lab-test-settings", testID: "settings-lab-test-ranges" },
     { icon: "mail-outline", label: "Automatic Low Stock Reports", sub: "Scheduled PDF delivery by email and WhatsApp", to: "/low-stock-reports", testID: "settings-low-stock-reports" },
     { icon: "people-outline", label: "User Management", sub: "Add or restrict doctors & staff", to: "/user-management", testID: "settings-users" },
-    { icon: "bug-outline", label: "Report a Problem", sub: "Copy or share app errors and technical diagnostics", to: "/report-problem", testID: "settings-report-problem" },
+    { icon: "eye-outline", label: "Patient visits & bug reports", sub: "Which doctor/user visited which patient, date & time; user bug reports", to: "/admin-activity", testID: "settings-admin-activity" },
+    { icon: "bug-outline", label: "Report a Problem", sub: "Send bug report to admin, or copy/share diagnostics", to: "/report-problem", testID: "settings-report-problem" },
   ];
 
   return (
@@ -326,6 +340,7 @@ export default function SettingsScreen() {
         {automaticUpdatesRow}
         {updateRow}
         {googleRow}
+        {notificationsRow}
         {changePasswordCard}
 
         {rows.map((r) => (
