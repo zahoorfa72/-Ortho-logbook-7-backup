@@ -1359,12 +1359,48 @@ async function uploadStagedJsonFile(uri: string, totalBytes: number, existingId?
 function escapeDriveQuery(value: string): string {
   return String(value || "").replace(/\\/g, "\\\\").replace(/'/g, "\\'");
 }
+async function findClinicFoldersByName(folderName: string): Promise<any[]> {
+  // Two supported setups, both landing in the ADMIN's Drive:
+  // (a) same clinic Google account connected on every phone (folder in
+  //     that account's root), and
+  // (b) each user connects their OWN Google account and the admin shares
+  //     the clinic folders with that exact address (sharedWithMe).
+  // Prefer a writable folder owned by the connected account (setup a),
+  // then a writable shared folder (setup b). Never create a private
+  // duplicate when a shared clinic folder is visible.
+  const base = "name = '" + escapeDriveQuery(folderName) + "' and mimeType = '" + DRIVE_FOLDER_MIME + "' and trashed = false";
+  const folders: any[] = []; const seen = new Set<string>();
+  for (const scope of ["'root' in parents", "sharedWithMe"]) {
+    try {
+      const q = encodeURIComponent(base + " and " + scope);
+      const response = await driveRequest(DRIVE_API + "?q=" + q +
+        "&spaces=drive&pageSize=50&includeItemsFromAllDrives=true&supportsAllDrives=true" +
+        "&fields=files(id,name,mimeType,parents,shared,owners(emailAddress),capabilities(canAddChildren,canListChildren,canEdit))");
+      const data = await response.json();
+      for (const f of Array.isArray(data.files) ? data.files : []) {
+        if (f?.id && f.mimeType === DRIVE_FOLDER_MIME && !seen.has(String(f.id))) {
+          seen.add(String(f.id)); folders.push(f);
+        }
+      }
+    } catch { /* one scope failing must not hide the other */ }
+  }
+  const connected = String(getConnectedGoogleAccount() || "").toLowerCase();
+  const rank = (f: any) => {
+    const owners = (Array.isArray(f.owners) ? f.owners : []).map((o: any) => String(o?.emailAddress || "").toLowerCase());
+    const own = connected && owners.includes(connected);
+    const writable = f.capabilities?.canAddChildren !== false;
+    return (writable ? 0 : 2) + (own ? 0 : 1);
+  };
+  return folders.sort((a, b) => rank(a) - rank(b));
+}
 async function getOrCreateBackupFolder(): Promise<any> {
-  const q = encodeURIComponent("name = '" + escapeDriveQuery(BACKUP_FOLDER_NAME) + "' and mimeType = '" + DRIVE_FOLDER_MIME + "' and 'root' in parents and trashed = false");
-  const response = await driveRequest(DRIVE_API + "?q=" + q + "&spaces=drive&pageSize=20&fields=files(id,name,mimeType,parents)");
-  const data = await response.json();
-  const existing = Array.isArray(data.files) ? data.files.find((x: any) => x?.id && x.mimeType === DRIVE_FOLDER_MIME) : null;
+  const existing = (await findClinicFoldersByName(BACKUP_FOLDER_NAME))[0] || null;
   if (existing?.id) return existing;
+  if ((await currentLocalDriveRole()) !== "admin") {
+    throw new Error("The clinic's Ortho Logbook Backups folder is not shared with " +
+      (getConnectedGoogleAccount() || "this Google account") +
+      ". Ask the administrator to share that folder (Editor) with this exact Google account, then retry. The app will not create a private backup folder.");
+  }
   const createdResponse = await driveRequest(DRIVE_API + "?fields=id,name,mimeType,parents", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: BACKUP_FOLDER_NAME, mimeType: DRIVE_FOLDER_MIME }) });
   const created = await createdResponse.json();
   if (!created?.id || created.mimeType !== DRIVE_FOLDER_MIME) throw new Error("Google Drive did not confirm the Ortho Logbook Backups folder.");
@@ -1374,10 +1410,7 @@ async function getOrCreateBackupFolder(): Promise<any> {
 // null when the folder does not exist or cannot be read; callers must cope.
 async function findBackupFolderId(): Promise<string | null> {
   try {
-    const q = encodeURIComponent("name = '" + escapeDriveQuery(BACKUP_FOLDER_NAME) + "' and mimeType = '" + DRIVE_FOLDER_MIME + "' and 'root' in parents and trashed = false");
-    const response = await driveRequest(DRIVE_API + "?q=" + q + "&spaces=drive&pageSize=5&fields=files(id,name,mimeType,parents)");
-    const data = await response.json();
-    const found = Array.isArray(data.files) ? data.files.find((x: any) => x?.id && x.mimeType === DRIVE_FOLDER_MIME) : null;
+    const found = (await findClinicFoldersByName(BACKUP_FOLDER_NAME))[0] || null;
     return found?.id ? String(found.id) : null;
   } catch {
     return null;
@@ -1427,31 +1460,8 @@ async function currentLocalDriveRole(): Promise<string> {
 }
 
 async function findPatientImagePdfFolders(): Promise<any[]> {
-  // Patient PDFs stay separate from backup snapshots. All staff connect
-  // the same clinic Google account; its folder is in that account's Drive
-  // root, not necessarily sharedWithMe. Older app versions could also
-  // leave a second same-named folder (private staff folder / shared
-  // folder), and picking only the first search hit made auto-download
-  // fail with "No verified image PDF" on user accounts even though the
-  // PDF was in the other folder. Return every candidate; callers that
-  // download verify the PDF inside ANY candidate tree, while upload
-  // keeps using the first (root) folder.
-  const base = "name = '" + escapeDriveQuery(PATIENT_IMAGE_PDF_FOLDER) + "' and mimeType = '" + DRIVE_FOLDER_MIME + "' and trashed = false";
-  const scopes = ["'root' in parents", "sharedWithMe"];
-  const folders: any[] = [];
-  const seen = new Set<string>();
-  for (const scope of scopes) {
-    const q = encodeURIComponent(base + " and " + scope);
-    const response = await driveRequest(DRIVE_API + "?q=" + q + "&spaces=drive&pageSize=50&includeItemsFromAllDrives=true&supportsAllDrives=true&fields=files(id,name,mimeType,parents)");
-    const data = await response.json();
-    for (const found of Array.isArray(data.files) ? data.files : []) {
-      if (found?.id && found.mimeType === DRIVE_FOLDER_MIME && !seen.has(String(found.id))) {
-        seen.add(String(found.id));
-        folders.push(found);
-      }
-    }
-  }
-  return folders;
+  // Same-account root folder OR admin-shared folder (own Google account).
+  return findClinicFoldersByName(PATIENT_IMAGE_PDF_FOLDER);
 }
 
 async function findPatientImagePdfFolder(): Promise<any | null> {
@@ -1483,22 +1493,12 @@ async function healDuplicatePatientImagePdfRootFolders(canonical: any, extras: a
       for (const child of children) {
         try {
           if (child.mimeType === DRIVE_FOLDER_MIME) {
-            const pid = String(child.appProperties?.orthoPatientId || "");
-            let matches = pid
-              ? await listPatientPdfFolders(String(canonical.id),
-                  "appProperties has { key='orthoPatientId' and value='" + escapeDriveQuery(pid) + "' }")
-              : [];
-            if (!matches.length) {
-              matches = (await listPatientPdfFolders(String(canonical.id),
-                "name = '" + escapeDriveQuery(String(child.name || "")) + "'"))
-                .filter((f: any) => {
-                  const owner = String(f.appProperties?.orthoPatientId || "");
-                  return !owner || !pid || owner === pid;
-                });
-            }
-            if (matches.length) await healDuplicatePatientPdfFolders(String(matches[0].id), [child]);
-            else await ensureDriveFileInFolder(String(child.id), String(canonical.id));
-          } else {
+            // One folder only: flatten old per-patient subfolders —
+            // move their PDFs directly into the canonical folder and
+            // trash the subfolder once empty. No patient subfolder
+            // is kept or created.
+            await healDuplicatePatientPdfFolders(String(canonical.id), [child]);
+        } else {
             await ensureDriveFileInFolder(String(child.id), String(canonical.id));
           }
         } catch { movedAll = false; }
@@ -1511,6 +1511,26 @@ async function healDuplicatePatientImagePdfRootFolders(canonical: any, extras: a
       }
     } catch { /* healing is best-effort; the canonical folder still works */ }
   }
+}
+
+
+let flattenedPatientPdfRootId = "";
+/** One folder only: move PDFs out of old per-patient subfolders in the
+ *  canonical Patient Image PDFs folder directly into it (same Drive
+ *  files modified/moved, never duplicated), trash each subfolder once
+ *  empty. Once per session, best-effort. */
+async function flattenPatientPdfSubfolders(root: any): Promise<void> {
+  if (!root?.id || flattenedPatientPdfRootId === String(root.id)) return;
+  flattenedPatientPdfRootId = String(root.id);
+  try {
+    const q = encodeURIComponent("'" + escapeDriveQuery(String(root.id)) +
+      "' in parents and mimeType = '" + DRIVE_FOLDER_MIME + "' and trashed = false");
+    const listed = await driveRequest(DRIVE_API + "?q=" + q +
+      "&spaces=drive&pageSize=100&includeItemsFromAllDrives=true&supportsAllDrives=true&fields=files(id,name,mimeType,parents)");
+    const data = await listed.json();
+    const subfolders = (Array.isArray(data?.files) ? data.files : []).filter((f: any) => f?.id);
+    if (subfolders.length) await healDuplicatePatientPdfFolders(String(root.id), subfolders);
+  } catch { /* best-effort; uploads still go directly to the one folder */ }
 }
 
 export async function sharePatientImagePdfFolderWithEmail(email: string, canEdit = true): Promise<void> {
@@ -1570,10 +1590,11 @@ async function getOrCreatePatientImagePdfFolder(): Promise<any> {
   const existing = folders[0] || null;
   if (existing?.id) {
     await healDuplicatePatientImagePdfRootFolders(existing, folders.slice(1));
+    await flattenPatientPdfSubfolders(existing);
     return existing;
   }
   if ((await currentLocalDriveRole()) !== "admin") {
-    throw new Error("The clinic's Patient Image PDFs folder was not found in the connected clinic Google account. Connect the same Google account used by the administrator, then tap Refresh connection status. The app will not create a private staff folder.");
+    throw new Error("The clinic's Patient Image PDFs folder is not shared with " + (getConnectedGoogleAccount() || "this Google account") + ". Ask the administrator to share that folder (Editor) with this exact Google account, or connect the same clinic Google account the administrator uses. The app will not create a private staff folder.");
   }
   const response = await driveRequest(DRIVE_API + "?fields=id,name,mimeType,parents", {
     method: "POST", headers: { "Content-Type": "application/json" },
@@ -1988,13 +2009,12 @@ export async function ensurePatientImagePdfOnDrive(patientId: string, onProgress
     }
     onProgress?.("Checking the Patient Image PDFs folder in Google Drive…");
     const rootFolder = await getOrCreatePatientImagePdfFolder();
-    const namedFolder = await getOrCreatePatientNamedPdfFolder(
-      String(archive.patientName || "Patient"),
-      String(archive.mrNo || ""),
-      String(rootFolder.id),
-      String(archive.patientId || ""),
-    );
-    const folderId = String(namedFolder.id);
+    // ONE folder only: every patient PDF lives directly in Patient
+    // Image PDFs. No per-patient subfolder is created any more;
+    // an existing PDF in an old subfolder is found by patient ID,
+    // modified in place (same Drive file, no duplicate) and moved
+    // into this one folder.
+    const folderId = String(rootFolder.id);
     const local = await localPatientPdfInfo(archive.localUri);
     if (!local.exists || Number(local.size || 0) < 8) throw new Error("The patient's local PDF is missing or empty.");
     let remote: any = null;
@@ -2052,9 +2072,7 @@ async function writePendingPatientPdfDeletes(ids: string[]): Promise<void> {
 async function deletePatientPdfFilesFromDrive(patientId: string): Promise<void> {
   const id = String(patientId || "").trim().slice(0, 100);
   if (!id) return;
-  const folder = await findPatientImagePdfFolder();
-  if (!folder?.id) return;
-  const q = encodeURIComponent("'" + escapeDriveQuery(String(folder.id)) + "' in parents and appProperties has { key='orthoPatientId' and value='" + escapeDriveQuery(id) + "' } and trashed = false");
+  const q = encodeURIComponent("appProperties has { key='orthoPatientId' and value='" + escapeDriveQuery(id) + "' } and mimeType = 'application/pdf' and trashed = false");
   const response = await driveRequest(DRIVE_API + "?q=" + q + "&spaces=drive&pageSize=100&includeItemsFromAllDrives=true&supportsAllDrives=true&fields=files(id,name,mimeType,appProperties)");
   const data = await response.json();
   const files = Array.isArray(data.files) ? data.files : [];
@@ -2143,13 +2161,7 @@ export async function uploadPatientImageArchivesToDrive(
         // backup pass into the root folder while patient save used the
         // named folder made the two paths fight: loose root PDFs, moved
         // files and duplicate folders on every modify.
-        const namedFolder = await getOrCreatePatientNamedPdfFolder(
-          String(archive.patientName || "Patient"),
-          String(archive.mrNo || ""),
-          rootFolderId,
-          String(archive.patientId || ""),
-        );
-        const folderId = String(namedFolder.id);
+        const folderId = rootFolderId;
         let remote: any = null;
         if (archive.driveFileId) {
           try {
