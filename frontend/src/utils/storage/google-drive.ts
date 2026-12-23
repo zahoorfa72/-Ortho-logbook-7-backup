@@ -111,7 +111,11 @@ function configure() {
   // iOS needs its own OAuth client id (EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID,
   // see docs/ios-install.md); Android uses the package/SHA-1 client.
   const iosClientId = process.env.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID || undefined;
-  GoogleSignin.configure({ scopes: [GOOGLE_DRIVE_SCOPE, "https://www.googleapis.com/auth/gmail.send"], iosClientId });
+  // Drive scope ONLY for the everyday connect/renew: also requesting
+  // gmail.send made silent renewal fail / show consent again whenever
+  // Gmail was not granted, so Google looked disconnected every time
+  // (specially web). Gmail scope is added only when actually sending.
+  GoogleSignin.configure({ scopes: [GOOGLE_DRIVE_SCOPE], iosClientId });
   configured = true;
 }
 
@@ -225,9 +229,16 @@ export async function restoreGoogleAccountSilently(): Promise<string | null> {
   }
 }
 
+const GMAIL_SEND_SCOPE = "https://www.googleapis.com/auth/gmail.send";
+async function ensureGmailScope(): Promise<void> {
+  if (GoogleSignin.hasScope?.(GMAIL_SEND_SCOPE)) return;
+  if (GoogleSignin.addScopes) {
+    await GoogleSignin.addScopes({ scopes: [GMAIL_SEND_SCOPE] });
+  }
+}
 export async function connectGoogleGmailAccount(): Promise<string> {
-  // Uses the same Google account as Drive backup and requests Gmail send permission.
-  const email = await connectGoogleAccount();
+  const email = getConnectedGoogleAccount() || await restoreGoogleAccountSilently() || await connectGoogleAccount();
+  await ensureGmailScope();
   const tokens = await GoogleSignin.getTokens();
   if (!tokens.accessToken) throw new Error("Google did not return an access token for Gmail.");
   return email;
@@ -235,13 +246,9 @@ export async function connectGoogleGmailAccount(): Promise<string> {
 
 export async function getGoogleGmailAccessToken(): Promise<string> {
   configure();
-  let current = GoogleSignin.getCurrentUser();
-  const scopeVersion = String((await storage.secureGet(DRIVE_SCOPE_VERSION_KEY, "")) || "");
-  if (!current || scopeVersion !== DRIVE_SCOPE_VERSION) {
-    await connectGoogleAccount();
-    current = GoogleSignin.getCurrentUser();
-  }
-  if (!current) throw new Error("Connect your Google account before sending email.");
+  let email = getConnectedGoogleAccount() || await restoreGoogleAccountSilently();
+  if (!email) email = await connectGoogleAccount();
+  await ensureGmailScope();
   const tokens = await GoogleSignin.getTokens();
   if (!tokens.accessToken) throw new Error("Google did not return an access token for Gmail.");
   return tokens.accessToken;

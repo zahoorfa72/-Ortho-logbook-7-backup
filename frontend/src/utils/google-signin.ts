@@ -107,7 +107,7 @@ async function loadGis(): Promise<any> {
   return w.google;
 }
 
-async function webRequestToken(prompt: string): Promise<void> {
+async function webRequestToken(prompt: string, scopesOverride?: string): Promise<void> {
   const clientId = process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID || "704134942807-qgpfmfuv85urck0kf69ab7uuor94nlsk.apps.googleusercontent.com";
   if (!clientId) {
     throw new Error(
@@ -119,7 +119,7 @@ async function webRequestToken(prompt: string): Promise<void> {
   await new Promise<void>((resolve, reject) => {
     const client = google.accounts.oauth2.initTokenClient({
       client_id: clientId,
-      scope: webScopes,
+      scope: scopesOverride || webScopes,
       prompt,
       hint,
       callback: (response: any) => {
@@ -127,10 +127,10 @@ async function webRequestToken(prompt: string): Promise<void> {
           webAccessToken = response.access_token;
           const expiresIn = Number(response.expires_in || 3600);
           webTokenExpiresAt = Date.now() + Math.max(60, expiresIn) * 1000;
-          webTokenScopes = String(response.scope || webScopes || "");
+          webTokenScopes = String(response.scope || scopesOverride || webScopes || "");
           persistWebSession();
           resolve();
-        } else if (prompt) {
+        } else if (prompt && prompt !== "none") {
           reject(Object.assign(new Error("Google sign-in was cancelled."), { code: "SIGN_IN_CANCELLED" }));
         } else {
           reject(Object.assign(new Error("Google authorization needs reconnecting once."), { code: "SIGN_IN_REQUIRED" }));
@@ -138,8 +138,8 @@ async function webRequestToken(prompt: string): Promise<void> {
       },
       error_callback: (error: any) => {
         reject(Object.assign(
-          new Error(String(error?.message || (prompt ? "Google sign-in failed." : "Google authorization needs reconnecting once."))),
-          { code: prompt ? "SIGN_IN_CANCELLED" : "SIGN_IN_REQUIRED" },
+          new Error(String(error?.message || (prompt && prompt !== "none" ? "Google sign-in failed." : "Google authorization needs reconnecting once."))),
+          { code: prompt && prompt !== "none" ? "SIGN_IN_CANCELLED" : "SIGN_IN_REQUIRED" },
         ));
       },
     });
@@ -156,7 +156,7 @@ async function webRequestToken(prompt: string): Promise<void> {
         // Silent renewal must stay on the same saved account for this
         // app user; a different Google identity is never adopted
         // silently (per-user isolation).
-        if (!prompt && previousEmail &&
+        if ((!prompt || prompt === "none") && previousEmail &&
             String(info.email).toLowerCase() !== previousEmail.toLowerCase()) {
           webAccessToken = ""; webTokenExpiresAt = 0;
           persistWebSession();
@@ -189,10 +189,16 @@ function scheduleTokenRenewal() {
   const delay = Math.max(5_000, webTokenExpiresAt - Date.now() - 5 * 60_000);
   renewalTimer = setTimeout(() => { void renewTokenSilently(); }, delay);
 }
-async function renewTokenSilently(): Promise<void> {
-  if (!webEmail || tokenStillValid()) { scheduleTokenRenewal(); return; }
+async function renewTokenSilently(force = false): Promise<void> {
+  if (!webEmail) return;
+  // Renew during a real click BEFORE the ~1h token expires: GIS opens a
+  // popup, browsers block it outside a gesture, so waiting until expiry
+  // made Drive fail with "connect again" every time on web.
+  const expiresSoon = !webTokenExpiresAt || Date.now() > webTokenExpiresAt - 15 * 60_000;
+  if (!force && tokenStillValid() && !expiresSoon) { scheduleTokenRenewal(); return; }
   try {
-    await requestTokenOnce("");
+    await requestTokenOnce("none");
+    try { window.dispatchEvent(new CustomEvent("ortho-google-token-renewed")); } catch {}
   } catch {
     armGestureRenewal();
   }
@@ -204,6 +210,7 @@ function armRenewalListeners() {
   renewalListenersArmed = true;
   const kick = () => { void renewTokenSilently(); };
   window.addEventListener("focus", kick);
+  document.addEventListener("click", () => { void renewTokenSilently(); }, true);
   window.addEventListener("online", kick);
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") kick();
@@ -213,16 +220,17 @@ function armGestureRenewal() {
   if (gestureRenewalArmed || typeof document === "undefined") return;
   gestureRenewalArmed = true;
   const handler = () => {
-    document.removeEventListener("pointerdown", handler, true);
+    document.removeEventListener("click", handler, true);
     gestureRenewalArmed = false;
-    void renewTokenSilently();
+    void renewTokenSilently(true);
   };
-  document.addEventListener("pointerdown", handler, true);
+  // click (not pointerdown) is the gesture browsers accept for the GIS popup.
+  document.addEventListener("click", handler, true);
 }
 
-function requestTokenOnce(prompt: string): Promise<void> {
+function requestTokenOnce(prompt: string, scopesOverride?: string): Promise<void> {
   if (!tokenInFlight) {
-    tokenInFlight = webRequestToken(prompt).finally(() => { tokenInFlight = null; });
+    tokenInFlight = webRequestToken(prompt, scopesOverride).finally(() => { tokenInFlight = null; });
   }
   return tokenInFlight;
 }
@@ -254,7 +262,7 @@ const webGoogleSignin = {
       if (!webEmail) {
         throw Object.assign(new Error("No Google account connected yet."), { code: "SIGN_IN_REQUIRED" });
       }
-      await requestTokenOnce("");
+      await requestTokenOnce("none");
     }
     return { data: { user: { email: webEmail } }, user: { email: webEmail } };
   },
@@ -271,9 +279,17 @@ const webGoogleSignin = {
   },
   hasPreviousSignIn() { return !!webEmail; },
   hasValidAccessToken() { return tokenStillValid(); },
+  hasScope(scope: string) { return webTokenScopes.split(/\s+/).includes(scope); },
+  async addScopes(options: any) {
+    const extra = (options?.scopes || []).filter((sc: string) => !webTokenScopes.split(/\s+/).includes(sc));
+    if (!extra.length && tokenStillValid()) return { data: { user: { email: webEmail } } };
+    const all = Array.from(new Set([...(webScopes ? webScopes.split(/\s+/) : []), ...(options?.scopes || [])])).join(" ");
+    await requestTokenOnce("", all);
+    return { data: { user: { email: webEmail } } };
+  },
   async getTokens() {
     if (!tokenStillValid()) {
-      try { await requestTokenOnce(""); }
+      try { await requestTokenOnce("none"); }
       catch (error) { armGestureRenewal(); throw error; }
     }
     return { accessToken: webAccessToken, idToken: "" };
