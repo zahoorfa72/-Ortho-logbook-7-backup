@@ -380,7 +380,7 @@ export function emailStatusLabel(jobs: EmailJob[] | null | undefined): string {
 export function patientFileLinks(patientId: string): { web: string; app: string } {
   const id = encodeURIComponent(String(patientId || ""));
   return {
-    web: `https://zahoorfa72.github.io/-Ortho-logbook-7-backup/patient-file?id=${id}`,
+    web: `https://orthopaedic-department-sasims.pages.dev/patient-file?id=${id}`,
     app: `frontend://patient-file?id=${id}`,
   };
 }

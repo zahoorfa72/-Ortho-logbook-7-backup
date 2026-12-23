@@ -51,7 +51,7 @@ import {
 import { buildPatientListHtml, generateAndSharePdf } from "@/src/utils/pdf";
 import { deletePatientImagePdfFromDrive, getPatientPdfUploadStatus, getPendingPatientPdfPatientIds, retryPendingPatientImagePdfUploads, type PatientPdfUploadStatus } from "@/src/utils/storage/google-drive";
 import { uploadMergedPatientImagePdf } from "@/src/utils/storage/patient-image-download";
-import { operationNoteUndonePatientIds, ensureOperationNoteReminders } from "@/src/department/dept-store";
+import { operationNoteUndonePatientIds, ensureOperationNoteReminders, markAllOperationNotesDone } from "@/src/department/dept-store";
 import { processEmailQueue } from "@/src/department/dept-email";
 
 type LabScanStatus = {
@@ -1484,11 +1484,38 @@ export default function Logbook() {
             <RefreshControl refreshing={isRefetching} onRefresh={refetch} tintColor={colors.brandPrimary} />
           }
           ListHeaderComponent={
-            totalRecords > 0 ? (
-              <Text style={styles.count}>
-                {totalRecords} record{totalRecords === 1 ? "" : "s"}
-              </Text>
-            ) : null
+            <View>
+              {totalRecords > 0 ? (
+                <Text style={styles.count}>
+                  {totalRecords} record{totalRecords === 1 ? "" : "s"}
+                </Text>
+              ) : null}
+              {user?.role === "admin" && operationNoteUndoneIds.size > 0 ? (
+                <Pressable
+                  testID="logbook-opnote-done-all"
+                  accessibilityRole="button"
+                  onPress={() => Alert.alert(
+                    "Mark all operation notes done?",
+                    operationNoteUndoneIds.size + " undone operation note(s) will be marked done by admin one time and old undone alerts cleared. Patient data is not deleted.",
+                    [
+                      { text: "Cancel", style: "cancel" },
+                      { text: "Mark all done", onPress: () => {
+                        try {
+                          const done = markAllOperationNotesDone({ id: user.id, email: user.email || "", name: user.name || "Admin", role: "admin" });
+                          setOperationNoteUndoneIds(new Set());
+                          Alert.alert("Done", done + " operation note(s) marked done.");
+                        } catch (e: any) { Alert.alert("Failed", String(e?.message || "Failed.")); }
+                      } },
+                    ],
+                  )}
+                  style={{ alignSelf: "flex-start", marginTop: spacing.xs, paddingHorizontal: spacing.sm, paddingVertical: 4, borderRadius: radius.pill, backgroundColor: "#FDE8E8" }}
+                >
+                  <Text style={{ color: "#B3261E", fontFamily: fontFamily.semibold, fontSize: fontSize.xs }}>
+                    {operationNoteUndoneIds.size} operation note(s) undone · admin mark all done
+                  </Text>
+                </Pressable>
+              ) : null}
+            </View>
           }
           ListEmptyComponent={
             <EmptyState
