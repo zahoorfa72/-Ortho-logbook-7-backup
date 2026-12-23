@@ -94,7 +94,7 @@ export function AppUpdatePrompt() {
     let active = true;
     void getAppUpdateRestartRecord().then((record) => {
       if (!active || !record) return;
-      if (record.updateId !== pendingUpdateId || record.attempts !== 1) return;
+      if (record.updateId !== pendingUpdateId || record.attempts >= 3) return;
       autoRestartedFor.current = pendingUpdateId;
       setDismissed(true);
       setTimeout(() => { void restartForAppUpdate(pendingUpdateId); }, 600);
@@ -159,7 +159,7 @@ export function AppUpdatePrompt() {
                     // update never applied, so reopening asked again.
                     setRestarting(true);
                     setDismissed(true);
-                    setTimeout(() => { void restartForAppUpdate(pendingUpdateId); }, 350);
+                    setTimeout(() => { void restartForAppUpdate(pendingUpdateId); }, 700);
                   }}
                   testID="app-update-restart"
                 >
