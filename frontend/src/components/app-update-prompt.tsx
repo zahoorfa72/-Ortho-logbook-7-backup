@@ -6,22 +6,24 @@ import { fontFamily, fontSize, makeStyles, radius, spacing, useTheme } from "@/s
 import {
   checkForAppUpdate,
   downloadAppUpdate,
-  getAppUpdateRestartRecord,
-  promptDecisionNow,
+  maybeAutoRestartPendingUpdate,
   restartForAppUpdate,
-  snoozeAppUpdate,
   subscribeAppUpdate,
   type AppUpdateState,
 } from "@/src/utils/app-update";
-import { progressPercent } from "@/src/utils/app-update-logic";
+import { decidePrompt, progressPercent } from "@/src/utils/app-update-logic";
 
 /**
- * Automatic in-app update notification.
+ * Automatic in-app update status.
  *
- * Checks EAS Update on launch and when the app returns to the foreground
- * (throttled, silent offline). When the admin publishes an update, every
- * user sees this dialog inside the app and downloads only the changes —
- * no website and no whole new APK for JS/UI/logic updates.
+ * Checks EAS Update on launch and when the app returns to the foreground.
+ * An available update downloads automatically and the app restarts
+ * automatically once when ready — there is no "Later"/dismiss that can
+ * hide an update and stick a phone on an old version (1.6.23 stuck
+ * phone, 2026-12-23). Only an error can be closed, and the next
+ * launch/foreground checks again; a failed download is never marked
+ * done. Loop protection (restart-record attempts, never restart the
+ * update already running) lives in app-update.ts.
  */
 export function AppUpdatePrompt() {
   if (Platform.OS === "web") return null; // web reloads to latest; no OTA prompt
@@ -33,11 +35,9 @@ export function AppUpdatePrompt() {
     availableUpdateId: null,
     message: null,
   });
-  const [decisionVisible, setDecisionVisible] = useState(false);
-  const [dismissed, setDismissed] = useState(false);
-  const autoDownloadedFor = useRef<string | null>(null);
-  const autoRestartedFor = useRef<string | null>(null);
+  const [errorClosedFor, setErrorClosedFor] = useState<string | null>(null);
   const [restarting, setRestarting] = useState(false);
+  const autoRestartTriedFor = useRef<string | null>(null);
 
   useEffect(() => subscribeAppUpdate(setUpdate), []);
 
@@ -54,28 +54,6 @@ export function AppUpdatePrompt() {
     };
   }, []);
 
-  useEffect(() => {
-    let active = true;
-    void promptDecisionNow().then((decision) => {
-      if (active) setDecisionVisible(decision !== "hide");
-    });
-    return () => {
-      active = false;
-    };
-  }, [update]);
-
-  // A new update must show even if an older prompt was dismissed this
-  // session, and it downloads automatically inside the dialog; the user
-  // only chooses Restart now / Later once it is ready.
-  useEffect(() => {
-    if (update.phase === "available" && update.availableUpdateId &&
-        autoDownloadedFor.current !== update.availableUpdateId) {
-      autoDownloadedFor.current = update.availableUpdateId;
-      setDismissed(false);
-      void downloadAppUpdate();
-    }
-  }, [update.phase, update.availableUpdateId]);
-
   const pendingUpdateId = downloadedUpdate?.updateId || update.availableUpdateId || null;
   // Downloaded update is the one already running: stale pending state,
   // never ask for a second restart for the same update.
@@ -83,26 +61,26 @@ export function AppUpdatePrompt() {
     pendingUpdateId === currentlyRunning.updateId;
   const pendingReady = isUpdatePending && !stalePending;
 
-  // The user already tapped Restart for this exact update once, but the
-  // reload did not apply (black screen / app closed first). Finish that
-  // one restart automatically on reopen instead of asking again. Only
-  // one automatic retry: if it still does not apply, the prompt returns
-  // with the error instead of looping.
+  // Update downloaded in an earlier session (native ON_LOAD check, or a
+  // restart that did not apply): finish it with one automatic restart
+  // on launch instead of asking. Attempts-capped in the service.
   useEffect(() => {
     if (!pendingReady || !pendingUpdateId) return;
-    if (autoRestartedFor.current === pendingUpdateId) return;
-    let active = true;
-    void getAppUpdateRestartRecord().then((record) => {
-      if (!active || !record) return;
-      if (record.updateId !== pendingUpdateId || record.attempts >= 3) return;
-      autoRestartedFor.current = pendingUpdateId;
-      setDismissed(true);
-      setTimeout(() => { void restartForAppUpdate(pendingUpdateId); }, 600);
-    });
-    return () => { active = false; };
+    if (autoRestartTriedFor.current === pendingUpdateId) return;
+    autoRestartTriedFor.current = pendingUpdateId;
+    void maybeAutoRestartPendingUpdate(pendingUpdateId);
   }, [pendingReady, pendingUpdateId]);
 
-  const visible = !dismissed && !restarting && (pendingReady || decisionVisible);
+  const decision = decidePrompt({
+    phase: pendingReady && update.phase !== "error" ? "ready" : update.phase,
+    availableUpdateId: pendingUpdateId,
+    runningUpdateId: currentlyRunning?.updateId || null,
+    now: Date.now(),
+  });
+  const errorKey = update.phase === "error" ? `${update.availableUpdateId}:${update.message}` : null;
+  const visible = !restarting && decision !== "hide" && errorKey !== errorClosedFor &&
+    (pendingReady || update.phase === "available" || update.phase === "downloading" ||
+      update.phase === "ready" || update.phase === "error");
   if (!visible) return null;
 
   const ready = pendingReady || update.phase === "ready";
@@ -117,55 +95,50 @@ export function AppUpdatePrompt() {
             {ready ? "Update ready" : "New update available"}
           </Text>
           <Text style={styles.body}>
-            {ready
-              ? "The update is downloaded. Restart the app to apply it. Your patient data stays on this phone."
-              : downloading
-                ? `Downloading only the changes${percent != null ? `… ${percent}%` : "…"}`
-                : "The administrator published an app update. Only the changes will download inside the app — no whole new app."}
+            {update.phase === "error" && update.message
+              ? update.message
+              : ready
+                ? (update.message ||
+                  "The update is downloaded. Restarting app to apply it… Your patient data stays on this phone.")
+                : downloading
+                  ? `Downloading only the changes${percent != null ? `… ${percent}%` : "…"}`
+                  : "The administrator published an app update. Only the changes will download inside the app — no whole new app."}
           </Text>
           {downloading ? (
             <ActivityIndicator color={colors.brandPrimary} style={{ marginVertical: spacing.md }} />
           ) : null}
-          {update.phase === "error" && update.message ? (
-            <Text style={styles.error}>{update.message}</Text>
-          ) : null}
           <View style={styles.actions}>
-            {!ready && !downloading ? (
-              <Pressable
-                style={styles.secondaryBtn}
-                onPress={() => {
-                  setDismissed(true);
-                  void snoozeAppUpdate();
-                }}
-                testID="app-update-later"
-              >
-                <Text style={styles.secondaryText}>Later</Text>
-              </Pressable>
-            ) : null}
-            {ready ? (
+            {update.phase === "error" ? (
               <>
                 <Pressable
                   style={styles.secondaryBtn}
-                  onPress={() => setDismissed(true)}
-                  testID="app-update-restart-later"
+                  onPress={() => setErrorClosedFor(errorKey)}
+                  testID="app-update-error-close"
                 >
-                  <Text style={styles.secondaryText}>Later</Text>
+                  <Text style={styles.secondaryText}>Close</Text>
                 </Pressable>
                 <Pressable
                   style={styles.primaryBtn}
-                  onPress={() => {
-                    // Close the Modal BEFORE reloading: reloading with
-                    // the Modal window open left a black screen and the
-                    // update never applied, so reopening asked again.
-                    setRestarting(true);
-                    setDismissed(true);
-                    setTimeout(() => { void restartForAppUpdate(pendingUpdateId); }, 700);
-                  }}
-                  testID="app-update-restart"
+                  onPress={() => void downloadAppUpdate()}
+                  testID="app-update-retry"
                 >
-                  <Text style={styles.primaryText}>Restart now</Text>
+                  <Text style={styles.primaryText}>Try again</Text>
                 </Pressable>
               </>
+            ) : ready ? (
+              <Pressable
+                style={styles.primaryBtn}
+                onPress={() => {
+                  // Close the Modal BEFORE reloading: reloading with
+                  // the Modal window open left a black screen and the
+                  // update never applied, so reopening asked again.
+                  setRestarting(true);
+                  setTimeout(() => { void restartForAppUpdate(pendingUpdateId, true); }, 700);
+                }}
+                testID="app-update-restart"
+              >
+                <Text style={styles.primaryText}>Restart now</Text>
+              </Pressable>
             ) : (
               <Pressable
                 style={[styles.primaryBtn, downloading && { opacity: 0.6 }]}

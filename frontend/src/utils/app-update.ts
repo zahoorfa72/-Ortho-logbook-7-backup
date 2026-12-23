@@ -6,12 +6,15 @@ import { Platform } from "react-native";
 import {
   automaticUpdatesEnabled,
   classifyAppUpdateError,
-  decidePrompt,
+  decideAutoUpdateAction,
+  MAX_AUTO_RESTART_ATTEMPTS,
   shouldRunAutomaticUpdateCheck,
   type AppUpdatePhase,
 } from "@/src/utils/app-update-logic";
 
-const SNOOZE_KEY = "ortho_app_update_snooze_v1";
+// Legacy "Later" storage from older builds. Never honoured again (it
+// hid updates and stuck a phone on 1.6.23); cleared on every check.
+const LEGACY_SNOOZE_KEY = "ortho_app_update_snooze_v1";
 const LAST_CHECK_KEY = "ortho_app_update_last_check_v1";
 const AUTOMATIC_UPDATES_KEY = "ortho_automatic_updates_enabled_v1";
 const RESTART_RECORD_KEY = "ortho_app_update_restart_v1";
@@ -84,54 +87,40 @@ function updateErrorMessage(error: any): { kind: string; message: string } {
   });
 }
 
-async function readSnooze(): Promise<{ updateId: string | null; at: number | null }> {
-  try {
-    const raw = await AsyncStorage.getItem(SNOOZE_KEY);
-    if (!raw) return { updateId: null, at: null };
-    const parsed = JSON.parse(raw);
-    return {
-      updateId: typeof parsed?.updateId === "string" ? parsed.updateId : null,
-      at: typeof parsed?.at === "number" ? parsed.at : null,
-    };
-  } catch {
-    return { updateId: null, at: null };
-  }
+function runningUpdateId(): string | null {
+  return Updates.updateId ? String(Updates.updateId) : null;
 }
 
-export async function snoozeAppUpdate(): Promise<void> {
-  const updateId = state.availableUpdateId;
-  setState({ ...state, phase: "idle" });
-  if (!updateId) return;
+async function clearLegacySnooze(): Promise<void> {
   try {
-    await AsyncStorage.setItem(SNOOZE_KEY, JSON.stringify({ updateId, at: Date.now() }));
+    await AsyncStorage.removeItem(LEGACY_SNOOZE_KEY);
   } catch {
-    // Snooze is a convenience only; never block the app on it.
+    // Never block the update path on storage cleanup.
   }
-}
-
-export async function promptDecisionNow(): Promise<"show" | "hide" | "restart"> {
-  const snooze = await readSnooze();
-  return decidePrompt({
-    phase: state.phase,
-    availableUpdateId: state.availableUpdateId,
-    snoozedUpdateId: snooze.updateId,
-    snoozedAt: snooze.at,
-    runningUpdateId: Updates.updateId ? String(Updates.updateId) : null,
-    now: Date.now(),
-  });
 }
 
 /**
  * Check EAS Update for a newer JS bundle (only the changes, not a whole
- * new APK). Automatic checks are throttled and fail silently offline;
- * manual checks report their result to the caller.
+ * new APK), download it automatically and restart automatically once
+ * when ready. No "Later"/dismiss can hide an available update (the
+ * 1.6.23 stuck phone). Automatic checks are throttled and fail silently
+ * offline; a manual "Check for updates" always forces the full
+ * check+download+restart and reports the real error text.
  */
 export async function checkForAppUpdate(manual = false): Promise<AppUpdateState> {
+  if (manual && checkInFlight) {
+    // A manual tap must force a fresh check, never just return an
+    // automatic check that may have been throttled or skipped.
+    await checkInFlight.catch(() => undefined);
+    return checkForAppUpdate(true);
+  }
   if (checkInFlight) return checkInFlight;
   checkInFlight = (async () => {
+    void clearLegacySnooze();
+    const automaticEnabled = await getAutomaticUpdatesEnabled();
     // Automatic updates OFF: skip automatic checks silently. Manual
     // "Check for updates" (manual=true) always runs.
-    if (!manual && !(await getAutomaticUpdatesEnabled())) return state;
+    if (!manual && !automaticEnabled) return state;
     if (!isAppUpdateConfigured()) {
       const next: AppUpdateState = {
         phase: Platform.OS === "web" ? "up-to-date" : "unavailable",
@@ -165,7 +154,7 @@ export async function checkForAppUpdate(manual = false): Promise<AppUpdateState>
         const manifest: any = (result as any).manifest;
         const availableId = manifest?.id ? String(manifest.id) : "available";
         // Already running this exact update: never prompt/download again.
-        if (Updates.updateId && availableId === String(Updates.updateId)) {
+        if (availableId === runningUpdateId()) {
           const next: AppUpdateState = {
             phase: "up-to-date",
             availableUpdateId: null,
@@ -174,13 +163,17 @@ export async function checkForAppUpdate(manual = false): Promise<AppUpdateState>
           setState(next);
           return next;
         }
-        const next: AppUpdateState = {
+        setState({ phase: "available", availableUpdateId: availableId, message: null });
+        const action = decideAutoUpdateAction({
           phase: "available",
           availableUpdateId: availableId,
-          message: null,
-        };
-        setState(next);
-        return next;
+          runningUpdateId: runningUpdateId(),
+          restartAttempts: 0,
+          automaticEnabled,
+          manual,
+        });
+        if (action === "download") return downloadAndRestart(manual);
+        return state;
       }
       const next: AppUpdateState = {
         phase: "up-to-date",
@@ -191,9 +184,10 @@ export async function checkForAppUpdate(manual = false): Promise<AppUpdateState>
       return next;
     } catch (error: any) {
       // Report the REAL reason: only a genuine network failure may say
-      // "check internet". No channel / nothing published for this
-      // runtime is a configuration state, not the user's internet.
-      // Automatic checks stay silent and never block the app.
+      // "check internet", and the real error text stays in the message.
+      // Automatic checks stay silent and never block the app; the next
+      // launch/foreground retries (a failed download is never marked
+      // done, so it cannot stick the phone on an old version).
       const classified = updateErrorMessage(error);
       const next: AppUpdateState = {
         phase: manual
@@ -214,33 +208,116 @@ export async function checkForAppUpdate(manual = false): Promise<AppUpdateState>
   }
 }
 
-/** Download only the changed bundle/assets, then offer a restart. */
+/** Manual download tap (prompt "Update now" / "Try again"): forces the
+ * full download + restart, with the real error text on failure. */
 export async function downloadAppUpdate(): Promise<AppUpdateState> {
   if (!isAppUpdateConfigured()) return checkForAppUpdate(true);
-  setState({ ...state, phase: "downloading" });
+  if (!state.availableUpdateId) return checkForAppUpdate(true);
+  return downloadAndRestart(true);
+}
+
+let downloadInFlight: Promise<AppUpdateState> | null = null;
+
+/** Download only the changed bundle/assets, then restart automatically
+ * once when ready (loop-capped by the restart record; manual always). */
+async function downloadAndRestart(manual: boolean): Promise<AppUpdateState> {
+  if (downloadInFlight) return downloadInFlight;
+  downloadInFlight = (async () => {
+    setState({ ...state, phase: "downloading", message: null });
+    try {
+      const result = await Updates.fetchUpdateAsync();
+      const manifest: any = (result as any).manifest;
+      const fetchedId = manifest?.id ? String(manifest.id) : state.availableUpdateId;
+      // isNew=false with a different available id means this update was
+      // already downloaded in an earlier session and is pending: it
+      // still must restart to apply, not report "up to date".
+      const pendingId = fetchedId && fetchedId !== runningUpdateId() ? fetchedId : null;
+      if (!result.isNew && !pendingId) {
+        const next: AppUpdateState = {
+          phase: "up-to-date",
+          availableUpdateId: null,
+          message: `You already have the latest published update (${currentVersionLabel()}).`,
+        };
+        setState(next);
+        return next;
+      }
+      const targetId = pendingId || state.availableUpdateId;
+      const record = await getAppUpdateRestartRecord();
+      const attempts = record && record.updateId === targetId ? record.attempts : 0;
+      const action = decideAutoUpdateAction({
+        phase: "ready",
+        availableUpdateId: targetId,
+        runningUpdateId: runningUpdateId(),
+        restartAttempts: attempts,
+        automaticEnabled: await getAutomaticUpdatesEnabled(),
+        manual,
+      });
+      if (action === "restart") {
+        const next: AppUpdateState = {
+          phase: "ready",
+          availableUpdateId: targetId,
+          message: "Update downloaded. Restarting app to apply it…",
+        };
+        setState(next);
+        // Short pause so the status dialog closes before reload
+        // (reloading with the Modal open left a black screen).
+        setTimeout(() => { void restartForAppUpdate(targetId, manual); }, 900);
+        return next;
+      }
+      const next: AppUpdateState = {
+        phase: "ready",
+        availableUpdateId: targetId,
+        message: `Update downloaded but could not apply automatically after ${MAX_AUTO_RESTART_ATTEMPTS} tries. Tap Restart now, or close the app fully and open it again.`,
+      };
+      setState(next);
+      return next;
+    } catch (error: any) {
+      const classified = updateErrorMessage(error);
+      const next: AppUpdateState = {
+        phase: classified.kind === "no-published-update" ? "up-to-date" : "error",
+        availableUpdateId: state.availableUpdateId,
+        message: classified.message,
+      };
+      setState(next);
+      return next;
+    }
+  })();
   try {
-    const result = await Updates.fetchUpdateAsync();
-    const next: AppUpdateState = {
-      phase: result.isNew ? "ready" : "up-to-date",
-      availableUpdateId: state.availableUpdateId,
-      message: result.isNew
-        ? "Update downloaded. Restart the app to apply it."
-        : "You already have the latest update.",
-    };
-    setState(next);
-    return next;
-  } catch (error: any) {
-    const classified = updateErrorMessage(error);
-    const next: AppUpdateState = {
-      phase: classified.kind === "no-published-update" ? "up-to-date" : "error",
-      availableUpdateId: state.availableUpdateId,
-      message: classified.kind === "network"
-        ? "Update download failed. Check internet and try again."
-        : classified.message,
-    };
-    setState(next);
-    return next;
+    return await downloadInFlight;
+  } finally {
+    downloadInFlight = null;
   }
+}
+
+/**
+ * An update downloaded in an earlier session (native ON_LOAD check or
+ * a restart that did not apply) is pending on launch: finish it with
+ * one automatic restart instead of asking. Capped by the restart
+ * record; never restarts the update already running; respects the
+ * Automatic updates switch. Returns true when a restart was started.
+ */
+export async function maybeAutoRestartPendingUpdate(
+  pendingUpdateId: string | null | undefined,
+): Promise<boolean> {
+  if (!pendingUpdateId || pendingUpdateId === runningUpdateId()) return false;
+  const record = await getAppUpdateRestartRecord();
+  const attempts = record && record.updateId === pendingUpdateId ? record.attempts : 0;
+  const action = decideAutoUpdateAction({
+    phase: "ready",
+    availableUpdateId: pendingUpdateId,
+    runningUpdateId: runningUpdateId(),
+    restartAttempts: attempts,
+    automaticEnabled: await getAutomaticUpdatesEnabled(),
+    manual: false,
+  });
+  if (action !== "restart") return false;
+  setState({
+    phase: "ready",
+    availableUpdateId: pendingUpdateId,
+    message: "Update downloaded. Restarting app to apply it…",
+  });
+  setTimeout(() => { void restartForAppUpdate(pendingUpdateId, false); }, 900);
+  return true;
 }
 
 export type AppUpdateRestartRecord = { updateId: string; attempts: number; at: number };
@@ -271,15 +348,42 @@ export async function getAppUpdateRestartRecord(): Promise<AppUpdateRestartRecor
 
 let restartInFlight = false;
 
-export async function restartForAppUpdate(updateId?: string | null): Promise<void> {
+export async function restartForAppUpdate(
+  updateId?: string | null,
+  manual = true,
+): Promise<void> {
   if (Platform.OS === "web") { (globalThis as any).window?.location?.reload?.(); return; }
   if (restartInFlight) return; // one restart only, double-tap safe
-  restartInFlight = true;
   const targetId = updateId || state.availableUpdateId || "";
+  // Never restart into the update already running (restart loop /
+  // second prompt). The restart worked; forget the record.
+  if (targetId && targetId === runningUpdateId()) {
+    await AsyncStorage.removeItem(RESTART_RECORD_KEY).catch(() => undefined);
+    setState({
+      phase: "up-to-date",
+      availableUpdateId: null,
+      message: `You already have the latest published update (${currentVersionLabel()}).`,
+    });
+    return;
+  }
+  restartInFlight = true;
   if (targetId) {
     try {
       const previous = await getAppUpdateRestartRecord();
-      const attempts = previous && previous.updateId === targetId ? previous.attempts + 1 : 1;
+      const previousAttempts =
+        previous && previous.updateId === targetId ? previous.attempts : 0;
+      // Automatic restarts are capped (loop protection); a manual
+      // Restart tap is the user's explicit way through and always runs.
+      if (!manual && previousAttempts >= MAX_AUTO_RESTART_ATTEMPTS) {
+        restartInFlight = false;
+        setState({
+          phase: "ready",
+          availableUpdateId: targetId,
+          message: `Update downloaded but could not apply automatically after ${MAX_AUTO_RESTART_ATTEMPTS} tries. Tap Restart now, or close the app fully and open it again.`,
+        });
+        return;
+      }
+      const attempts = previousAttempts + 1;
       await AsyncStorage.setItem(RESTART_RECORD_KEY,
         JSON.stringify({ updateId: targetId, attempts, at: Date.now() }));
     } catch {

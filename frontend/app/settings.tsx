@@ -16,9 +16,7 @@ import { triggerAutomaticDriveBackup } from "@/src/utils/storage/drive-auto-back
 import {
   checkForAppUpdate,
   currentVersionLabel,
-  downloadAppUpdate,
   getAutomaticUpdatesEnabled,
-  restartForAppUpdate,
   setAutomaticUpdatesEnabled,
 } from "@/src/utils/app-update";
 import {
@@ -78,21 +76,19 @@ export default function SettingsScreen() {
     setUpdateBusy(true);
     setUpdateStatus("Checking for updates…");
     try {
+      // Manual check forces check + download + restart in the service
+      // (no snooze/dismiss can hide it) and returns the real status or
+      // real error text to show here.
       const result = await checkForAppUpdate(true);
-      if (result.phase === "available") {
-        setUpdateStatus("New update available. Downloading only the changes…");
-        const downloaded = await downloadAppUpdate();
-        if (downloaded.phase === "ready") {
-          setUpdateStatus("Update downloaded. Restarting app to apply it…");
-          await restartForAppUpdate();
-          return;
-        }
-        setUpdateStatus(downloaded.message || "Update download failed. Try again.");
-      } else {
-        setUpdateStatus(result.message || "You already have the latest update.");
-      }
-    } catch {
-      setUpdateStatus("Could not check for updates on this phone. " + currentVersionLabel());
+      setUpdateStatus(result.message ||
+        (result.phase === "ready"
+          ? "Update downloaded. Restarting app to apply it…"
+          : result.phase === "downloading" || result.phase === "available"
+            ? "New update available. Downloading only the changes…"
+            : "You already have the latest update. " + currentVersionLabel()));
+    } catch (error: any) {
+      setUpdateStatus("Could not check for updates: " +
+        String(error?.message || error || "unknown error") + " · " + currentVersionLabel());
     } finally {
       setUpdateBusy(false);
     }
