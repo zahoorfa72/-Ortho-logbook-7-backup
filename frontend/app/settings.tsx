@@ -86,7 +86,7 @@ export default function SettingsScreen() {
       const result = await checkForAppUpdate(true);
       setUpdateStatus(result.message ||
         (result.phase === "ready"
-          ? "Update downloaded. Restarting app to apply it…"
+          ? "Update downloaded. Close the app fully and open it again to apply it."
           : result.phase === "downloading" || result.phase === "available"
             ? "New update available. Downloading only the changes…"
             : "You already have the latest update. " + currentVersionLabel()));
@@ -144,11 +144,11 @@ export default function SettingsScreen() {
       </View>
       <View style={{ flex: 1 }}>
         <Text style={styles.rowLabel}>
-          {updatePhase === "restart-failed" ? "Retry restart" : "Try update again"}
+          {updatePhase === "restart-failed" ? "Close app now" : "Try update again"}
         </Text>
         <Text style={styles.rowSub}>
           {updatePhase === "restart-failed"
-            ? "Restart failed. Tap to retry restarting into the downloaded update."
+            ? "Update downloaded. Tap to close the app, then open it again to apply the update."
             : "Update check/download failed. Tap to try again."}
         </Text>
       </View>

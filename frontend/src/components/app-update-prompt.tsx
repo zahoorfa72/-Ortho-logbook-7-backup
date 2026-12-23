@@ -100,14 +100,14 @@ export function AppUpdatePrompt() {
       <View style={styles.backdrop}>
         <View style={styles.card} testID="app-update-prompt">
           <Text style={styles.title}>
-            {restartFailed ? "Restart failed" : ready ? "Update ready" : "New update available"}
+            {restartFailed ? "Update ready" : ready ? "Update ready" : "New update available"}
           </Text>
           <Text style={styles.body}>
             {(update.phase === "error" || restartFailed) && update.message
               ? update.message
               : ready
                 ? (update.message ||
-                  "The update is downloaded. Restarting app to apply it… Your patient data stays on this phone.")
+                  "Update downloaded. Tap Close app now, then open the app again — the update applies on reopen. Your patient data stays on this phone.")
                 : downloading
                   ? `Downloading only the changes${percent != null ? `… ${percent}%` : "…"}`
                   : "The administrator published an app update. Only the changes will download inside the app — no whole new app."}
@@ -130,7 +130,7 @@ export function AppUpdatePrompt() {
                   onPress={() => void retryAppUpdate()}
                   testID={restartFailed ? "app-update-retry-restart" : "app-update-retry"}
                 >
-                  <Text style={styles.primaryText}>{restartFailed ? "Retry restart" : "Try again"}</Text>
+                  <Text style={styles.primaryText}>{restartFailed ? "Close app now" : "Try again"}</Text>
                 </Pressable>
               </>
             ) : ready ? (
@@ -144,7 +144,7 @@ export function AppUpdatePrompt() {
                 }}
                 testID="app-update-restart"
               >
-                <Text style={styles.primaryText}>Restart now</Text>
+                <Text style={styles.primaryText}>Close app now</Text>
               </Pressable>
             ) : (
               <Pressable

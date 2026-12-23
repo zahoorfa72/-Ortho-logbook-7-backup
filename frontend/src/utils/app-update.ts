@@ -1,7 +1,7 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import Constants from "expo-constants";
 import * as Updates from "expo-updates";
-import { Platform } from "react-native";
+import { BackHandler, Platform } from "react-native";
 
 import {
   automaticUpdatesEnabled,
@@ -265,12 +265,15 @@ async function downloadAndRestart(manual: boolean): Promise<AppUpdateState> {
         const next: AppUpdateState = {
           phase: "ready",
           availableUpdateId: targetId,
-          message: "Update downloaded. Restarting app to apply it…",
+          message: "Update downloaded. Tap Close app now, then open the app again — the update applies on reopen. Your patient data stays on this phone.",
         };
         setState(next);
-        // Short pause so the status dialog closes before reload
-        // (reloading with the Modal open left a black screen).
-        setTimeout(() => { void restartForAppUpdate(targetId, manual); }, 900);
+        // NEVER reloadAsync: on the installed native build it hangs on
+        // a white screen for 10+ minutes, the user kills the app, and
+        // anti-bricking marks the update failed -- the phone then stays
+        // on the old version forever (2026-12-23, stuck 1.6.23). The
+        // downloaded update applies natively on the next cold start;
+        // the prompt button closes the app so reopening applies it.
         return next;
       }
       const next: AppUpdateState = {
@@ -334,10 +337,9 @@ export async function maybeAutoRestartPendingUpdate(
   setState({
     phase: "ready",
     availableUpdateId: pendingUpdateId,
-    message: "Update downloaded. Restarting app to apply it…",
+    message: "Update downloaded. Tap Close app now, then open the app again — the update applies on reopen. Your patient data stays on this phone.",
   });
-  setTimeout(() => { void restartForAppUpdate(pendingUpdateId, false); }, 900);
-  return true;
+  return false;
 }
 
 export type AppUpdateRestartRecord = { updateId: string; attempts: number; at: number };
@@ -410,55 +412,23 @@ export async function restartForAppUpdate(
       // Record is a convenience; never block the restart on it.
     }
   }
-  // Hide the update Modal on EVERY restart path (automatic, pending
-  // on launch, manual tap) and give it time to unmount before reload.
-  // Before this, only the manual tap closed the Modal; the automatic
-  // restart reloaded with the Modal window still open and the phone
-  // sat on its dark backdrop -- the black screen on every update.
+  // NEVER reloadAsync (white-screen hang above). Hide the Modal, then
+  // exit the app process; expo-updates applies the pending downloaded
+  // update natively on the next cold start. One tap here + reopen.
   setState({
     phase: "restarting",
     availableUpdateId: targetId || state.availableUpdateId,
-    message: "Update downloaded. Restarting app to apply it…",
+    message: "Closing app… open it again to apply the update.",
   });
   await new Promise((resolve) => setTimeout(resolve, 700));
-  // Watchdog: if this JS is still alive 8s after the reload started,
-  // the restart did not finish (hung/black screen). Surface an explicit
-  // Retry restart option instead of leaving no way to retry. A
-  // successful reload replaces this JS, so the timer never fires.
-  setTimeout(() => {
-    if (state.phase !== "restarting") return;
-    restartInFlight = false;
-    setState({
-      phase: "restart-failed",
-      availableUpdateId: targetId || state.availableUpdateId,
-      message: "Restart failed: the app did not restart. Tap Retry restart, or close the app fully and open it again; the downloaded update applies then, no second download.",
-    });
-  }, 8000);
+  restartInFlight = false;
   try {
-    // Light reload screen with spinner, never the black screen: the
-    // default reload surface + the still-open prompt Modal left a black
-    // screen that never applied, so reopening asked to restart again.
-    try {
-      await Updates.reloadAsync({
-        reloadScreenOptions: {
-          backgroundColor: "#F9F8F6",
-          fade: false,
-          spinner: { enabled: true, color: "#2F5D46", size: "large" },
-        },
-      });
-    } catch {
-      // Installed native runtime may reject reloadScreenOptions:
-      // retry the plain reload immediately instead of showing the
-      // Restart prompt again (the second-restart bug).
-      await Updates.reloadAsync();
-    }
-  } catch (error: any) {
-    restartInFlight = false;
+    BackHandler.exitApp();
+  } catch {
     setState({
       phase: "restart-failed",
       availableUpdateId: targetId || state.availableUpdateId,
-      message: "Restart failed: " + String(error?.message || error || "unknown error") +
-        ". Tap Retry restart, or close the app fully and open it again; the downloaded update applies then, no second download.",
+      message: "Close the app fully (swipe it away from recent apps), then open it again — the downloaded update applies then, no second download.",
     });
   }
 }

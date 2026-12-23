@@ -21,26 +21,26 @@ test("failed restart and failed check surface the prompt, never hide", () => {
 test("every restart failure path lands in restart-failed with retry wording", () => {
   // reload threw, watchdog hung, automatic attempts capped (3 paths)
   assert.ok((update.match(/phase: "restart-failed"/g) || []).length >= 4);
-  assert.match(update, /Restart failed: the app did not restart\. Tap Retry restart/);
+  assert.match(update, /Close the app fully/);
   assert.match(update, /export async function retryAppUpdate/);
   assert.match(update, /state\.phase === "restart-failed"[\s\S]{0,120}restartForAppUpdate\(state\.availableUpdateId, true\)/);
 });
 
 test("prompt shows Retry restart button wired to retry", () => {
-  assert.match(prompt, /Restart failed/);
+  assert.match(prompt, /Close app now/);
   assert.match(prompt, /app-update-retry-restart/);
   assert.match(prompt, /void retryAppUpdate\(\)/);
-  assert.match(prompt, /restartFailed \? "Retry restart" : "Try again"/);
+  assert.match(prompt, /restartFailed \? "Close app now" : "Try again"/);
 });
 
 test("Settings keeps retry option after prompt closed", () => {
   assert.match(settings, /settings-update-retry/);
   assert.match(settings, /subscribeAppUpdate/);
-  assert.match(settings, /Retry restart/);
+  assert.match(settings, /Close app now/);
 });
 
-test("version 1.6.52 fresh OTA id, runtime pinned 1.6.5", () => {
-  assert.equal(appJson.expo.version, "1.6.52");
+test("version 1.6.53 fresh OTA id, runtime pinned 1.6.5", () => {
+  assert.equal(appJson.expo.version, "1.6.53");
   assert.equal(appJson.expo.runtimeVersion, "1.6.5");
-  assert.equal(appJson.expo.android.versionCode, 80);
+  assert.equal(appJson.expo.android.versionCode, 81);
 });
