@@ -10,7 +10,7 @@ import test from "node:test";
 // download/launch never completed and the phone stayed old.
 // Fix: boot-light first launch on every platform. Heavy engines
 // mount seconds after first paint; no feature is removed.
-const layout = readFileSync(new URL("../frontend/app/_layout.tsx", import.meta.url), "utf8");
+const layout = readFileSync(new URL("../frontend/src/full-layout.tsx", import.meta.url), "utf8");
 const update = readFileSync(new URL("../frontend/src/utils/app-update.ts", import.meta.url), "utf8");
 const appJson = JSON.parse(readFileSync(new URL("../frontend/app.json", import.meta.url), "utf8"));
 
@@ -37,7 +37,7 @@ test("apply path unchanged: close app, no reloadAsync white hang", () => {
 });
 
 test("fresh version for a new update ID, runtime pinned for installed APKs", () => {
-  assert.equal(appJson.expo.version, "1.6.57");
+  assert.equal(appJson.expo.version, "1.6.58");
   assert.equal(appJson.expo.runtimeVersion, "1.6.57");
   assert.equal(appJson.expo.updates.checkAutomatically, "ON_LOAD");
   assert.equal(appJson.expo.updates.requestHeaders["expo-channel-name"], "production");

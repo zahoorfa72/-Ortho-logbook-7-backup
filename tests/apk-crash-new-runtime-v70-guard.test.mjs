@@ -9,9 +9,9 @@ const read = (p) => readFileSync(new URL("../" + p, import.meta.url), "utf8");
 // same runtime never opens it.
 test("1.6.57 new runtime makes carried-over 1.6.5 OTA bundles ineligible", () => {
   const app = JSON.parse(read("frontend/app.json")).expo;
-  assert.equal(app.version, "1.6.57");
+  assert.equal(app.version, "1.6.58");
   assert.equal(app.runtimeVersion, "1.6.57");
-  assert.ok(app.android.versionCode >= 85);
+  assert.ok(app.android.versionCode >= 86);
 });
 
 test("slug default stays the EAS project slug", () => {
@@ -33,7 +33,7 @@ test("startup chain does not statically evaluate Drive/Google/image engines", ()
   assert.ok(!/^import .*patient-image-download/m.test(sync));
   assert.ok(!/^import .*patient-image-expiry/m.test(sync));
   assert.ok(sync.includes('import("@/src/utils/storage/drive-auto-backup")'));
-  const layout = read("frontend/app/_layout.tsx");
+  const layout = read("frontend/src/full-layout.tsx");
   assert.ok(!/^import \{ AppUpdatePrompt \}/m.test(layout));
   assert.ok(layout.includes("DeferredAppUpdatePrompt"));
 });
