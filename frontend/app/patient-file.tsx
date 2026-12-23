@@ -31,7 +31,7 @@ import {
   attachPhotoToPatient, attachNoteImage, collectLocalNoteImages, backfillNoteImageRefs, separateNoteImagesForPatient, applyDeletedNoteImages, recordNoteImageLocalMap, recordNoteImageOwners, removeNoteImageLocalMap, removeNoteImageLocalMapByUri, getNoteImageOwners, dischargePatient, getDeptRecord, getPatientForDepartment,
   listDeptRecords, listDepartmentUsers, replyReview, requestReview, stopDosage,
   addVitals, addOrder, addTask, addOperation, completeDeptEntry,
-  addNotePage, deleteNotePage, deletePatientHistory, transferPatient, updateNotePage, userCanDelete, listUnifiedNotePages, getNoteImageLocalMap, getPatientImageMetaForPatient, filterNoteImagesFromPhotos, type DeptRecord, type DeptUser,
+  addNotePage, deleteNotePage, deletePatientHistory, transferPatient, updateNotePage, userCanDelete, listUnifiedNotePages, recordPatientVisit, getNoteImageLocalMap, getPatientImageMetaForPatient, filterNoteImagesFromPhotos, type DeptRecord, type DeptUser,
 } from "@/src/department/dept-store";
 import { QrView, qrHtmlTable, escapeHtmlText } from "@/src/department/qr-view";
 import { processEmailQueue } from "@/src/department/dept-email";
@@ -100,6 +100,17 @@ export default function PatientFileScreen() {
   const deptUser: DeptUser = useMemo(() => ({
     id: user?.id || "", email: user?.email || "", name: user?.name || "User", role: user?.role || "staff",
   }), [user]);
+  // Admin audit: who visited which patient, date & time (deduped 10 min).
+  const visitRecordedRef = useRef("");
+  useEffect(() => {
+    if (!patientId || !user?.id || visitRecordedRef.current === patientId + user.id) return;
+    visitRecordedRef.current = patientId + user.id;
+    try {
+      const p = getPatientForDepartment(patientId);
+      const visit = recordPatientVisit({ patientId, patientName: p?.name || "", mrNo: p?.mrNo || "", user: deptUser });
+      if (visit) { queueOrthoRecordSync("dept_records", visit.id); queueDriveBackupForTable("dept_records"); }
+    } catch {}
+  }, [patientId, user?.id, deptUser]);
   // Patient pictures auto-download from the Drive PDF for EVERY user
   // (admin/doctor/staff, no admin permission) when the file opens.
   // Expired non-admin images stay expired; new images still arrive.
