@@ -291,13 +291,20 @@ export async function restartForAppUpdate(updateId?: string | null): Promise<voi
     // Light reload screen with spinner, never the black screen: the
     // default reload surface + the still-open prompt Modal left a black
     // screen that never applied, so reopening asked to restart again.
-    await Updates.reloadAsync({
-      reloadScreenOptions: {
-        backgroundColor: "#F9F8F6",
-        fade: true,
-        spinner: { enabled: true, color: "#2F5D46", size: "large" },
-      },
-    });
+    try {
+      await Updates.reloadAsync({
+        reloadScreenOptions: {
+          backgroundColor: "#F9F8F6",
+          fade: true,
+          spinner: { enabled: true, color: "#2F5D46", size: "large" },
+        },
+      });
+    } catch {
+      // Installed native runtime may reject reloadScreenOptions:
+      // retry the plain reload immediately instead of showing the
+      // Restart prompt again (the second-restart bug).
+      await Updates.reloadAsync();
+    }
   } catch (error: any) {
     restartInFlight = false;
     setState({
