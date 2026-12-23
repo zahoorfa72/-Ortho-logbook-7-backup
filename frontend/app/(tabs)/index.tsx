@@ -53,6 +53,7 @@ import { deletePatientImagePdfFromDrive, getPatientPdfUploadStatus, getPendingPa
 import { uploadMergedPatientImagePdf } from "@/src/utils/storage/patient-image-download";
 import { operationNoteUndonePatientIds, ensureOperationNoteReminders, markAllOperationNotesDone } from "@/src/department/dept-store";
 import { processEmailQueue } from "@/src/department/dept-email";
+import { operationNoteBarDueToday, markOperationNoteBarShown, showOperationNoteSystemNotification } from "@/src/utils/operation-note-bar";
 
 type LabScanStatus = {
   status: "not-scanned" | "queued" | "scanning" | "success" | "failed" | "stopped";
@@ -342,9 +343,21 @@ export default function Logbook() {
   const { user, logout } = useAuth();
   const [workspaceMemberNames, setWorkspaceMemberNames] = useState<Record<string, string>>({});
   const [operationNoteUndoneIds, setOperationNoteUndoneIds] = useState<Set<string>>(new Set());
+  const [opNoteBar, setOpNoteBar] = useState(0);
   useFocusEffect(useCallback(() => {
     try {
-      setOperationNoteUndoneIds(operationNoteUndonePatientIds(user?.role));
+      const undoneIds = operationNoteUndonePatientIds(user?.role);
+      setOperationNoteUndoneIds(undoneIds);
+      // Mobile bar once a day (doctor/admin): top bar in app, plus web
+      // system notification if permission was granted.
+      if (undoneIds.size > 0 && (user?.role === "doctor" || user?.role === "admin")) {
+        void operationNoteBarDueToday().then((due) => {
+          if (!due) return;
+          setOpNoteBar(undoneIds.size);
+          void markOperationNoteBarShown();
+          void showOperationNoteSystemNotification(undoneIds.size);
+        });
+      }
       // Repeated undone-note reminder from the main app screen too
       // (web + Android): today's digest to all doctors, email from
       // day 2 with direct patient file links.
@@ -1404,6 +1417,35 @@ export default function Logbook() {
         </View>
       ) : null}
 
+      {opNoteBar > 0 ? (
+        <View style={[styles.reminder, { backgroundColor: "#FDE8E8" }]} testID="opnote-mobile-bar">
+          <View style={[styles.reminderIcon, { backgroundColor: "#B3261E" }]}>
+            <Ionicons name="alert-circle-outline" size={20} color="#FFFFFF" />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.reminderTitle}>{opNoteBar} operation note(s) undone</Text>
+            <Text style={styles.reminderSub} numberOfLines={2}>Complete the operation note(s) today. This bar shows once a day.</Text>
+          </View>
+          <View style={styles.reminderActions}>
+            {user?.role === "admin" ? (
+              <Pressable testID="opnote-bar-done-all" hitSlop={6} style={styles.reminderCta}
+                onPress={() => {
+                  try {
+                    const done = markAllOperationNotesDone({ id: user.id, email: user.email || "", name: user.name || "Admin", role: "admin" });
+                    setOperationNoteUndoneIds(new Set()); setOpNoteBar(0);
+                    Alert.alert("Done", done + " operation note(s) marked done.");
+                  } catch (e: any) { Alert.alert("Failed", String(e?.message || "Failed.")); }
+                }}>
+                <Text style={styles.reminderCtaText}>Done all ({opNoteBar})</Text>
+              </Pressable>
+            ) : null}
+            <Pressable testID="opnote-bar-dismiss" hitSlop={6} style={styles.reminderDismiss} onPress={() => setOpNoteBar(0)}>
+              <Ionicons name="close" size={18} color={colors.muted} />
+            </Pressable>
+          </View>
+        </View>
+      ) : null}
+
       {reminder.show ? (
         <View style={styles.reminder} testID="backup-reminder-banner">
           <View style={styles.reminderIcon}>
@@ -1494,24 +1536,18 @@ export default function Logbook() {
                 <Pressable
                   testID="logbook-opnote-done-all"
                   accessibilityRole="button"
-                  onPress={() => Alert.alert(
-                    "Mark all operation notes done?",
-                    operationNoteUndoneIds.size + " undone operation note(s) will be marked done by admin one time and old undone alerts cleared. Patient data is not deleted.",
-                    [
-                      { text: "Cancel", style: "cancel" },
-                      { text: "Mark all done", onPress: () => {
-                        try {
-                          const done = markAllOperationNotesDone({ id: user.id, email: user.email || "", name: user.name || "Admin", role: "admin" });
-                          setOperationNoteUndoneIds(new Set());
-                          Alert.alert("Done", done + " operation note(s) marked done.");
-                        } catch (e: any) { Alert.alert("Failed", String(e?.message || "Failed.")); }
-                      } },
-                    ],
-                  )}
+                  onPress={() => {
+                    // ONE tap done with count (no confirm step).
+                    try {
+                      const done = markAllOperationNotesDone({ id: user.id, email: user.email || "", name: user.name || "Admin", role: "admin" });
+                      setOperationNoteUndoneIds(new Set()); setOpNoteBar(0);
+                      Alert.alert("Done", done + " operation note(s) marked done.");
+                    } catch (e: any) { Alert.alert("Failed", String(e?.message || "Failed.")); }
+                  }}
                   style={{ alignSelf: "flex-start", marginTop: spacing.xs, paddingHorizontal: spacing.sm, paddingVertical: 4, borderRadius: radius.pill, backgroundColor: "#FDE8E8" }}
                 >
                   <Text style={{ color: "#B3261E", fontFamily: fontFamily.semibold, fontSize: fontSize.xs }}>
-                    {operationNoteUndoneIds.size} operation note(s) undone · admin mark all done
+                    {operationNoteUndoneIds.size} operation note(s) undone · tap: done all ({operationNoteUndoneIds.size})
                   </Text>
                 </Pressable>
               ) : null}
