@@ -17,11 +17,15 @@ import { ToastProvider, useToast } from "@/src/components/toast";
 import { queryClient } from "@/src/query-client";
 import { initializeDatabase, repairDatabaseData } from "@/src/db/database";
 import { ThemeProvider, useTheme } from "@/src/theme";
-import { startAutomaticDriveBackup } from "@/src/utils/storage/drive-auto-backup";
-import { attemptDueLowStockReport, checkAndSendImmediateLowStockAlerts } from "@/src/utils/low-stock-auto-report";
 import { DriveSyncIndicator } from "@/src/utils/storage/drive-sync-status";
-import { SupabaseChangeApprovalAlert } from "@/src/components/supabase-change-approval-alert";
-import { SupabaseSyncStatus } from "@/src/components/supabase-sync-status";
+// Boot-ultra-light (1.6.55): heavy engines are NOT top-level imports.
+// drive-auto-backup pulls expo-background-task/task-manager + the whole
+// Google Drive module, low-stock pulls expo-print/sharing/file-system,
+// and the Supabase pills pull the sync engine. Evaluating all of that
+// during bundle load made the first launch of a new OTA bundle hang on
+// the stuck phone (white screen, kill, anti-bricking rollback to the
+// embedded 1.6.23, update ID burned). They load dynamically, seconds
+// after first paint; no feature is removed.
 import { AppUpdatePrompt } from "@/src/components/app-update-prompt";
 import { PwaInstallBanner } from "@/src/components/pwa-install-banner";
 import { installGlobalErrorCapture } from "@/src/utils/problem-report";
@@ -68,7 +72,11 @@ function LowStockAlertBootstrap() {
     const run = async () => {
       if (running || AppState.currentState !== "active") return;
       running = true;
+      let checkAndSendImmediateLowStockAlerts: any = null;
       try {
+        const mod = await import("@/src/utils/low-stock-auto-report");
+        checkAndSendImmediateLowStockAlerts = mod.checkAndSendImmediateLowStockAlerts;
+        const attemptDueLowStockReport = mod.attemptDueLowStockReport;
         const scheduled = await attemptDueLowStockReport();
         if (active && /automatically sent|successfully/i.test(scheduled) && !/not due yet|already been sent/i.test(scheduled)) {
           const channels = ["Gmail", "WhatsApp"].filter(channel => new RegExp("\\b" + channel + "\\b", "i").test(scheduled));
@@ -103,6 +111,32 @@ function LowStockAlertBootstrap() {
   return null;
 }
 
+function DeferredSupabaseSyncStatus() {
+  const [Comp, setComp] = useState<any>(null);
+  useEffect(() => {
+    let live = true;
+    const t = setTimeout(() => {
+      import("@/src/components/supabase-sync-status")
+        .then(m => { if (live) setComp(() => m.SupabaseSyncStatus); })
+        .catch(() => {});
+    }, Platform.OS === "web" ? 4000 : 12000);
+    return () => { live = false; clearTimeout(t); };
+  }, []);
+  return Comp ? <Comp /> : null;
+}
+
+function DeferredApprovalAlert() {
+  const [Comp, setComp] = useState<any>(null);
+  useEffect(() => {
+    let live = true;
+    import("@/src/components/supabase-change-approval-alert")
+      .then(m => { if (live) setComp(() => m.SupabaseChangeApprovalAlert); })
+      .catch(() => {});
+    return () => { live = false; };
+  }, []);
+  return Comp ? <Comp /> : null;
+}
+
 function StatusOverlay() {
   // Movable overlay pills over the whole app screen. The container lets
   // touches through (box-none) so only the pills themselves are touchable,
@@ -111,7 +145,7 @@ function StatusOverlay() {
   return (
     <View pointerEvents="box-none" style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: 0, zIndex: 999, elevation: 12 }}>
       <DriveSyncIndicator />
-      <SupabaseSyncStatus />
+      <DeferredSupabaseSyncStatus />
     </View>
   );
 }
@@ -123,7 +157,12 @@ function DatabaseBootstrap({ children }: { children: React.ReactNode }) {
   const repair = () => {
     try {
       initializeDatabase();
-      InteractionManager.runAfterInteractions(() => { try { repairDatabaseData(); } catch {} });
+      // Repair scans local data; never during first launch of a new
+      // OTA bundle (hang -> kill -> rollback). 45s after open on
+      // native, still every launch, errors swallowed as before.
+      setTimeout(() => {
+        InteractionManager.runAfterInteractions(() => { try { repairDatabaseData(); } catch {} });
+      }, Platform.OS === "web" ? 8000 : 45000);
       setError(null);
       setReady(true);
     } catch (e:any) {
@@ -157,7 +196,11 @@ function DatabaseBootstrap({ children }: { children: React.ReactNode }) {
     // never applied and every fresh update ID was burned the same way.
     let stopBackup: (() => void) | null = null;
     const t = setTimeout(
-      () => { stopBackup = startAutomaticDriveBackup(); },
+      () => {
+        import("@/src/utils/storage/drive-auto-backup")
+          .then(m => { stopBackup = m.startAutomaticDriveBackup(); })
+          .catch(() => {});
+      },
       Platform.OS === "web" ? 4000 : 15000,
     );
     return () => { clearTimeout(t); stopBackup?.(); };
@@ -245,7 +288,7 @@ export default function RootLayout() {
                     {deferredReady ? <LowStockAlertBootstrap /> : null}
                     <ThemedStatusBar />
                     
-                    {deferredReady ? <SupabaseChangeApprovalAlert /> : null}
+                    {deferredReady ? <DeferredApprovalAlert /> : null}
                     <AppUpdatePrompt />
                     {deferredReady ? <PwaInstallBanner /> : null}
 
