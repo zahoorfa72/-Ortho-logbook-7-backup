@@ -3,7 +3,7 @@ import { Platform } from "react-native";
 // PDF page rendering: native module on Android/iOS; pdf.js in browser.
 async function loadPdfJs(): Promise<any> {
   const w: any = globalThis as any;
-  if (w.pdfjsLib) return w.pdfjsLib;
+  if (w.pdfjsLib?.GlobalWorkerOptions?.workerSrc) return w.pdfjsLib;
   await new Promise<void>((resolve, reject) => {
     const script = document.createElement("script");
     script.src = "https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js";
@@ -33,8 +33,35 @@ async function loadPdfJs(): Promise<any> {
 
 async function openPdf(uri: string): Promise<any> {
   const pdfjs = await loadPdfJs();
-  const data = await (await fetch(uri)).arrayBuffer();
+  const res = await fetch(uri);
+  if (!res.ok) throw new Error("PDF could not be opened in this browser (HTTP " + res.status + ").");
+  const data = await res.arrayBuffer();
   return pdfjs.getDocument({ data }).promise;
+}
+// Bytes-direct path: Cloudflare CSP connect-src blocked fetch(blob:)
+// (GitHub Pages has no CSP, so it worked there only). Patient PDF
+// auto-download must never round-trip bytes through a blob URL.
+export async function convertPdfBytesToImages(bytes: Uint8Array, options: any = {}): Promise<any[]> {
+  if (Platform.OS !== "web") throw new Error("PDF bytes conversion is web only.");
+  const pdfjs = await loadPdfJs();
+  // pdf.js may detach the buffer; hand it a copy.
+  const pdf = await pdfjs.getDocument({ data: bytes.slice() }).promise;
+  const pages: any[] = [];
+  for (let i = 0; i < pdf.numPages; i++) {
+    const pdfPage = await pdf.getPage(i + 1);
+    const scale = Number(options.scale || 2);
+    const viewport = pdfPage.getViewport({ scale });
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.floor(viewport.width);
+    canvas.height = Math.floor(viewport.height);
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("PDF page could not be rendered in this browser.");
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    await pdfPage.render({ canvasContext: ctx, viewport }).promise;
+    pages.push({ uri: canvas.toDataURL("image/jpeg", Number(options.quality || 0.92)) });
+  }
+  return pages;
 }
 
 export async function getPdfInfo(uri: string): Promise<any> {

@@ -47,7 +47,16 @@ export async function getPatientArchivePdfBytes(localUri: string): Promise<Uint8
     return raw instanceof Uint8Array ? raw : new Uint8Array(raw);
   }
   if (/^(data:|blob:|https?:)/i.test(uri)) {
-    try { return new Uint8Array(await (await fetch(uri)).arrayBuffer()); } catch { return null; }
+    try {
+      const res = await fetch(uri);
+      if (!res.ok) return null;
+      return new Uint8Array(await res.arrayBuffer());
+    } catch (e) {
+      // Never swallow silently: CSP blocking fetch(blob:) hid here as
+      // "could not be read in the browser" for every Cloudflare user.
+      console.warn("[patient-pdf] bytes fetch failed", e);
+      return null;
+    }
   }
   return null;
 }
@@ -678,6 +687,16 @@ async function readPdfHeader(uri: string): Promise<string> {
   } finally { await handle.close(); }
 }
 
+/** Install downloaded PDF bytes directly (web). Avoids blob-URL +
+ * fetch round-trip that Cloudflare CSP connect-src blocked. */
+export async function installPatientImageArchivePdfBytes(
+  metadata: Omit<PatientImageArchive, "localUri"> & { localUri?: string },
+  bytes: Uint8Array,
+): Promise<void> {
+  if (Platform.OS !== "web") throw new Error("PDF bytes install is web only.");
+  if (!bytes || bytes.length < 8) throw new Error("The patient image PDF could not be read in the browser.");
+  await installWebPatientPdf(metadata, bytes);
+}
 export async function installPatientImageArchivePdf(
   metadata: Omit<PatientImageArchive, "localUri"> & { localUri?: string },
   sourceUri: string,

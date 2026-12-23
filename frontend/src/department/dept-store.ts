@@ -341,11 +341,16 @@ export function admitPatient(input: {
   return { admission, qr };
 }
 
-export function updateAdmissionSection(admissionId: string, section: "preOp" | "postOp", text: string, user: DeptUser, penStrokes?: any[]) {
+export function updateAdmissionSection(admissionId: string, section: "preOp" | "postOp", text: string, user: DeptUser, penStrokes?: any[], images?: { imageUris?: string[]; imageRefs?: NoteImageRef[] }) {
   const admission = getDeptRecord(admissionId);
   if (!admission) throw new Error("Admission not found.");
   return updateRecord(admissionId, {
-    payload: { ...admission.payload, [section]: text, [`${section}PenStrokes`]: penStrokes ?? admission.payload[`${section}PenStrokes`] ?? [] },
+    payload: { ...admission.payload, [section]: text,
+      [`${section}PenStrokes`]: penStrokes ?? admission.payload[`${section}PenStrokes`] ?? [],
+      // Note-image refs must persist on legacy pre/post-op pages too,
+      // or bytes upload orphaned and other users can never resolve.
+      [`${section}ImageUris`]: images?.imageUris ?? admission.payload[`${section}ImageUris`] ?? [],
+      [`${section}ImageRefs`]: images?.imageRefs ?? admission.payload[`${section}ImageRefs`] ?? [] },
   }, user);
 }
 
@@ -1488,7 +1493,8 @@ export function listUnifiedNotePages(patientId: string): DeptRecord[] {
     for (const [field, category] of [["preOp", "preop"], ["postOp", "postop"]] as const) {
       const text = String(admission.payload[field] || "").trim();
       const pen = Array.isArray(admission.payload[`${field}PenStrokes`]) ? admission.payload[`${field}PenStrokes`] : [];
-      if (!text && !pen.length) continue;
+      const imageRefs = Array.isArray(admission.payload[`${field}ImageRefs`]) ? admission.payload[`${field}ImageRefs`] : [];
+      if (!text && !pen.length && !imageRefs.length) continue;
       pages.push({
         ...admission,
         id: `admission-note:${admission.id}:${category}`,
@@ -1497,6 +1503,8 @@ export function listUnifiedNotePages(patientId: string): DeptRecord[] {
         summary: text.slice(0, 160),
         payload: {
           noteCategory: category, text, penStrokes: pen,
+          imageUris: Array.isArray(admission.payload[`${field}ImageUris`]) ? admission.payload[`${field}ImageUris`] : [],
+          imageRefs,
           typeStyle: text ? "letters" : "hand", startLine: 0,
           sourceAdmissionId: admission.id, sourceField: field,
           patientName: admission.payload.patientName || "", mrNo: admission.payload.mrNo || "",
@@ -1764,7 +1772,8 @@ export function updateNotePage(input: {
       throw new Error("Only the doctor who wrote this note page, or admin, can edit it.");
     }
     const field = category === "preop" ? "preOp" : "postOp";
-    updateAdmissionSection(admissionId, field, input.text.trim(), input.user, input.penStrokes || []);
+    updateAdmissionSection(admissionId, field, input.text.trim(), input.user, input.penStrokes || [],
+      { imageUris: input.imageUris || [], imageRefs: input.imageRefs || [] });
     return listUnifiedNotePages(admission.patientId).find((x) => x.id === input.id) || admission;
   }
   const page = getDeptRecord(input.id);

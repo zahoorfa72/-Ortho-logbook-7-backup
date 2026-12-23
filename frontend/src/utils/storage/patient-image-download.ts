@@ -21,7 +21,7 @@
 import * as FileSystem from "expo-file-system/legacy";
 import * as ImageManipulator from "expo-image-manipulator";
 import { Platform } from "react-native";
-import { convert as convertPdfPagesToImages } from "@/src/utils/pdf-to-image";
+import { convert as convertPdfPagesToImages, convertPdfBytesToImages } from "@/src/utils/pdf-to-image";
 import { db, initializeDatabase } from "@/src/db/database";
 import {
   PATIENT_IMAGE_META_KEY,
@@ -341,29 +341,23 @@ async function doImportPatientImagesFromDrive(
   if (Platform.OS !== "web") {
     await FileSystem.makeDirectoryAsync(outputDir, { intermediates: true });
   }
-  // Web archive localUri is idb://patient-pdf/<id> (IndexedDB), which
-  // fetch/pdf.js cannot open. Resolve its bytes to a blob URL first —
-  // this was why web auto-download silently imported nothing.
-  let pdfUri = downloaded.localUri;
-  let revokePdfUri = "";
+  // Web: pass IndexedDB bytes straight to pdf.js. The old blob-URL +
+  // fetch round-trip was blocked by Cloudflare CSP connect-src (no
+  // blob:), so images auto-downloaded on GitHub but never Cloudflare.
+  let pages: any[];
   if (Platform.OS === "web") {
     const pdfBytes = await getPatientArchivePdfBytes(downloaded.localUri);
     if (!pdfBytes || pdfBytes.length < 8) {
       throw new Error("The patient's Drive PDF was downloaded but could not be opened in this browser.");
     }
-    pdfUri = (globalThis as any).URL.createObjectURL(
-      new (globalThis as any).Blob([pdfBytes], { type: "application/pdf" }),
-    );
-    revokePdfUri = pdfUri;
-  }
-  let pages: any[];
-  try {
-    pages = await convertPdfPagesToImages(pdfUri, {
-    format: "jpeg", scale: 2, quality: 0.96, maxWidth: 2400, outputDir,
+    pages = await convertPdfBytesToImages(pdfBytes, {
+      format: "jpeg", scale: 2, quality: 0.96, maxWidth: 2400,
+    });
+  } else {
+    pages = await convertPdfPagesToImages(downloaded.localUri, {
+      format: "jpeg", scale: 2, quality: 0.96, maxWidth: 2400, outputDir,
       filePrefix: "patient-" + id.slice(-16) + "-page",
     });
-  } finally {
-    if (revokePdfUri) (globalThis as any).URL.revokeObjectURL(revokePdfUri);
   }
   // Normalize: native returns {uri} objects; older web returned strings.
   pages = (Array.isArray(pages) ? pages : []).map((page: any) =>

@@ -153,11 +153,28 @@ export default function PatientFileScreen() {
               addedByEmail: e.addedByEmail || "", addedAt: e.addedAt || "",
             })));
           }
-          if (dead.length) {
+          // Collect local heal candidates BEFORE applying tombstones:
+          // applying a stale/poisoned Drive tombstone first deleted the
+          // local map, so heal could never revive a live page's image.
+          const localBeforeDead = collectLocalNoteImages(patientId);
+          const livePageRefs = new Map<string, number>();
+          for (const pg of listUnifiedNotePages(patientId)) {
+            const upd = Date.parse(String((pg as any).updatedAt || (pg as any).createdAt || "")) || 0;
+            for (const ref of (Array.isArray((pg as any).payload?.imageRefs) ? (pg as any).payload.imageRefs : [])) {
+              if (ref?.id) livePageRefs.set(String(ref.id), Math.max(upd, livePageRefs.get(String(ref.id)) || 0));
+              if (ref?.hash) livePageRefs.set(String(ref.hash), Math.max(upd, livePageRefs.get(String(ref.hash)) || 0));
+            }
+          }
+          const deadToApply = dead.filter((e) => {
+            const deletedMs = Date.parse(String(e.deletedAt || "")) || 0;
+            const liveMs = Math.max(livePageRefs.get(String(e.id || "")) || 0, livePageRefs.get(String(e.hash || "")) || 0);
+            return !(liveMs > deletedMs);
+          });
+          if (deadToApply.length) {
             // Deleted from the note by owner/admin: also clear the old
             // patient-photo copy in Edit Patient + tombstone synced
             // meta so every device (incl. admin) clears it too.
-            const cleared = applyDeletedNoteImages(patientId, dead.map((e) => ({
+            const cleared = applyDeletedNoteImages(patientId, deadToApply.map((e) => ({
               id: e.id, hash: e.hash, deletedById: e.deletedById || "", deletedByEmail: e.deletedByEmail || "",
               addedById: e.addedById || "", addedByName: e.addedByName || "",
               addedByEmail: e.addedByEmail || "", addedAt: e.addedAt || "",
@@ -174,8 +191,9 @@ export default function PatientFileScreen() {
           for (const pageId of backfilled) queueOrthoRecordSync("dept_records", pageId);
           if (backfilled.length) queueDriveBackupForTable("dept_records");
           const inDrive = new Set(live.flatMap((e) => [e.id, e.hash].filter(Boolean)));
-          const missing = collectLocalNoteImages(patientId).filter((e) =>
-            !(e.id && inDrive.has(e.id)) && !(e.hash && inDrive.has(e.hash)));
+          const missing = localBeforeDead.filter((e) =>
+            !(e.id && inDrive.has(e.id)) && !(e.hash && inDrive.has(e.hash)) &&
+            !deadToApply.some((d) => (e.id && d.id === e.id) || (e.hash && d.hash === e.hash)));
           let uploadFailed = false;
           if (missing.length) await uploadNoteImagesToDrive(patientId, missing).catch((e: any) => {
             uploadFailed = true;
@@ -186,8 +204,9 @@ export default function PatientFileScreen() {
           // still pending / duplicate file not visible): do not burn
           // the once-only run. Retry while this file stays open so
           // the image appears in the note without reopening.
-          const localMapNow = { ...getNoteImageLocalMap(patientId), ...noteDriveMap };
-          const deadKeys = new Set(dead.flatMap((e) => [e.id, e.hash].filter(Boolean)));
+          const localMapNow = { ...getNoteImageLocalMap(patientId), ...noteDriveMap,
+            ...Object.fromEntries(live.flatMap((e) => [[e.id, e.dataUri], [e.hash, e.dataUri]].filter(([k]) => k))) };
+          const deadKeys = new Set(deadToApply.flatMap((e) => [e.id, e.hash].filter(Boolean)));
           const uncovered = listUnifiedNotePages(patientId).some((page: any) =>
             (Array.isArray(page.payload.imageRefs) ? page.payload.imageRefs : []).some((ref: any) =>
               ref && (ref.id || ref.hash) && !deadKeys.has(ref.id) && !deadKeys.has(ref.hash) &&
@@ -234,11 +253,14 @@ export default function PatientFileScreen() {
         if (separateNoteImagesForPatient(patientId).length && !cancelled) reload();
         if (!cancelled && (result.status === "google-not-connected" || result.status === "drive-unavailable")) {
           const connectedEmail = getConnectedGoogleAccount();
-          setDriveImageNotice((prev) => prev.startsWith("Note image") ? prev : (connectedEmail
-            ? "Google connected: " + connectedEmail + ". Tap here to renew Drive access once, then images auto-download to this file."
-            : "Patient images may be in Google Drive, but Google is not connected on this phone. " +
-              "Tap here to connect the clinic Google account (one-time per phone, no admin permission needed), " +
-              "then images auto-download to this file."));
+          setDriveImageNotice((prev) => prev.startsWith("Note image") ? prev
+            : result.status === "drive-unavailable" && result.message
+              ? "Patient images could not auto-download: " + result.message
+              : connectedEmail
+                ? "Google connected: " + connectedEmail + ". Tap here to renew Drive access once, then images auto-download to this file."
+                : "Patient images may be in Google Drive, but Google is not connected on this phone. " +
+                  "Tap here to connect the clinic Google account (one-time per phone, no admin permission needed), " +
+                  "then images auto-download to this file.");
         }
         if (!cancelled && result.imported > 0) {
           toast("Downloaded " + result.imported + " image(s) from this patient's Drive PDF.", "success");
@@ -248,7 +270,7 @@ export default function PatientFileScreen() {
         if (!cancelled) {
           const connectedEmail = getConnectedGoogleAccount();
           setDriveImageNotice(connectedEmail
-            ? "Google connected: " + connectedEmail + ". Tap here to renew Drive access once, then images auto-download."
+            ? "Patient images could not auto-download. Tap here to check Google Drive connection (" + connectedEmail + ")."
             : "Patient images may be in Google Drive, but Google is not connected on this phone. " +
               "Tap here to connect the clinic Google account (one-time per phone, no admin permission needed).");
         }
@@ -324,6 +346,7 @@ export default function PatientFileScreen() {
       </View>
 
       <LinedNotePages key={section} patient={patient} pages={data.notePages} noteDriveMap={noteDriveMap}
+        driveImageNotice={driveImageNotice}
         onNoteImageError={(uri?: string) => {
           // Blank thumbnail: drop the dead local URI once and re-download
           // exact bytes from Drive. Same URI failing again must not loop.
@@ -614,11 +637,13 @@ function Labs({ patient, labs, user, onChanged }: any) {
  * page. The page shows HANDWRITING ONLY — typed text is converted to
  * cursive handwriting strokes and the typed words never show on the page.
  * No inner pen box/button/preview inside the paper. */
-function LinedNotePages({ patient, pages: allPages, category, user, onChanged, noteDriveMap, onNoteImageError }: any) {
+function LinedNotePages({ patient, pages: allPages, category, user, onChanged, noteDriveMap, onNoteImageError, driveImageNotice }: any) {
   const styles = useStyles();
-  // Strict category: selected chip decides which pages swipe shows.
-  // Selecting Operation Note shows ONLY operation pages (and their images).
-  const [selectedCategory, setSelectedCategory] = useState<NoteCategory>(category || "general");
+  // Overview (category null) = ALL note pages combined, incl. their
+  // images. Defaulting to General hid Operation/Follow-up note images
+  // from other users until that chip was tapped. A chosen chip still
+  // filters strictly: Operation shows ONLY operation pages/images.
+  const [selectedCategory, setSelectedCategory] = useState<NoteCategory | null>(category ?? null);
   const pages = filterNotePagesByCategory(allPages, selectedCategory) as DeptRecord[];
   const [pageIndex, setPageIndex] = useState(0);
   const [pageWidth, setPageWidth] = useState(320);
@@ -641,7 +666,7 @@ function LinedNotePages({ patient, pages: allPages, category, user, onChanged, n
     meta: noteMeta,
     localMap: noteLocalMap,
   });
-  const selectCategory = (c: NoteCategory) => {
+  const selectCategory = (c: NoteCategory | null) => {
     setSelectedCategory(c); setCreating(false); setPageIndex(0);
     pagerRef.current?.scrollTo({ x: 0, animated: false });
   };
@@ -657,6 +682,10 @@ function LinedNotePages({ patient, pages: allPages, category, user, onChanged, n
   return (
     <View style={{ gap: spacing.sm, marginBottom: spacing.md }} testID="note-pages-top">
       <View testID="note-category-selector" style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
+        <Pressable key="all" testID="note-category-all" onPress={() => selectCategory(null)}
+          style={{ paddingHorizontal: 8, paddingVertical: 4, borderRadius: 12, backgroundColor: selectedCategory === null ? "#2F5D46" : "#E7EFE8" }}>
+          <Text style={{ color: selectedCategory === null ? "#fff" : "#2F5D46", fontSize: 12, fontWeight: "600" }}>All notes</Text>
+        </Pressable>
         {NOTE_CATEGORIES.map((c) => (
           <Pressable key={c.key} testID={`note-category-${c.key}`} onPress={() => selectCategory(c.key)}
             style={{ paddingHorizontal: 8, paddingVertical: 4, borderRadius: 12, backgroundColor: selectedCategory === c.key ? "#2F5D46" : "#E7EFE8" }}>
@@ -673,7 +702,7 @@ function LinedNotePages({ patient, pages: allPages, category, user, onChanged, n
       </View>
       {!total ? (
         <View testID="note-pages-empty" style={{ backgroundColor: "#FFFDF4", borderWidth: 1, borderColor: "#D8DEC9", borderRadius: 12, padding: 14, gap: 10 }}>
-          <Text style={styles.meta}>No {noteCategoryLabel(selectedCategory)} pages yet.{canAdd ? " Tap New note — page opens full screen, type, pen or mic." : " Only doctor and admin can add note pages. Staff can read pages here."}</Text>
+          <Text style={styles.meta}>No {selectedCategory ? noteCategoryLabel(selectedCategory) : "note"} pages yet.{canAdd ? " Tap New note — page opens full screen, type, pen or mic." : " Only doctor and admin can add note pages. Staff can read pages here."}</Text>
           {canAdd && (
             <Pressable testID="note-page-create-empty" accessibilityLabel="Create new note page" onPress={createPage}
               style={{ alignSelf: "flex-start", minHeight: 42, paddingHorizontal: 16, borderRadius: 12, backgroundColor: "#2F5D46", flexDirection: "row", gap: 6, alignItems: "center" }}>
@@ -705,7 +734,7 @@ function LinedNotePages({ patient, pages: allPages, category, user, onChanged, n
         ))}
         {creating && (
           <View key={`new-note-page-${selectedCategory}`} style={{ width: pageWidth }}>
-            <LinedNotePage patient={patient} page={null} defaultCategory={selectedCategory} user={user} width={pageWidth}
+            <LinedNotePage patient={patient} page={null} defaultCategory={selectedCategory || "general"} user={user} width={pageWidth}
               images={[]} onWritingChange={setWriting}
               onChanged={afterSaveNew}
               onZoom={(images: string[], index: number) => setViewer({ images, index })} />
@@ -717,8 +746,15 @@ function LinedNotePages({ patient, pages: allPages, category, user, onChanged, n
           <View key={i} style={{ width: i === current ? 18 : 7, height: 7, borderRadius: 4, backgroundColor: i === current ? "#2F5D46" : "#C9D4CC" }} />
         ))}
       </View>
-      <Text style={[styles.meta, { textAlign: "center" }]}>{current + 1} / {total} · {noteCategoryLabel(selectedCategory)} only · swipe</Text>
+      <Text style={[styles.meta, { textAlign: "center" }]}>{current + 1} / {total} · {selectedCategory ? noteCategoryLabel(selectedCategory) + " only" : "All notes"} · swipe</Text>
       </>
+      )}
+      {!!driveImageNotice && (
+        <Pressable testID="note-image-notice" accessibilityRole="button"
+          onPress={() => router.push("/google-drive" as any)}
+          style={{ borderWidth: 1, borderColor: "#F59E0B", backgroundColor: "#FEF3C7", borderRadius: 12, paddingHorizontal: 12, paddingVertical: 10 }}>
+          <Text style={{ color: "#92400E", fontSize: 13 }}>{driveImageNotice}</Text>
+        </Pressable>
       )}
       <ZoomableImageViewer images={viewer?.images || []} index={viewer ? viewer.index : null}
         onIndex={(i) => setViewer((v) => (v ? { ...v, index: i } : v))} onClose={() => setViewer(null)} />
@@ -1111,12 +1147,23 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
         // Upload ALL note images with local bytes, not only new ones:
         // an earlier failed/pre-Drive-file upload left other users
         // unable to see existing note images.
+        const ownersNow = getNoteImageOwners(patient.id);
         const newEntries = entries
-          .map((entry, i) => ({ id: imageRefs[entries.indexOf(entry)]?.id || "", hash: imageRefs[entries.indexOf(entry)]?.hash || "",
-            uri: getNoteImageLocalMap(patient.id)[imageRefs[entries.indexOf(entry)]?.id || ""] ||
-              getNoteImageLocalMap(patient.id)[imageRefs[entries.indexOf(entry)]?.hash || ""] || entry.uri,
-            addedById: user.id, addedByName: user.name, addedByEmail: user.email,
-            addedAt: new Date().toISOString() }));
+          .map((entry, i) => {
+            const ref = imageRefs[i] || { id: "", hash: "" };
+            const owner = ownersNow[ref.id] || ownersNow[ref.hash] || null;
+            const isExtra = extraImages.includes(entry.uri);
+            return { id: ref.id || "", hash: ref.hash || "",
+              uri: getNoteImageLocalMap(patient.id)[ref.id || ""] ||
+                getNoteImageLocalMap(patient.id)[ref.hash || ""] || entry.uri,
+              // Existing image keeps its true adder/time: restamping
+              // addedAt=now on every save revived deleted images and
+              // stole ownership. Only genuinely new images stamp now.
+              addedById: owner?.addedById || (isExtra ? user.id : ""),
+              addedByName: owner?.addedByName || (isExtra ? user.name : ""),
+              addedByEmail: owner?.addedByEmail || (isExtra ? user.email : ""),
+              addedAt: owner?.addedAt || (isExtra ? new Date().toISOString() : "") };
+          });
         const deletedEntries = (isNew ? [] : existingRefs
           .filter((ref: any) => ref && (ref.id || ref.hash) &&
             !imageRefs.some((r) => (r.id && r.id === ref.id) || (r.hash && r.hash === ref.hash)))
@@ -1139,7 +1186,10 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
       }
       // Push to Supabase now (web + Android): trigger+poll alone left web
       // note edits unsynced when the tab was backgrounded/suppressed.
-      queueOrthoRecordSync("dept_records", String((savedNote as any)?.id || page.id));
+      // Legacy admission virtual page: sync the admission record id,
+      // the virtual admission-note: id is not a dept_records row.
+      queueOrthoRecordSync("dept_records",
+        String((savedNote as any)?.payload?.sourceAdmissionId || (savedNote as any)?.id || page.id));
       toast("Note page saved. Sync + Drive backup queued.", "success"); setFullOpen(false);
       setExtraImages([]); setDeletedImages([]); setMode("read");
       if (isNew) { setPen([]); penRef.current = []; resetHandwritingAdjust(); setDraft(""); setStartLine(0); setSelectedLine(0); setTypeStyle("letters"); setNextFollowUpDate(""); basePenRef.current = []; }

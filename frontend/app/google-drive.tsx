@@ -11,6 +11,7 @@ import { useToast } from "@/src/components/toast";
 import {
   connectGoogleAccount,
   disconnectGoogleAccount,
+  renewGoogleAccount,
   getConnectedGoogleAccount,
   getPendingPatientImagePdfUploadCount,
   restoreGoogleAccountSilently,
@@ -51,11 +52,15 @@ export default function GoogleDriveConnectionScreen() {
     return () => { active = false; };
   }, []);
 
-  const connect = async () => {
+  const connect = async (changeAccount = false) => {
     setBusy(true);
-    setMessage("Opening Google account selection…");
+    setMessage(changeAccount || !connectedEmail ? "Opening Google account selection…" : "Renewing Drive access for the saved account…");
     try {
-      const email = await connectGoogleAccount({ switchAccount: !!connectedEmail });
+      // Renew saved account first, no chooser, no sign-out. Chooser
+      // only for first connect or explicit Change account.
+      const email = connectedEmail && !changeAccount
+        ? await renewGoogleAccount()
+        : await connectGoogleAccount({ switchAccount: changeAccount });
       setConnectedEmail(email);
       setMessage("Checking the clinic Google Drive account and patient PDF folder…");
       // Archive/upload first so the backup worker does not race the local PDF
@@ -137,15 +142,21 @@ export default function GoogleDriveConnectionScreen() {
         </View>
 
         <Pressable
-          onPress={connect}
+          onPress={() => void connect(false)}
           disabled={busy}
           style={[styles.primary, { backgroundColor: colors.brandPrimary, opacity: busy ? 0.6 : 1 }]}
           testID="connect-google-drive-button"
         >
           <Ionicons name="logo-google" size={19} color={colors.onBrandPrimary} />
-          <Text style={[styles.primaryText, { color: colors.onBrandPrimary }]}>{busy ? "Connecting…" : connectedEmail ? "Reconnect / change Google account" : "Connect Google account"}</Text>
+          <Text style={[styles.primaryText, { color: colors.onBrandPrimary }]}>{busy ? "Connecting…" : connectedEmail ? "Renew Drive access (no account chooser)" : "Connect Google account"}</Text>
         </Pressable>
 
+        {connectedEmail ? (
+          <Pressable onPress={() => void connect(true)} disabled={busy} style={styles.secondary} testID="change-google-drive-button">
+            <Ionicons name="swap-horizontal-outline" size={18} color={colors.brandPrimary} />
+            <Text style={[styles.secondaryText, { color: colors.brandPrimary }]}>Change Google account</Text>
+          </Pressable>
+        ) : null}
         {connectedEmail ? (
           <Pressable onPress={disconnect} disabled={busy} style={styles.secondary} testID="disconnect-google-drive-button">
             <Ionicons name="log-out-outline" size={18} color={colors.error} />
