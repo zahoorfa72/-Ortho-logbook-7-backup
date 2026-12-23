@@ -152,7 +152,7 @@ export default function SettingsScreen() {
         <Text style={styles.rowSub}>
           {googleEmail
             ? `Connected: ${googleEmail} · tap to reconnect or change account`
-            : "Select the same clinic Google account the administrator uses · one-time per phone"}
+            : "Connect your own Google account · admin shares clinic folders with it"}
         </Text>
       </View>
       <Ionicons name="chevron-forward" size={20} color={colors.muted} />
