@@ -59,5 +59,5 @@ test("note images: canonical shared folder, All notes, tombstone order, admissio
   assert.match(store,/imageRefs,/);
 });
 test("version 1.6.47",()=>{
-  assert.match(read("frontend/app.json"),/"version": "1\.6\.47"/);
+  assert.match(read("frontend/app.json"),/"version": "1\.6\.48"/);
 });

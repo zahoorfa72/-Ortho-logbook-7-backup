@@ -438,9 +438,10 @@ export function addVisitNote(input: {
     payload: { noteType: input.noteType, noteCategory: normalizeNoteCategory(input.noteType === "Procedure note" ? "operation" : "general"), text: input.text.trim(), advice: input.advice.trim(), penStrokes: (input as any).penStrokes || [], patientName: input.patient.name, mrNo: input.patient.mrNo },
     user: input.user,
   });
+  // Visit notifications go to ADMIN only (user rule 2026-12-23).
   notify({
     category: "visit",
-    audience: { type: "all_doctors" },
+    audience: { type: "admins" },
     title: `Doctor visit — ${input.patient.name}`,
     body: `${input.user.name} visited ${input.patient.name} (MR ${input.patient.mrNo}): ${input.text.trim().slice(0, 140)}`,
     patientId: input.patient.id,
@@ -1837,13 +1838,26 @@ export function recordPatientVisit(input: {
   const latest = listDeptRecords("patient_visit_audit", input.patientId)
     .find((r) => r.createdBy === input.user.id);
   if (latest && Date.now() - new Date(latest.createdAt).getTime() < 10 * 60 * 1000) return null;
-  return insertRecord({
+  const visit = insertRecord({
     patientId: input.patientId, kind: "patient_visit_audit",
     title: `${input.user.name} visited ${input.patientName || "patient"}`,
     summary: `MR ${input.mrNo || ""} · ${input.user.role}`,
     payload: { patientName: input.patientName, mrNo: input.mrNo, visitedAt: nowIso(), role: input.user.role },
     user: input.user,
   });
+  // Admin-only visit notification (deduped by the 10-minute audit
+  // window above, so reopening never floods admin). Admin's own
+  // visits do not notify. No email for visits.
+  if (String(input.user.role || "").trim().toLowerCase() !== "admin") {
+    notify({
+      category: "visit", audience: { type: "admins" },
+      title: `Patient visited — ${input.patientName || "patient"}`,
+      body: `${input.user.name} (${input.user.role}) opened ${input.patientName || "patient"} (MR ${input.mrNo || ""}).`,
+      patientId: input.patientId, user: input.user, email: false,
+      extraPayload: { visitAuditId: visit.id },
+    });
+  }
+  return visit;
 }
 
 export function listPatientVisits(): DeptRecord[] {

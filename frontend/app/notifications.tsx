@@ -13,11 +13,13 @@ import {
 import type { NotificationCategory } from "@/src/department/dept-logic";
 import { queueDriveBackupForTable } from "@/src/utils/storage/drive-auto-backup";
 import { queueOrthoRecordSync } from "@/src/utils/sync/supabase-local-sync";
+import { requestMobileBarPermission } from "@/src/utils/operation-note-bar";
+import { Alert, Platform } from "react-native";
 
 const CATEGORIES: { id: NotificationCategory; label: string }[] = [
   { id: "review", label: "Review requests" },
   { id: "operation_note", label: "Undone operation notes" },
-  { id: "visit", label: "Doctor visits" },
+  { id: "visit", label: "Patient visits (admin only)" },
   { id: "admission", label: "Admissions" },
   { id: "discharge", label: "Discharges" },
   { id: "bug", label: "Bug reports (admin)" },
@@ -45,7 +47,7 @@ export default function NotificationsScreen() {
       </View>
       <ScrollView contentContainerStyle={{ padding: spacing.lg, paddingBottom: insets.bottom + spacing.xxl }}>
         <Text style={styles.section}>Notification settings</Text>
-        {CATEGORIES.filter((c) => c.id !== "bug" || user?.role === "admin").map((c) => (
+        {CATEGORIES.filter((c) => (c.id !== "bug" && c.id !== "visit") || user?.role === "admin").map((c) => (
           <View key={c.id} style={styles.row}>
             <Text style={[styles.rowLabel, { flex: 1 }]}>{c.label}</Text>
             <Switch testID={`notification-pref-${c.id}`} value={prefs[c.id] !== false}
@@ -53,6 +55,19 @@ export default function NotificationsScreen() {
               trackColor={{ false: colors.border, true: colors.brandPrimary }} thumbColor={colors.surface} />
           </View>
         ))}
+        {(user?.role === "doctor" || user?.role === "admin") ? (
+          <Pressable style={styles.row} testID="opnote-mobile-bar-enable"
+            onPress={async () => {
+              const r = await requestMobileBarPermission();
+              Alert.alert("Operation note mobile bar",
+                r === "granted" ? "On. Once a day you will get a mobile notification if operation notes are undone."
+                : r === "in-app" ? "On in the app: a top bar shows once a day if operation notes are undone. Android notification-shade alerts need the next APK."
+                : "Permission not granted. The in-app top bar still shows once a day.");
+            }}>
+            <Text style={[styles.rowLabel, { flex: 1 }]}>Operation note mobile bar (once a day)</Text>
+            <Ionicons name="notifications-outline" size={20} color={colors.brandPrimary} />
+          </Pressable>
+        ) : null}
         <Text style={styles.section}>Alerts</Text>
         {!notifications.length ? <Text style={styles.sub}>No notifications.</Text> : notifications.map((n) => (
           <Pressable key={n.id} style={[styles.card, !n.read && styles.unread]} testID={`notification-${n.id}`}

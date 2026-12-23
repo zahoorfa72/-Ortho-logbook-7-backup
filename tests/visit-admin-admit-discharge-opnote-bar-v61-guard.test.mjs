@@ -1,0 +1,11 @@
+import test from "node:test"; import assert from "node:assert/strict"; import fs from "node:fs";
+const store=fs.readFileSync("frontend/src/department/dept-store.ts","utf8");
+const idx=fs.readFileSync("frontend/app/(tabs)/index.tsx","utf8");
+const dept=fs.readFileSync("frontend/app/(tabs)/department.tsx","utf8");
+const bar=fs.readFileSync("frontend/src/utils/operation-note-bar.ts","utf8");
+const app=JSON.parse(fs.readFileSync("frontend/app.json","utf8"));
+test("visit notify admin only",()=>{assert.match(store,/Doctor visit[\s\S]{0,200}/);assert.ok(store.includes('audience: { type: "admins" },\n    title: `Doctor visit'));assert.ok(store.includes("Patient visited —"));assert.ok(store.includes('category: "visit", audience: { type: "admins" }'));});
+test("admit discharge doctors",()=>{assert.ok(store.includes('category: "admission",\n    audience: { type: "all_doctors" }'));assert.ok(store.includes('category: "discharge",\n    audience: { type: "all_doctors" }'));});
+test("opnote bar once day",()=>{assert.ok(bar.includes("ortho.opnote-bar-day"));assert.ok(idx.includes("opnote-mobile-bar"));assert.ok(idx.includes("operationNoteBarDueToday"));});
+test("admin one tap done count",()=>{assert.ok(idx.includes("done all ({operationNoteUndoneIds.size})"));assert.ok(dept.includes("one tap"));assert.ok(!dept.includes('"Mark all operation notes done?",'));});
+test("version",()=>{assert.equal(app.expo.version,"1.6.48");assert.equal(app.expo.runtimeVersion,"1.6.5");});

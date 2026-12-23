@@ -547,24 +547,18 @@ export default function DepartmentScreen() {
             {deptUser.role === "admin" && (
               <>
                 <PrimaryButton
-                  title={`Mark all operation notes done (${data.operationNoteUndoneIds.size})`}
+                  title={`Done all operation notes (${data.operationNoteUndoneIds.size}) — one tap`}
                   variant="secondary"
                   testID="dept-opnote-done-all"
-                  onPress={() => Alert.alert(
-                    "Mark all operation notes done?",
-                    `${data.operationNoteUndoneIds.size} undone operation note(s) will be marked done by admin and old undone alerts cleared. Patient data is not deleted.`,
-                    [
-                      { text: "Cancel", style: "cancel" },
-                      { text: "Mark all done", onPress: () => {
-                        try {
-                          const done = markAllOperationNotesDone(deptUser);
-                          queueDriveBackupForTable("dept_records");
-                          toast(`${done} operation note(s) marked done. Old undone alerts cleared.`, "success");
-                          reload();
-                        } catch (e: any) { toast(String(e?.message || "Failed."), "error"); }
-                      } },
-                    ],
-                  )}
+                  onPress={() => {
+                    // ONE tap done with count (no confirm step).
+                    try {
+                      const done = markAllOperationNotesDone(deptUser);
+                      queueDriveBackupForTable("dept_records");
+                      toast(`${done} operation note(s) marked done. Old undone alerts cleared.`, "success");
+                      reload();
+                    } catch (e: any) { toast(String(e?.message || "Failed."), "error"); }
+                  }}
                 />
                 <PrimaryButton
                   title="Clear old notifications"
