@@ -10,7 +10,7 @@
 // deploy shows the crash screen instead of looping forever.
 
 export const CHUNK_RELOAD_KEY = "ortho-chunk-reload-at";
-export const CHUNK_RELOAD_COOLDOWN_MS = 60_000;
+export const CHUNK_RELOAD_COOLDOWN_MS = 15_000;
 
 const CHUNK_ERROR_PATTERNS = [
   /loading module .* failed/i,
@@ -19,6 +19,9 @@ const CHUNK_ERROR_PATTERNS = [
   /failed to fetch dynamically imported module/i,
   /error loading dynamically imported module/i,
   /importing a module script failed/i,
+  /failed to load .*\.js/i,
+  /chunk .* failed/i,
+  /loading module/i,
 ];
 
 export function isChunkLoadError(error: unknown): boolean {
