@@ -6,7 +6,7 @@ import { exportUnencryptedBackup, exportUnencryptedBackupData, exportIncremental
 import { markBackupTaken } from "@/src/utils/backup-reminder";
 import { storage } from "@/src/utils/storage";
 import { db, initializeDatabase } from "@/src/db/database";
-import { archiveEligiblePatientImages, archivePatientImagesForPatient, getLocalPatientImageArchives, getPatientArchivePdfBytes, getPatientImageArchive, installPatientImageArchivePdf, localPatientPdfInfo, removePatientImageArchive, setPatientImageArchiveDriveState, type PatientImageArchive } from "@/src/utils/storage/patient-image-archive";
+import { archiveEligiblePatientImages, archivePatientImagesForPatient, getLocalPatientImageArchives, getPatientArchivePdfBytes, getPatientImageArchive, installPatientImageArchivePdf, installPatientImageArchivePdfBytes, localPatientPdfInfo, removePatientImageArchive, setPatientImageArchiveDriveState, type PatientImageArchive } from "@/src/utils/storage/patient-image-archive";
 import { setDriveSyncState } from "@/src/utils/storage/drive-sync-status";
 import { decidePatientPdfUpload, isPatientPdfConfirmedOnDrive, mergeNoteImageDriveEntries, type NoteImageDriveEntry } from "@/src/utils/patient-image-policy";
 
@@ -161,6 +161,24 @@ export async function connectGoogleAccount(options?: { switchAccount?: boolean }
     }
     throw new Error(detail || "Unable to connect the Google account.");
   }
+}
+
+/** Renew the short Drive token for the SAVED account, no chooser.
+ * Web: prompt:"" + login_hint inside the tap gesture. Android: silent
+ * Play-services renewal, never sign-out first. Only explicit Change
+ * account (connectGoogleAccount switchAccount) shows the chooser. */
+export async function renewGoogleAccount(): Promise<string> {
+  configure();
+  await applyGoogleScope();
+  const saved = await loadSavedGoogleEmail();
+  if (!saved && !GoogleSignin.getCurrentUser()?.user?.email) {
+    return connectGoogleAccount();
+  }
+  await GoogleSignin.signInSilently(true);
+  const email = GoogleSignin.getCurrentUser()?.user?.email || saved;
+  if (!email) throw new Error("Google account was not returned.");
+  savedGoogleEmail = email;
+  return email;
 }
 
 export async function disconnectGoogleAccount() {
@@ -1449,11 +1467,19 @@ async function findClinicFoldersByName(folderName: string): Promise<any[]> {
     } catch { /* one scope failing must not hide the other */ }
   }
   const connected = String(getConnectedGoogleAccount() || "").toLowerCase();
+  // Canonical clinic folder: admin's own folder is canonical. For a
+  // NON-admin on their own Google, a writable folder SHARED by admin
+  // must beat any own folder left from an older build — preferring own
+  // put note images/PDFs in a private folder other users could never
+  // see, while every self-check passed ("adder sees, others blank").
+  const role = await currentLocalDriveRole().catch(() => "");
+  const preferShared = role !== "admin";
   const rank = (f: any) => {
     const owners = (Array.isArray(f.owners) ? f.owners : []).map((o: any) => String(o?.emailAddress || "").toLowerCase());
     const own = connected && owners.includes(connected);
     const writable = f.capabilities?.canAddChildren !== false;
-    return (writable ? 0 : 2) + (own ? 0 : 1);
+    const ownerScore = preferShared ? (own ? 1 : 0) : (own ? 0 : 1);
+    return (writable ? 0 : 2) + ownerScore;
   };
   return folders.sort((a, b) => rank(a) - rank(b));
 }
@@ -2565,7 +2591,7 @@ async function downloadPatientImageArchivesFromDrive(backup: any, onProgress?: (
     return;
   }
   const token = await accessToken();
-  const downloaded: { ref: any; uri: string; id: string }[] = [];
+  const downloaded: { ref: any; uri: string; id: string; bytes?: Uint8Array }[] = [];
   try {
     let i = 0;
     for (const [fileName, ref] of refs) {
@@ -2606,8 +2632,8 @@ async function downloadPatientImageArchivesFromDrive(backup: any, onProgress?: (
           if (!res.ok || bytes.length < 8 || bytes.length !== Number(remote.size || 0)) {
             throw new Error("download was incomplete or size verification failed");
           }
-          const uri = (globalThis as any).URL.createObjectURL(new (globalThis as any).Blob([bytes], { type: "application/pdf" }));
-          downloaded.push({ ref: { ...ref, driveFileId: String(remote.id) }, uri, id: String(remote.id) });
+          // Bytes direct: blob+fetch was blocked by Cloudflare CSP.
+          downloaded.push({ ref: { ...ref, driveFileId: String(remote.id) }, uri: "", id: String(remote.id), bytes });
         } else {
           const result = await FileSystem.downloadAsync(DRIVE_API + "/" + encodeURIComponent(String(remote.id)) + "?alt=media",
             target, { headers: { Authorization: "Bearer " + token } });
@@ -2625,20 +2651,21 @@ async function downloadPatientImageArchivesFromDrive(backup: any, onProgress?: (
     }
     for (const item of downloaded) {
       try {
-        await installPatientImageArchivePdf({
+        const meta = {
           patientId: String(item.ref.patientId), patientName: String(item.ref.patientName || "Patient"),
           mrNo: String(item.ref.mrNo || ""), fileName: String(item.ref.fileName),
           sourceStamp: String(item.ref.sourceStamp || ""), archivedAt: String(item.ref.archivedAt || ""),
           imageCount: Number(item.ref.imageCount || 0), driveFileId: item.id,
-        }, item.uri);
+        };
+        if (Platform.OS === "web" && item.bytes) await installPatientImageArchivePdfBytes(meta, item.bytes);
+        else await installPatientImageArchivePdf(meta, item.uri);
       } catch (error: any) {
         onProgress?.("Could not install patient PDF " + String(item.ref.fileName) + ": " + String(error?.message || error) + ". Other backup data will still restore.");
       }
     }
   } finally {
     for (const item of downloaded) {
-      if (Platform.OS === "web") { try { (globalThis as any).URL.revokeObjectURL(item.uri); } catch {} }
-      else try { await FileSystem.deleteAsync(item.uri, { idempotent: true }); } catch {}
+      if (Platform.OS !== "web" && item.uri) try { await FileSystem.deleteAsync(item.uri, { idempotent: true }); } catch {}
     }
   }
 }
@@ -2719,6 +2746,7 @@ export async function downloadPatientImageArchiveForPatient(
   const target = (FileSystem.cacheDirectory || "") + "ortho-patient-pdf-" + Date.now() + ".pdf";
   try {
     let resultUri = target;
+    let webBytes: Uint8Array | null = null;
     if (Platform.OS === "web") {
       const res = await fetchWithTimeout(DRIVE_API + "/" + encodeURIComponent(String(remote.id)) + "?alt=media",
         { headers: { Authorization: "Bearer " + token } }, 120000);
@@ -2726,7 +2754,7 @@ export async function downloadPatientImageArchiveForPatient(
       if (!res.ok || bytes.length < 8 || bytes.length !== Number(remote.size || 0)) {
         throw new Error("The patient's PDF download was incomplete. Try again when the connection is stable.");
       }
-      resultUri = (globalThis as any).URL.createObjectURL(new (globalThis as any).Blob([bytes], { type: "application/pdf" }));
+      webBytes = bytes; // bytes direct, no blob+fetch (Cloudflare CSP)
     } else {
       const result = await FileSystem.downloadAsync(DRIVE_API + "/" + encodeURIComponent(String(remote.id)) + "?alt=media",
         target, { headers: { Authorization: "Bearer " + token } });
@@ -2737,8 +2765,7 @@ export async function downloadPatientImageArchiveForPatient(
       }
       resultUri = result.uri;
     }
-    const result = { uri: resultUri };
-    await installPatientImageArchivePdf({
+    const installMeta = {
       patientId, patientName: String(patient.name || local?.patientName || "Patient"),
       mrNo: String(patient.mrNo || local?.mrNo || ""), fileName: String(remote.name),
       sourceStamp: String(remote.appProperties?.orthoSourceStamp || local?.sourceStamp || ""),
@@ -2751,7 +2778,9 @@ export async function downloadPatientImageArchiveForPatient(
       // Merge lineage: this phone now holds the full Drive set. Legacy
       // PDFs without a stamp use the file id as the lineage token.
       baseDriveSourceStamp: String(remote.appProperties?.orthoSourceStamp || ("file:" + String(remote.id))),
-    }, result.uri);
+    };
+    if (Platform.OS === "web" && webBytes) await installPatientImageArchivePdfBytes(installMeta, webBytes);
+    else await installPatientImageArchivePdf(installMeta, resultUri);
     const installed = await getPatientImageArchive(patientId);
     if (!installed?.localUri) throw new Error("The patient PDF was downloaded, but the verified phone copy could not be found.");
     return {
@@ -2948,15 +2977,30 @@ export async function uploadNoteImagesToDrive(
         : back.some((b) => ((entry.id && b.id === entry.id) || (entry.hash && b.hash === entry.hash)) && !b.deletedAt && !!b.dataUri));
     } catch { return false; }
   };
-  for (const file of existingFiles) {
+  // Canonical-folder guarantee: success means the merged file sits in
+  // the clinic Patient Image PDFs folder (admin-owned / shared to this
+  // account), not merely that THIS account can read it back. Writing a
+  // legacy file in a private own folder passed self-verify forever
+  // while other users never saw the note image.
+  const folder = await getOrCreatePatientImagePdfFolder();
+  const inCanonical = (file: any) =>
+    Array.isArray(file?.parents) && file.parents.map(String).includes(String(folder.id));
+  const ordered = [...existingFiles].sort((a, b) => Number(inCanonical(b)) - Number(inCanonical(a)));
+  for (const file of ordered) {
     try {
       await uploadContent(text, String(file.id), undefined, noteImagesFileName(patientId), { appProperties });
+      if (!inCanonical(file)) {
+        // Move it into the canonical folder; if this account cannot
+        // move it (not owner), fall through to creating the merged
+        // file directly in the canonical folder below.
+        try { await ensureDriveFileInFolder(String(file.id), String(folder.id)); }
+        catch { continue; }
+      }
       if (await verify()) return merged;
       lastError = new Error("Note image upload could not be confirmed in Drive.");
     } catch (e) { lastError = e; }
   }
   try {
-    const folder = await getOrCreatePatientImagePdfFolder();
     await uploadContent(text, undefined, undefined, noteImagesFileName(patientId),
       { parents: [String(folder.id)], appProperties });
     if (await verify()) return merged;

@@ -1590,14 +1590,17 @@ export default function PatientForm() {
         const result = await importPatientImagesFromDrive(String(id), { mode: "auto", user: user as any });
         if (cancelled) return;
         if (result.status === "google-not-connected" || result.status === "drive-unavailable") {
-          // Honest visible banner, never silent "No photos yet": images
-          // may be in Drive, this phone just cannot fetch them yet.
+          // Honest banner: "renew Google" ONLY for a Google/token
+          // error. Other Drive errors show their real message (a CSP
+          // bug was shown as renew-Google and looped forever).
           const connectedEmail = getConnectedGoogleAccount();
-          setDriveImageNotice(connectedEmail
-            ? "Google connected: " + connectedEmail + ". Tap here to renew Drive access once, then images auto-download to this file."
-            : "Patient images may be in Google Drive, but Google is not connected on this phone. " +
-              "Tap here to connect the clinic Google account (one-time per phone, no admin permission needed), " +
-              "then images auto-download to this file.");
+          setDriveImageNotice(result.status === "drive-unavailable" && result.message
+            ? "Patient images could not auto-download: " + result.message
+            : connectedEmail
+              ? "Google connected: " + connectedEmail + ". Tap here to renew Drive access once, then images auto-download to this file."
+              : "Patient images may be in Google Drive, but Google is not connected on this phone. " +
+                "Tap here to connect the clinic Google account (one-time per phone, no admin permission needed), " +
+                "then images auto-download to this file.");
         } else if (result.imported > 0) {
           setDriveImageNotice("");
         }

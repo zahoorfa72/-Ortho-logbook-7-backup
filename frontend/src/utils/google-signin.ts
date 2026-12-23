@@ -8,7 +8,9 @@ import { Platform } from "react-native";
 // closing/reopening the tab or reloading keeps the same clinic account
 // connected. GIS access tokens live about an hour and browsers get no
 // refresh token, so an expired token is renewed silently with
-// prompt:"" + hint=<saved email> — no account chooser. The chooser
+// prompt:"" + login_hint=<saved email> — no account chooser. (The GIS
+// parameter is login_hint; "hint" is ignored, which made silent renewal
+// pick/fail on the wrong account when several are signed in.) The chooser
 // (prompt:"select_account") is used only for an explicit Connect tap.
 // Only an explicit Disconnect (signOut) forgets the account.
 const LS_EMAIL = "ortho_web_google_email_v1";
@@ -76,7 +78,9 @@ function loadScopedSession() {
     lsDel(LS_EMAIL); lsDel(LS_TOKEN); lsDel(LS_EXPIRES); lsDel(LS_SCOPES);
   }
 }
-let tokenInFlight: Promise<void> | null = null;
+const tokenInFlight = new Map<string, Promise<void>>();
+let lastRenewalFailureAt = 0;
+const RENEWAL_COOLDOWN_MS = 5 * 60_000;
 
 function persistWebSession() {
   if (webEmail) lsSet(scoped(LS_EMAIL), webEmail); else lsDel(scoped(LS_EMAIL));
@@ -115,13 +119,13 @@ async function webRequestToken(prompt: string, scopesOverride?: string): Promise
     );
   }
   const google = await loadGis();
-  const hint = webEmail || undefined;
+  const loginHint = webEmail || undefined;
   await new Promise<void>((resolve, reject) => {
     const client = google.accounts.oauth2.initTokenClient({
       client_id: clientId,
       scope: scopesOverride || webScopes,
       prompt,
-      hint,
+      login_hint: loginHint,
       callback: (response: any) => {
         if (response?.access_token) {
           webAccessToken = response.access_token;
@@ -130,28 +134,32 @@ async function webRequestToken(prompt: string, scopesOverride?: string): Promise
           webTokenScopes = String(response.scope || scopesOverride || webScopes || "");
           persistWebSession();
           resolve();
-        } else if (prompt && prompt !== "none") {
-          reject(Object.assign(new Error("Google sign-in was cancelled."), { code: "SIGN_IN_CANCELLED" }));
         } else {
-          reject(Object.assign(new Error("Google authorization needs reconnecting once."), { code: "SIGN_IN_REQUIRED" }));
+          const detail = String(response?.error || response?.error_description || "");
+          reject(Object.assign(
+            new Error("Google authorization needs reconnecting once." + (detail ? " (" + detail + ")" : "")),
+            { code: prompt === "select_account" ? "SIGN_IN_CANCELLED" : "SIGN_IN_REQUIRED", googleError: detail }));
         }
       },
       error_callback: (error: any) => {
+        const type = String(error?.type || "");
         reject(Object.assign(
-          new Error(String(error?.message || (prompt && prompt !== "none" ? "Google sign-in failed." : "Google authorization needs reconnecting once."))),
-          { code: prompt && prompt !== "none" ? "SIGN_IN_CANCELLED" : "SIGN_IN_REQUIRED" },
+          new Error(String(error?.message || "Google authorization needs reconnecting once.") +
+            (type ? " (" + type + ")" : "")),
+          { code: prompt === "select_account" ? "SIGN_IN_CANCELLED" : "SIGN_IN_REQUIRED", googleError: type },
         ));
       },
     });
-    client.requestAccessToken(hint ? { prompt, hint } : { prompt });
+    client.requestAccessToken(loginHint ? { prompt, login_hint: loginHint } : { prompt });
   });
-  const previousEmail = hint || "";
+  const previousEmail = loginHint || "";
   try {
-    const res = await fetch("https://www.googleapis.com/oauth2/v3/userinfo", {
+    const res = await fetch("https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)", {
       headers: { Authorization: "Bearer " + webAccessToken },
     });
     if (res.ok) {
-      const info = await res.json().catch(() => ({}));
+      const about = await res.json().catch(() => ({}));
+      const info = { email: about?.user?.emailAddress || "" };
       if (info?.email) {
         // Silent renewal must stay on the same saved account for this
         // app user; a different Google identity is never adopted
@@ -186,20 +194,27 @@ let renewalTimer: any = null;
 function scheduleTokenRenewal() {
   if (renewalTimer) { clearTimeout(renewalTimer); renewalTimer = null; }
   if (!webEmail || !webTokenExpiresAt) return;
-  const delay = Math.max(5_000, webTokenExpiresAt - Date.now() - 5 * 60_000);
+  const delay = webTokenExpiresAt - Date.now() - 5 * 60_000;
+  // Already expired: do NOT retry every 5s forever (popup storm).
+  // Gesture renewal + cooldown handles it; timer only pre-expiry.
+  if (delay <= 0) { armGestureRenewal(); return; }
   renewalTimer = setTimeout(() => { void renewTokenSilently(); }, delay);
 }
-async function renewTokenSilently(force = false): Promise<void> {
+async function renewTokenSilently(force = false, gesture = false): Promise<void> {
   if (!webEmail) return;
-  // Renew during a real click BEFORE the ~1h token expires: GIS opens a
-  // popup, browsers block it outside a gesture, so waiting until expiry
-  // made Drive fail with "connect again" every time on web.
   const expiresSoon = !webTokenExpiresAt || Date.now() > webTokenExpiresAt - 15 * 60_000;
   if (!force && tokenStillValid() && !expiresSoon) { scheduleTokenRenewal(); return; }
+  if (!force && Date.now() - lastRenewalFailureAt < RENEWAL_COOLDOWN_MS) return;
   try {
-    await requestTokenOnce("none");
+    // In a real click, prompt:"" + login_hint renews with NO chooser
+    // when Google session+consent are live, and can show sign-in in
+    // the popup when they are not. prompt:"none" can never recover
+    // a lapsed Google session, so it is only for non-gesture tries.
+    await requestTokenOnce(gesture ? "" : "none");
+    lastRenewalFailureAt = 0;
     try { window.dispatchEvent(new CustomEvent("ortho-google-token-renewed")); } catch {}
   } catch {
+    lastRenewalFailureAt = Date.now();
     armGestureRenewal();
   }
   scheduleTokenRenewal();
@@ -210,7 +225,7 @@ function armRenewalListeners() {
   renewalListenersArmed = true;
   const kick = () => { void renewTokenSilently(); };
   window.addEventListener("focus", kick);
-  document.addEventListener("click", () => { void renewTokenSilently(); }, true);
+  document.addEventListener("click", () => { void renewTokenSilently(false, true); }, true);
   window.addEventListener("online", kick);
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") kick();
@@ -222,17 +237,23 @@ function armGestureRenewal() {
   const handler = () => {
     document.removeEventListener("click", handler, true);
     gestureRenewalArmed = false;
-    void renewTokenSilently(true);
+    void renewTokenSilently(true, true);
   };
   // click (not pointerdown) is the gesture browsers accept for the GIS popup.
   document.addEventListener("click", handler, true);
 }
 
 function requestTokenOnce(prompt: string, scopesOverride?: string): Promise<void> {
-  if (!tokenInFlight) {
-    tokenInFlight = webRequestToken(prompt, scopesOverride).finally(() => { tokenInFlight = null; });
+  // Keyed by prompt+scopes: tapping Connect while a silent attempt is
+  // in flight must open the chooser, not join the silent failure.
+  const key = prompt + "|" + (scopesOverride || "");
+  let pending = tokenInFlight.get(key);
+  if (!pending) {
+    pending = webRequestToken(prompt, scopesOverride)
+      .finally(() => { tokenInFlight.delete(key); });
+    tokenInFlight.set(key, pending);
   }
-  return tokenInFlight;
+  return pending;
 }
 
 const webGoogleSignin = {
@@ -248,6 +269,7 @@ const webGoogleSignin = {
     const scopes = (options?.scopes || []).join(" ");
     if (scopes) webScopes = scopes;
     if (!webEmail) loadScopedSession();
+    void loadGis().catch(() => {});
     armRenewalListeners();
     if (webEmail && !tokenStillValid()) armGestureRenewal();
     scheduleTokenRenewal();
@@ -257,12 +279,12 @@ const webGoogleSignin = {
     await requestTokenOnce("select_account");
     return { data: { user: { email: webEmail } }, user: { email: webEmail } };
   },
-  async signInSilently() {
+  async signInSilently(gesture = false) {
     if (!tokenStillValid()) {
       if (!webEmail) {
         throw Object.assign(new Error("No Google account connected yet."), { code: "SIGN_IN_REQUIRED" });
       }
-      await requestTokenOnce("none");
+      await requestTokenOnce(gesture ? "" : "none");
     }
     return { data: { user: { email: webEmail } }, user: { email: webEmail } };
   },
