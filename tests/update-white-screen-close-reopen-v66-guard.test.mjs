@@ -21,6 +21,6 @@ test("no automatic restart timer after download/pending", () => {
   assert.doesNotMatch(update, /setTimeout\(\(\) => \{ void restartForAppUpdate/);
 });
 test("fresh version, runtime pinned", () => {
-  assert.equal(appJson.expo.version, "1.6.53");
+  assert.equal(appJson.expo.version, "1.6.54");
   assert.equal(appJson.expo.runtimeVersion, "1.6.5");
 });

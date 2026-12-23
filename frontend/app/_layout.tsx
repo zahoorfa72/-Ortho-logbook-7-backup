@@ -148,14 +148,19 @@ function DatabaseBootstrap({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     if (!ready) return;
-    // Web: let the first screen paint and become tappable before the
-    // Drive backup/PDF retry machinery starts scanning queues.
+    // Boot-light (1.6.54): let the first screen paint, become tappable
+    // and finish any OTA download before the Drive backup/PDF retry
+    // machinery starts scanning queues and uploading. On the stuck
+    // 1.6.23 phone the backup upload ran from the first second,
+    // competing with the 6.6 MB update download on a weak connection
+    // and starving the first launch of the new bundle, so the update
+    // never applied and every fresh update ID was burned the same way.
     let stopBackup: (() => void) | null = null;
-    const t = Platform.OS === "web"
-      ? setTimeout(() => { stopBackup = startAutomaticDriveBackup(); }, 4000)
-      : null;
-    if (Platform.OS !== "web") stopBackup = startAutomaticDriveBackup();
-    return () => { if (t) clearTimeout(t); stopBackup?.(); };
+    const t = setTimeout(
+      () => { stopBackup = startAutomaticDriveBackup(); },
+      Platform.OS === "web" ? 4000 : 15000,
+    );
+    return () => { clearTimeout(t); stopBackup?.(); };
   }, [ready]);
 
   const bootDark = Appearance.getColorScheme() === "dark";
@@ -184,12 +189,16 @@ function DatabaseBootstrap({ children }: { children: React.ReactNode }) {
 
 export default function RootLayout() {
   useEffect(() => { installGlobalErrorCapture(); }, []);
-  const [deferredReady, setDeferredReady] = useState(Platform.OS !== "web");
+  // Boot-light (1.6.54): non-critical bootstrap (approval alert,
+  // low-stock runner) mounts seconds after first paint on EVERY
+  // platform, not only web. A new OTA bundle must reach first render
+  // and stay responsive on old phones with big local data; starting
+  // every engine in the first second made the first launch of a new
+  // update hang on a white screen and roll back to the old version.
+  const [deferredReady, setDeferredReady] = useState(false);
   useEffect(() => {
-    if (Platform.OS !== "web") return;
-    // Non-critical bootstrap (approval alert, low-stock runner) mounts a
-    // few seconds after first paint on web so login/list render first.
-    const t = setTimeout(() => setDeferredReady(true), 4000);
+    const t = setTimeout(() => setDeferredReady(true), Platform.OS === "web" ? 4000 : 12000);
+    if (Platform.OS !== "web") return () => clearTimeout(t);
     const idle = (globalThis as any).requestIdleCallback
       ? (globalThis as any).requestIdleCallback(() => {
           loadFontAsync({
