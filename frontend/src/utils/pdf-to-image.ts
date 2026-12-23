@@ -11,8 +11,23 @@ async function loadPdfJs(): Promise<any> {
     script.onerror = () => reject(new Error("PDF reader could not load. Check internet and try again."));
     document.head.appendChild(script);
   });
-  w.pdfjsLib.GlobalWorkerOptions.workerSrc =
+  // Cloudflare sends a CSP whose worker-src does not allow a cross-origin
+  // worker script, so pointing workerSrc straight at jsDelivr made the
+  // downloaded Drive PDF fail to open on Cloudflare ("could not be opened
+  // in this browser") while GitHub Pages (no CSP) worked. Fetch the worker
+  // code (connect-src allows https:) and run it from a blob: URL, which
+  // worker-src allows on both hosts. Fall back to the direct URL if the
+  // fetch fails.
+  const workerUrl =
     "https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js";
+  try {
+    const workerCode = await (await fetch(workerUrl)).text();
+    w.pdfjsLib.GlobalWorkerOptions.workerSrc = URL.createObjectURL(
+      new Blob([workerCode], { type: "text/javascript" })
+    );
+  } catch {
+    w.pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl;
+  }
   return w.pdfjsLib;
 }
 
