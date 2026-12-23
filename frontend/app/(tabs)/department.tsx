@@ -908,10 +908,10 @@ function NotificationToggles({ user, onChanged }: { user: DeptUser; onChanged: (
       ))}
       <Text style={styles.sectionTitle}>Email notifications</Text>
       <Text style={styles.help}>
-        Doctor is notified by email and in the app. Review email is ON by default.
-        Email goes to your app login email ({user.email}). If email setup is not
-        done in Supabase yet, status shows "Email failed - check setup" and
-        in-app alerts still work.
+        Doctor is notified by email and in the app. Review email is ON by default,
+        undone operation note email starts after 2 days. Email goes to your app
+        login email ({user.email}), sent from the connected clinic Google
+        account — the same Gmail as low-stock alerts. No extra email setup.
       </Text>
       {PREF_LABELS.map(({ key, label }) => (
         <View key={`email-${key}`} style={styles.toggleRow}>

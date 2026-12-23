@@ -51,7 +51,7 @@ assert.deepEqual(optedIn.map((j) => j.email), ["ab.rehman@example.com"]); // sen
 let job = jobs[0];
 job = applyEmailAttempt(job, { ok: false, setupNeeded: true, error: "setup" });
 assert.equal(job.status, "setup_needed");
-assert.equal(emailStatusLabel([job]), "Email failed - check setup");
+assert.equal(emailStatusLabel([job]), "Email pending - connect clinic Google Gmail");
 job = applyEmailAttempt(job, { ok: true, at: "2026-12-16T05:00:00Z" });
 assert.equal(job.status, "sent");
 assert.equal(job.attempts, 2);
@@ -76,19 +76,11 @@ assert.match(email.text, /Diagnosis: Rt septic knee/);
 assert.match(email.text, /Dept tab → Alerts/);
 assert.doesNotMatch(email.text + email.subject, /data:image|base64|\.jpg/);
 
-// Server function: secrets from env only, membership check, idempotency.
-const fn = readFileSync(new URL("../supabase/functions/notify-doctor-email/index.ts", import.meta.url), "utf8");
-assert.match(fn, /BREVO_API_KEY/);
-assert.match(fn, /api.brevo.com/);
-assert.match(fn, /EMAIL_FROM/);
-assert.match(fn, /Idempotency-Key/);
-assert.match(fn, /workspace_members/);
-assert.match(fn, /setup_needed/);
-assert.doesNotMatch(fn, /re_[A-Za-z0-9]{10,}/); // no real Resend key in repo
-
-// Client queue: never blocks save, retries, status stored in notification.
+// Sender: Gmail API from the connected clinic Google account — the same
+// path as the low-stock alert email. No Brevo/Supabase secret needed.
 const client = readFileSync(new URL("../frontend/src/department/dept-email.ts", import.meta.url), "utf8");
-assert.match(client, /notify-doctor-email/);
+assert.match(client, /sendGmailApiMessage/);
+assert.doesNotMatch(client, /notify-doctor-email|BREVO/);
 assert.match(client, /processEmailQueue/);
 const store = readFileSync(new URL("../frontend/src/department/dept-store.ts", import.meta.url), "utf8");
 assert.match(store, /emailJobs/);

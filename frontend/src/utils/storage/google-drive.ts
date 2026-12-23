@@ -254,6 +254,63 @@ export async function getGoogleGmailAccessToken(): Promise<string> {
   return tokens.accessToken;
 }
 
+/** True when the connected Google account already granted gmail.send
+ * (the low-stock Gmail setup). Checked silently: never shows a chooser
+ * or consent popup, so automatic email on app open cannot nag. */
+export function hasGmailSendScopeGranted(): boolean {
+  try {
+    if (GoogleSignin.hasScope?.(GMAIL_SEND_SCOPE)) return true;
+    const scopes = GoogleSignin.getCurrentUser()?.scopes;
+    return Array.isArray(scopes) && scopes.includes(GMAIL_SEND_SCOPE);
+  } catch { return false; }
+}
+
+const GMAIL_CONSENT_DECLINED_KEY = "ortho_gmail_consent_declined_at";
+/** Automatic sends must not re-prompt consent on every app open after
+ * the user cancelled it once; an explicit test-email tap still tries. */
+export async function gmailConsentDeclinedRecently(): Promise<boolean> {
+  try {
+    const at = Date.parse(String((await storage.secureGet(GMAIL_CONSENT_DECLINED_KEY, "")) || ""));
+    return Number.isFinite(at) && Date.now() - at < 24 * 60 * 60 * 1000;
+  } catch { return false; }
+}
+
+/**
+ * Send one plain-text email through the Gmail API from the connected
+ * Google account — the exact same path the low-stock alert email uses
+ * (gmail.googleapis.com messages/send + gmail.send scope). No Brevo /
+ * Supabase secret needed; the clinic Google already set up for
+ * low-stock email is the sender.
+ */
+export async function sendGmailApiMessage(input: { to: string; subject: string; text: string }): Promise<void> {
+  const to = String(input.to || "").trim();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) throw new Error("Invalid doctor email address: " + to);
+  let token: string;
+  try {
+    token = await getGoogleGmailAccessToken();
+  } catch (e: any) {
+    const detail = String(e?.message || e || "");
+    if (/cancel|consent|access_denied|SIGN_IN_CANCELLED/i.test(detail) || e?.code === statusCodes.SIGN_IN_CANCELLED) {
+      try { await storage.secureSet(GMAIL_CONSENT_DECLINED_KEY, new Date().toISOString()); } catch {}
+      throw new Error("Gmail permission was not granted on this device. Connect the clinic Google account (same as low-stock email) and allow Gmail sending once.");
+    }
+    throw e;
+  }
+  try { await storage.secureRemove(GMAIL_CONSENT_DECLINED_KEY); } catch {}
+  // RFC 2047 encoded-word subject so patient names / dashes never mojibake.
+  const subject = "=?UTF-8?B?" + btoa(unescape(encodeURIComponent(String(input.subject || "")))) + "?=";
+  const raw = "To: " + to + "\r\nSubject: " + subject +
+    "\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n" +
+    btoa(unescape(encodeURIComponent(String(input.text || ""))));
+  const encoded = btoa(unescape(encodeURIComponent(raw))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  const response = await fetch("https://gmail.googleapis.com/gmail/v1/users/me/messages/send", {
+    method: "POST", headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+    body: JSON.stringify({ raw: encoded }),
+  });
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(String((body as any)?.error?.message || "Gmail send failed (HTTP " + response.status + ")"));
+}
+
 async function resolveAccessToken(): Promise<string> {
   configure();
   // Never launch the account chooser from a PDF/backup button tap.
