@@ -1,7 +1,29 @@
 import * as SQLite from "expo-sqlite";
 import { HOLD_INVENTORY_RESET } from "@/src/data/hold-inventory-reset";
 
-export const db = SQLite.openDatabaseSync("ortho-logbook.db", { enableChangeListener: true });
+// Lazy open (1.6.57 rescue): opening SQLite at module load meant any
+// native open failure (preserved WAL/DB state after install-over, native
+// mismatch) killed the process during bundle evaluation, before any
+// ErrorBoundary or recovery screen could render — the new APK opened
+// and immediately closed. The proxy opens on first real use, which is
+// initializeDatabase() inside DatabaseBootstrap's try/catch, so a
+// failure now shows the recovery screen with the real error instead.
+let __db: any = null;
+function __openDb(): any {
+  if (!__db) __db = SQLite.openDatabaseSync("ortho-logbook.db", { enableChangeListener: true });
+  return __db;
+}
+export const db: SQLite.SQLiteDatabase = new Proxy({} as SQLite.SQLiteDatabase, {
+  get(_target, prop) {
+    const real = __openDb();
+    const value = real[prop];
+    return typeof value === "function" ? value.bind(real) : value;
+  },
+  set(_target, prop, value) {
+    __openDb()[prop] = value;
+    return true;
+  },
+});
 export function addDatabaseChangeListener(listener: (event: { tableName: string }) => void) {
   return SQLite.addDatabaseChangeListener(listener as any);
 }
