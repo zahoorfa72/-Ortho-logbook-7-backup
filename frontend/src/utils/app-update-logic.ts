@@ -12,6 +12,7 @@ export type AppUpdatePhase =
   | "available"
   | "downloading"
   | "ready"
+  | "restarting"
   | "up-to-date"
   | "unavailable"
   | "error";
@@ -77,6 +78,10 @@ export function decidePrompt(input: {
 }): UpdatePromptDecision {
   if (input.availableUpdateId && input.runningUpdateId &&
       input.availableUpdateId === input.runningUpdateId) return "hide";
+  // Restarting: the reload is already starting. The prompt Modal MUST
+  // be gone before reloadAsync -- reloading with the Modal window open
+  // left the dark/black screen on every update (2026-12-23 screenshot).
+  if (input.phase === "restarting") return "hide";
   if (input.phase === "ready") return "restart";
   if (input.phase !== "available" && input.phase !== "downloading") return "hide";
   return "show";

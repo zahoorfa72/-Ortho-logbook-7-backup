@@ -36,7 +36,6 @@ export function AppUpdatePrompt() {
     message: null,
   });
   const [errorClosedFor, setErrorClosedFor] = useState<string | null>(null);
-  const [restarting, setRestarting] = useState(false);
   const autoRestartTriedFor = useRef<string | null>(null);
 
   useEffect(() => subscribeAppUpdate(setUpdate), []);
@@ -72,13 +71,17 @@ export function AppUpdatePrompt() {
   }, [pendingReady, pendingUpdateId]);
 
   const decision = decidePrompt({
-    phase: pendingReady && update.phase !== "error" ? "ready" : update.phase,
+    // "restarting" must win over pendingReady: once the reload starts
+    // the Modal hides even though the update is still pending, or the
+    // reload happens with the Modal window open (black screen).
+    phase: update.phase === "restarting" ? "restarting"
+      : pendingReady && update.phase !== "error" ? "ready" : update.phase,
     availableUpdateId: pendingUpdateId,
     runningUpdateId: currentlyRunning?.updateId || null,
     now: Date.now(),
   });
   const errorKey = update.phase === "error" ? `${update.availableUpdateId}:${update.message}` : null;
-  const visible = !restarting && decision !== "hide" && errorKey !== errorClosedFor &&
+  const visible = update.phase !== "restarting" && decision !== "hide" && errorKey !== errorClosedFor &&
     (pendingReady || update.phase === "available" || update.phase === "downloading" ||
       update.phase === "ready" || update.phase === "error");
   if (!visible) return null;
@@ -129,11 +132,10 @@ export function AppUpdatePrompt() {
               <Pressable
                 style={styles.primaryBtn}
                 onPress={() => {
-                  // Close the Modal BEFORE reloading: reloading with
-                  // the Modal window open left a black screen and the
-                  // update never applied, so reopening asked again.
-                  setRestarting(true);
-                  setTimeout(() => { void restartForAppUpdate(pendingUpdateId, true); }, 700);
+                  // restartForAppUpdate sets phase "restarting" first,
+                  // which hides this Modal and waits for it to unmount
+                  // before reloading (black-screen fix, all paths).
+                  void restartForAppUpdate(pendingUpdateId, true);
                 }}
                 testID="app-update-restart"
               >

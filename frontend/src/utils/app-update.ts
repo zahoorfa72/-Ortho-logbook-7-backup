@@ -390,7 +390,17 @@ export async function restartForAppUpdate(
       // Record is a convenience; never block the restart on it.
     }
   }
-  setState({ ...state, phase: "idle", availableUpdateId: null, message: null });
+  // Hide the update Modal on EVERY restart path (automatic, pending
+  // on launch, manual tap) and give it time to unmount before reload.
+  // Before this, only the manual tap closed the Modal; the automatic
+  // restart reloaded with the Modal window still open and the phone
+  // sat on its dark backdrop -- the black screen on every update.
+  setState({
+    phase: "restarting",
+    availableUpdateId: targetId || state.availableUpdateId,
+    message: "Update downloaded. Restarting app to apply it…",
+  });
+  await new Promise((resolve) => setTimeout(resolve, 700));
   try {
     // Light reload screen with spinner, never the black screen: the
     // default reload surface + the still-open prompt Modal left a black
@@ -399,7 +409,7 @@ export async function restartForAppUpdate(
       await Updates.reloadAsync({
         reloadScreenOptions: {
           backgroundColor: "#F9F8F6",
-          fade: true,
+          fade: false,
           spinner: { enabled: true, color: "#2F5D46", size: "large" },
         },
       });
