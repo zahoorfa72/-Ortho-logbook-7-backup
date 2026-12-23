@@ -5,9 +5,13 @@ import { db } from "@/src/db/database";
 import { storage } from "@/src/utils/storage";
 import { supabase } from "@/src/lib/supabase";
 import { queryClient } from "@/src/query-client";
-import { triggerAutomaticDriveBackup, getGoogleConnectionStatus } from "@/src/utils/storage/drive-auto-backup";
-import { runPatientImageExpiryCleanup } from "@/src/utils/storage/patient-image-expiry";
-import { autoDownloadMissingPatientImages } from "@/src/utils/storage/patient-image-download";
+// 1.6.57 rescue: drive-auto-backup (expo-background-task/task-manager
+// defineTask + google-drive -> native google-signin require) and the
+// patient-image modules (expo-file-system/image-manipulator) are NOT
+// static imports. The static chain _layout -> AuthContext ->
+// supabase-auth -> this file evaluated all of that before first paint,
+// so one bad native import closed the new APK on open. They dynamic-
+// import at their call sites below; no feature is removed.
 import {
   pullApprovedOrthoChanges,
   saveOrthoSyncCursor,
@@ -974,7 +978,7 @@ async function revertDeclinedChange(
   }
   try {
     const driveTable = DRIVE_TABLE_BY_ENTITY[entityType];
-    if (driveTable) triggerAutomaticDriveBackup(driveTable as any);
+    if (driveTable) void import("@/src/utils/storage/drive-auto-backup").then(m => m.triggerAutomaticDriveBackup(driveTable as any)).catch(() => {});
   } catch {}
   if (entityType === "patients" || entityType === "patient_history" || entityType === "patient_implants") {
     void queryClient.invalidateQueries({ queryKey: ["patients"] });
@@ -1378,7 +1382,7 @@ async function runSync(workspaceId: string, deviceId: string, userId: string): P
       // (online threshold 150 s) on Android and web, without a write on
       // every sync pass.
       if (registeredDeviceKey !== registrationKey || Date.now() - registeredDeviceAt > 45_000) {
-        const googleEmail = await getGoogleConnectionStatus().catch(() => null);
+        const googleEmail = await import("@/src/utils/storage/drive-auto-backup").then(m => m.getGoogleConnectionStatus()).catch(() => null);
         await registerOrthoDevice({ workspaceId, userId, deviceId, label: "Ortho Logbook mobile device", googleEmail });
         registeredDeviceKey = registrationKey;
         registeredDeviceAt = Date.now();
@@ -1541,9 +1545,10 @@ function runPatientImageMaintenance() {
   lastPatientImageMaintenanceAt = now;
   patientImageMaintenanceInFlight = true;
   void (async () => {
-    try { await runPatientImageExpiryCleanup(); } catch {}
+    try { const m = await import("@/src/utils/storage/patient-image-expiry"); await m.runPatientImageExpiryCleanup(); } catch {}
     try {
-      const imported = await autoDownloadMissingPatientImages(10);
+      const m = await import("@/src/utils/storage/patient-image-download");
+      const imported = await m.autoDownloadMissingPatientImages(10);
       if (imported > 0) {
         queryClient.invalidateQueries({ queryKey: ["patients"] });
         queryClient.invalidateQueries({ queryKey: ["patients-paged"] });

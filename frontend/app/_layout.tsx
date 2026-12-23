@@ -26,7 +26,8 @@ import { DriveSyncIndicator } from "@/src/utils/storage/drive-sync-status";
 // the stuck phone (white screen, kill, anti-bricking rollback to the
 // embedded 1.6.23, update ID burned). They load dynamically, seconds
 // after first paint; no feature is removed.
-import { AppUpdatePrompt } from "@/src/components/app-update-prompt";
+// 1.6.57: app-update-prompt (expo-updates) dynamic-imports after
+// deferredReady below, not at bundle load.
 import { PwaInstallBanner } from "@/src/components/pwa-install-banner";
 import { installGlobalErrorCapture } from "@/src/utils/problem-report";
 import { WebAlertHost, installWebAlert } from "@/src/components/web-alert";
@@ -121,6 +122,18 @@ function DeferredSupabaseSyncStatus() {
         .catch(() => {});
     }, Platform.OS === "web" ? 4000 : 12000);
     return () => { live = false; clearTimeout(t); };
+  }, []);
+  return Comp ? <Comp /> : null;
+}
+
+function DeferredAppUpdatePrompt() {
+  const [Comp, setComp] = useState<any>(null);
+  useEffect(() => {
+    let live = true;
+    import("@/src/components/app-update-prompt")
+      .then(m => { if (live) setComp(() => m.AppUpdatePrompt); })
+      .catch(() => {});
+    return () => { live = false; };
   }, []);
   return Comp ? <Comp /> : null;
 }
@@ -289,7 +302,7 @@ export default function RootLayout() {
                     <ThemedStatusBar />
                     
                     {deferredReady ? <DeferredApprovalAlert /> : null}
-                    {deferredReady ? <AppUpdatePrompt /> : null}
+                    {deferredReady ? <DeferredAppUpdatePrompt /> : null}
                     {deferredReady ? <PwaInstallBanner /> : null}
 
                   <KeyboardAvoidingView

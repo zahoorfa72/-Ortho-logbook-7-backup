@@ -12,7 +12,10 @@ export default ({ config }: ConfigContext): ExpoConfig => {
   const base = { ...appJson.expo, ...config } as ExpoConfig;
   const displayName = String(process.env.APP_DISPLAY_NAME || base.name || "Ortho Logbook").trim();
   const packageId = String(process.env.APP_PACKAGE_ID || "com.orthologbook.com").trim();
-  const slug = String(process.env.APP_SLUG || "ortho-logbook-custom").trim();
+  // Default slug must stay the EAS project slug from app.json ("ortho"):
+  // the APK build previously overrode it with "ortho-logbook-custom",
+  // so the installed build's identity differed from the OTA project.
+  const slug = String(process.env.APP_SLUG || base.slug || "ortho").trim();
   const iconPath = String(process.env.APP_ICON_PATH || base.icon || "./assets/images/ortho-logo-app-padded.png").trim();
   const adaptiveIconPath = String(process.env.APP_ADAPTIVE_ICON_PATH || (process.env.APP_ICON_PATH ? iconPath : "./assets/images/ortho-logo-app-adaptive.png")).trim();
   const splashImagePath = String(process.env.APP_SPLASH_IMAGE_PATH || iconPath).trim();
