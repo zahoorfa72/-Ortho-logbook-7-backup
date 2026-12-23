@@ -52,8 +52,8 @@ test("service hides Modal, waits, then closes app (no reloadAsync white hang)", 
   assert.doesNotMatch(restartFn, /Updates\.reloadAsync\s*\(/);
 });
 
-test("version 1.6.53, runtime stays pinned 1.6.5", () => {
-  assert.equal(APP_JSON.expo.version, "1.6.55");
+test("version 1.6.56, runtime stays pinned 1.6.5", () => {
+  assert.equal(APP_JSON.expo.version, "1.6.56");
   assert.equal(APP_JSON.expo.runtimeVersion, "1.6.5");
-  assert.equal(APP_JSON.expo.android.versionCode, 83);
+  assert.equal(APP_JSON.expo.android.versionCode, 84);
 });

@@ -289,7 +289,7 @@ export default function RootLayout() {
                     <ThemedStatusBar />
                     
                     {deferredReady ? <DeferredApprovalAlert /> : null}
-                    <AppUpdatePrompt />
+                    {deferredReady ? <AppUpdatePrompt /> : null}
                     {deferredReady ? <PwaInstallBanner /> : null}
 
                   <KeyboardAvoidingView
