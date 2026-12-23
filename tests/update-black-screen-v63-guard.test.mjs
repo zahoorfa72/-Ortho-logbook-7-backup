@@ -43,22 +43,17 @@ test("prompt: restarting wins over pendingReady (the black-screen state)", () =>
   assert.doesNotMatch(PROMPT, /setRestarting/);
 });
 
-test("service hides Modal and waits for unmount before every reload", () => {
+test("service hides Modal, waits, then closes app (no reloadAsync white hang)", () => {
   const restartFn = SERVICE.slice(SERVICE.indexOf("export async function restartForAppUpdate"));
   const hideAt = restartFn.indexOf('phase: "restarting"');
   const waitAt = restartFn.indexOf("setTimeout(resolve, 700)");
-  const reloadAt = restartFn.indexOf("Updates.reloadAsync({");
-  assert.ok(hideAt >= 0 && waitAt > hideAt && reloadAt > waitAt,
-    "restarting state, then unmount wait, then reloadAsync");
-  // Light reload screen, spinner, no fade through black.
-  assert.match(restartFn, /backgroundColor: "#F9F8F6"/);
-  assert.match(restartFn, /fade: false/);
-  assert.doesNotMatch(restartFn, /fade: true/);
-  assert.match(restartFn, /spinner: \{ enabled: true/);
+  const exitAt = restartFn.indexOf("BackHandler.exitApp()");
+  assert.ok(hideAt >= 0 && waitAt > hideAt && exitAt > waitAt);
+  assert.doesNotMatch(restartFn, /Updates\.reloadAsync\s*\(/);
 });
 
-test("version 1.6.52, runtime stays pinned 1.6.5", () => {
-  assert.equal(APP_JSON.expo.version, "1.6.52");
+test("version 1.6.53, runtime stays pinned 1.6.5", () => {
+  assert.equal(APP_JSON.expo.version, "1.6.53");
   assert.equal(APP_JSON.expo.runtimeVersion, "1.6.5");
-  assert.equal(APP_JSON.expo.android.versionCode, 80);
+  assert.equal(APP_JSON.expo.android.versionCode, 81);
 });
