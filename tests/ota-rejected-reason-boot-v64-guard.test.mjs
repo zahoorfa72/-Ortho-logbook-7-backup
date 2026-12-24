@@ -18,7 +18,7 @@ test("boot screen is visible light text, never silent black", () => {
 });
 
 test("version bumped for a fresh OTA update id, runtime pinned", () => {
-  assert.equal(appJson.expo.version, "1.6.58");
+  assert.equal(appJson.expo.version, "1.6.59");
   assert.equal(appJson.expo.runtimeVersion, "1.6.57");
   assert.equal(appJson.expo.updates.requestHeaders["expo-channel-name"], "production");
 });

@@ -40,7 +40,7 @@ test("Settings keeps retry option after prompt closed", () => {
 });
 
 test("version 1.6.56 fresh OTA id, runtime pinned 1.6.5", () => {
-  assert.equal(appJson.expo.version, "1.6.58");
+  assert.equal(appJson.expo.version, "1.6.59");
   assert.equal(appJson.expo.runtimeVersion, "1.6.57");
-  assert.equal(appJson.expo.android.versionCode, 86);
+  assert.equal(appJson.expo.android.versionCode, 87);
 });
