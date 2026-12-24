@@ -26,7 +26,7 @@ import {
   dcConversionIsValid,
   normalizePrefs,
   normalizeEmailPrefs,
-  patientFileLinks,
+  patientFileLinks, patientSmartLinks,
   undoneAgeDays,
   undoneReminderPlan,
   emailJobsForNotification,
@@ -1054,10 +1054,7 @@ export function notify(input: {
         links: Array.isArray((input.emailContext as any)?.links) && (input.emailContext as any).links.length
           ? (input.emailContext as any).links
           : input.patientId
-            ? [
-                { label: "Open patient file (web)", url: patientFileLinks(input.patientId).web },
-                { label: "Open patient file (app)", url: patientFileLinks(input.patientId).app },
-              ]
+            ? [{ label: "Open patient file", url: patientFileLinks(input.patientId).smart }]
             : [],
       },
       emailJobs: [],
@@ -1653,13 +1650,11 @@ export function ensureOperationNoteReminders(user: DeptUser, now: Date = new Dat
     email: plan.dueEmail,
     extraPayload: { reminderDay: day, patientLinks },
     emailContext: {
+      emailBody: `${undone.length} operation note(s) are undone. Every patient is listed below with a direct link — tap a name and it opens the Ortho Logbook app if installed, otherwise the web app.`,
       patientName: overdue.length === 1 ? overdue[0].name : `${overdue.length} patients`,
       mrNo: overdue.length === 1 ? overdue[0].mrNo : "",
-      requestText: overdue.map((l) => `${l.name} (MR ${l.mrNo}) undone ${l.ageDays} day(s)`).join("; "),
-      links: patientLinks.flatMap((l) => [
-        { label: `${l.name} (MR ${l.mrNo}) web`, url: l.web },
-        { label: `${l.name} (MR ${l.mrNo}) app`, url: l.app },
-      ]),
+      requestText: `${patientLinks.length} patient(s) below — tap a name to open that patient file.`,
+      links: patientSmartLinks(patientLinks),
     },
   });
 }
@@ -1690,32 +1685,34 @@ export function createManualUndoneOperationNoteEmail(user: DeptUser, now: Date =
     email: true,
     extraPayload: { manualUndoneEmail: true, patientLinks },
     emailContext: {
+      emailBody: `${undone.length} operation note(s) are undone. Every patient is listed below with a direct link — tap a name and it opens the Ortho Logbook app if installed, otherwise the web app.`,
       patientName: undone.length === 1 ? undone[0].name : `${undone.length} patients`,
       mrNo: undone.length === 1 ? undone[0].mrNo : "",
-      requestText: undone.map((u) => `${u.name} (MR ${u.mrNo}) undone ${u.ageDays} day(s)`).join("; "),
-      links: patientLinks.flatMap((l) => [
-        { label: `${l.name} (MR ${l.mrNo}) web`, url: l.web },
-        { label: `${l.name} (MR ${l.mrNo}) app`, url: l.app },
-      ]),
+      requestText: `${undone.length} patient(s) below — tap a name to open that patient file.`,
+      links: patientSmartLinks(patientLinks),
     },
   });
 }
 
-/** Admin only: mark ALL undone operation notes done (bulk clear) and
- * clear old undone-note notifications. Creates an explicit admin-done
- * operation note page per patient (synced + backed up), never deletes
- * patient data. Returns how many were marked done. */
-export function markAllOperationNotesDone(user: DeptUser): number {
+/** Admin only: mark SELECTED undone operation notes done (user
+ * 2026-12-24: admin select patients, not only Done-all). Only the
+ * selected patients get an explicit admin-done operation note page
+ * (synced + backed up); every other undone patient stays undone.
+ * Undone alerts are rewritten to the remaining patients only.
+ * Returns how many were marked done. */
+export function markSelectedOperationNotesDone(user: DeptUser, patientIds: string[]): number {
   if (String(user.role || "").trim().toLowerCase() !== "admin") {
-    throw new Error("Only admin can mark all operation notes done.");
+    throw new Error("Only admin can mark operation notes done.");
   }
-  const undone = listUndoneOperationNotes("admin");
+  const wanted = new Set((patientIds || []).map(String).filter(Boolean));
+  if (!wanted.size) return 0;
+  const undone = listUndoneOperationNotes("admin").filter((u) => wanted.has(u.patientId));
   for (const u of undone) {
     insertRecord({
       patientId: u.patientId,
       kind: "note_page",
       title: "Operation Note",
-      summary: "Operation note marked done by admin (bulk clear).",
+      summary: "Operation note marked done by admin (selected patients).",
       payload: {
         pageNumber: listUnifiedNotePages(u.patientId).length + 1,
         noteCategory: "operation",
@@ -1728,6 +1725,7 @@ export function markAllOperationNotesDone(user: DeptUser): number {
         startLine: 0,
         operationNoteDone: true,
         adminBulkDone: true,
+        adminSelectedDone: true,
         doneByName: user.name,
         doneByEmail: user.email,
         patientName: u.name,
@@ -1736,8 +1734,33 @@ export function markAllOperationNotesDone(user: DeptUser): number {
       user,
     });
   }
-  clearOldNotifications(user, { category: "operation_note", includeToday: true });
+  if (undone.length) {
+    const doneIds = new Set(undone.map((u) => u.patientId));
+    for (const n of listDeptRecords("notification")) {
+      if (n.payload.category !== "operation_note") continue;
+      const links = Array.isArray(n.payload.patientLinks) ? n.payload.patientLinks : [];
+      const remaining = links.filter((l: any) => !doneIds.has(String(l.patientId || "")));
+      if (links.length && remaining.length === links.length) continue;
+      if (!remaining.length) { softDeleteDept(n.id, user); continue; }
+      const body = remaining.map((l: any) =>
+        `${l.name} (MR ${l.mrNo}) — operation note undone ${l.ageDays ?? 0} day(s)`).join("\n");
+      updateRecord(n.id, {
+        title: `${remaining.length} operation note(s) undone`,
+        summary: body,
+        payload: { ...n.payload, body, patientLinks: remaining },
+      }, user);
+    }
+  }
   return undone.length;
+}
+
+/** Admin only: mark ALL undone operation notes done (bulk clear) and
+ * clear old undone-note notifications. */
+export function markAllOperationNotesDone(user: DeptUser): number {
+  const all = listUndoneOperationNotes("admin").map((u) => u.patientId);
+  const done = markSelectedOperationNotesDone(user, all);
+  clearOldNotifications(user, { category: "operation_note", includeToday: true });
+  return done;
 }
 
 /** Admin only: clear old notifications (soft-delete tombstones sync to

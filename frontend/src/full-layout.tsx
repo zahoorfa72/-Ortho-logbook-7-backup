@@ -358,6 +358,7 @@ export default function RootLayout({ onBootStage, progressive }: { onBootStage?:
           <Stack.Screen name="user-management" />
           <Stack.Screen name="patient-history" />
           <Stack.Screen name="patient-file" />
+          <Stack.Screen name="open-patient" />
           <Stack.Screen name="(tabs)" />
           <Stack.Screen name="patient-form" options={{ presentation: "modal" }} />
           <Stack.Screen name="backup-restore" options={{ headerShown: false }} />

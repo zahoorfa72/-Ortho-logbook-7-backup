@@ -383,13 +383,36 @@ export function emailStatusLabel(jobs: EmailJob[] | null | undefined): string {
   return "Email pending";
 }
 
-/** Direct patient-file links for app + email (multiple links: web + app). */
-export function patientFileLinks(patientId: string): { web: string; app: string } {
+/** Direct patient-file links. Email uses ONE smart link per patient:
+ * it opens the installed app when present, otherwise the web app
+ * (see frontend/app/open-patient.tsx). Two buttons per patient made
+ * long undone lists clip in Gmail, so many patients looked link-less
+ * (user screenshot 2026-12-24). */
+export function patientFileLinks(patientId: string): { web: string; app: string; smart: string } {
   const id = encodeURIComponent(String(patientId || ""));
   return {
     web: `https://orthopaedic-department-sasims.pages.dev/patient-file?id=${id}`,
     app: `frontend://patient-file?id=${id}`,
+    smart: `https://orthopaedic-department-sasims.pages.dev/open-patient?id=${id}`,
   };
+}
+
+/** One compact smart link for EVERY patient in the list, in order. */
+export function patientSmartLinks(
+  patients: { patientId: string; name?: string; mrNo?: string; ageDays?: number }[],
+): { label: string; url: string }[] {
+  const seen = new Set<string>();
+  const out: { label: string; url: string }[] = [];
+  for (const p of patients || []) {
+    const id = String(p?.patientId || "");
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const name = String(p.name || "Patient").trim() || "Patient";
+    const mr = String(p.mrNo || "").trim();
+    const age = typeof p.ageDays === "number" ? ` · undone ${p.ageDays} day(s)` : "";
+    out.push({ label: `${name}${mr ? ` (MR ${mr})` : ""}${age} — Open patient file`, url: patientFileLinks(id).smart });
+  }
+  return out;
 }
 
 export function undoneAgeDays(sinceIso: string | null | undefined, now: Date = new Date()): number {
@@ -453,7 +476,7 @@ export function buildDoctorEmail(input: {
   const lines = [
     "Assalam-o-Alaikum Doctor,", "", stripImageData(input.body), "",
     ...rows.map(([k, v]) => `${k}: ${v}`), "",
-    ...(links.length ? ["Open patient file directly:", ...links.map((l) => `${stripImageData(l.label)}: ${l.url}`), ""] : []),
+    ...(links.length ? ["Open patient file (app if installed, otherwise web):", ...links.map((l) => `${stripImageData(l.label)}: ${l.url}`), ""] : []),
     "Please open the Ortho Logbook app \u2192 Dept tab \u2192 Alerts to see the patient file and reply.", "",
     "Orthopaedic Department, SASIMS (automatic notification, please do not reply to this email)",
   ].filter((l, i, a) => l !== "" || (a[i - 1] !== "" && i > 0));
@@ -467,7 +490,7 @@ export function buildDoctorEmail(input: {
 <p style="margin:0 0 14px;font-size:15px">Assalam-o-Alaikum Doctor,</p>
 <p style="margin:0 0 18px;font-size:15px;line-height:1.55;white-space:pre-line">${esc(input.body)}</p>
 ${rows.length ? `<table role="presentation" style="width:100%;border-collapse:collapse;background:#F6F9F6;border:1px solid #E1EBE2;border-radius:12px">${rows.map(([k, v]) => `<tr><td style="padding:9px 14px;font-size:13px;font-weight:700;color:#2F5D46;white-space:nowrap;vertical-align:top">${esc(k)}</td><td style="padding:9px 14px;font-size:14px">${esc(v)}</td></tr>`).join("")}</table>` : ""}
-${links.length ? `<div style="margin-top:20px"><div style="font-size:13px;font-weight:700;color:#2F5D46;margin-bottom:10px">Open patient file directly</div>${links.map((l) => `<a href="${esc(l.url)}" style="display:block;margin:0 0 9px;padding:12px 16px;background:#2F5D46;color:#ffffff;text-decoration:none;border-radius:10px;font-size:14px;font-weight:700;text-align:center">${esc(l.label)}</a>`).join("")}</div>` : ""}
+${links.length ? `<div style="margin-top:20px"><div style="font-size:13px;font-weight:700;color:#2F5D46;margin-bottom:10px">Open patient file — app if installed, otherwise web</div>${links.map((l) => `<a href="${esc(l.url)}" style="display:block;margin:0 0 9px;padding:10px 14px;background:#2F5D46;color:#ffffff;text-decoration:none;border-radius:10px;font-size:14px;font-weight:700;text-align:center">${esc(l.label)}</a>`).join("")}</div>` : ""}
 <p style="margin:18px 0 0;font-size:13px;color:#5B6B5E;line-height:1.5">Or open Ortho Logbook \u2192 Dept tab \u2192 Alerts to see the patient file and reply.</p>
 </div>
 <div style="padding:14px 24px;background:#F6F9F6;border-top:1px solid #E1EBE2;font-size:12px;color:#5B6B5E">Orthopaedic Department, SASIMS \u00b7 Automatic notification \u2014 please do not reply to this email.</div>

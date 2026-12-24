@@ -17,7 +17,7 @@
 // never pops a Google chooser/consent on app open: with no Google
 // connected, or consent cancelled in the last day, jobs stay pending
 // untouched until the clinic Google is connected / test email tapped.
-import { applyEmailAttempt, buildDoctorEmail, type EmailJob } from "@/src/department/dept-logic";
+import { applyEmailAttempt, buildDoctorEmail, patientFileLinks, patientSmartLinks, type EmailJob } from "@/src/department/dept-logic";
 import {
   listDeptRecords, updateDeptRecordPayload, type DeptUser,
 } from "@/src/department/dept-store";
@@ -114,12 +114,16 @@ export async function processEmailQueue(user: DeptUser, opts?: { manual?: boolea
       const email = buildDoctorEmail({
         category: record.payload.category || "review",
         title: record.title,
-        body: record.payload.body || record.summary,
+        body: ctx.emailBody || record.payload.body || record.summary,
         patientName: ctx.patientName, mrNo: ctx.mrNo, ward: ctx.ward, bed: ctx.bed,
         diagnosis: ctx.diagnosis, reviewType: ctx.reviewType,
         requestText: ctx.requestText, requesterName: ctx.requesterName || record.payload.senderName,
         urgency: ctx.urgency,
-        links: Array.isArray(ctx.links) ? ctx.links : undefined,
+        links: Array.isArray(record.payload.patientLinks) && record.payload.patientLinks.length
+          ? patientSmartLinks(record.payload.patientLinks)
+          : record.patientId
+            ? [{ label: "Open patient file", url: patientFileLinks(record.patientId).smart }]
+            : Array.isArray(ctx.links) ? ctx.links : undefined,
       });
       const nextJobs: EmailJob[] = [];
       for (const job of jobs) {
