@@ -195,7 +195,14 @@ function DatabaseBootstrap({ children }: { children: React.ReactNode }) {
       : null;
     if (readyPromise && typeof readyPromise.then === "function") {
       let cancelled = false;
-      readyPromise.then(() => { if (!cancelled) repair(); })
+      // 1.6.64: never hang forever on the logo/Opening screen. If the
+      // sql.js CDN or IndexedDB stalls, show the recovery screen with
+      // a retry instead of a silent splash (user screenshot 2026-12-24).
+      const timed = Promise.race([
+        readyPromise,
+        new Promise((_, rej) => setTimeout(() => rej(new Error("Web database took too long to open. Check internet, close other Ortho tabs, then tap Repair and continue.")), 20000)),
+      ]);
+      timed.then(() => { if (!cancelled) repair(); })
         .catch((e: any) => { if (!cancelled) setError(String(e?.message || e || "Web database could not be opened.")); });
       return () => { cancelled = true; };
     }

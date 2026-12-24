@@ -53,6 +53,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [initializing, setInitializing] = useState(true);
   useEffect(() => {
+    // 1.6.64 failsafe: a hanging storage read must not leave the web
+    // app on the logo splash forever; fall through to login instead.
+    const t = setTimeout(() => setInitializing(false), 10000);
+    return () => clearTimeout(t);
+  }, []);
+  useEffect(() => {
     (async () => {
       try {
         // DatabaseBootstrap initializes SQLite before AuthProvider mounts.
