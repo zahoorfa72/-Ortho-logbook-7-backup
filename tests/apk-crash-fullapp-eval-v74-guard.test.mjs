@@ -18,8 +18,8 @@ const chunk = readFileSync("frontend/src/utils/chunk-load-recovery.ts", "utf8");
 // alias of the global object, so the "web only" installer ran on
 // Android too (added to the layout graph in PR #111, widened #136).
 test("1.6.61: no top-level install side effects in full-layout module evaluation", () => {
-  assert.equal(app.version, "1.6.61");
-  assert.equal(app.android.versionCode, 89);
+  assert.ok(app.version >= "1.6.61");
+  assert.ok(app.android.versionCode >= 89);
   assert.equal(app.runtimeVersion, "1.6.57");
   // No bare top-level calls (column 0) in full-layout.
   assert.ok(!/^installWebAlert\(\);/m.test(full), "installWebAlert must not run at module load");
@@ -35,10 +35,8 @@ test("chunk recovery is truly web-only (document, not window alias)", () => {
   assert.ok(!chunk.includes('installed || typeof window === "undefined") return;'));
 });
 
-test("gate stages query-client and writes a persistent breadcrumb per stage", () => {
-  assert.ok(gate.includes('"query client", () => import("@/src/query-client")'));
-  assert.ok(gate.includes("ortho_boot_breadcrumb"));
-  assert.ok(/await AsyncStorage\.setItem\(BREADCRUMB_KEY/.test(gate));
-  assert.ok(gate.includes("Last time died at:"));
-  assert.ok(gate.includes("Ortho Logbook 1.6.61"));
+test("no stage screen or breadcrumb in root layout", () => {
+  assert.doesNotMatch(gate, /Stage \d/);
+  assert.ok(!gate.includes("ortho_boot_breadcrumb"));
+  assert.match(gate, /Opening… please wait/);
 });

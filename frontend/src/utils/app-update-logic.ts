@@ -93,6 +93,28 @@ export function decidePrompt(input: {
   return "show";
 }
 
+/**
+ * Classify a checkForUpdateAsync "not available" reason.
+ * - noUpdateAvailableOnServer: server has nothing newer -> up to date.
+ * - updateRejectedBySelectionPolicy: the server update is OLDER than
+ *   the bundle already running (e.g. a freshly installed 1.6.61 APK
+ *   while the channel still serves the 1.6.58 OTA). The phone is
+ *   already newer; rejecting it is correct and must NOT show an
+ *   error popup (2026-12-24 screenshot: "New update available /
+ *   this phone rejected it" on an app that had just opened fine).
+ * - anything else (e.g. updatePreviouslyFailed: anti-bricking marked
+ *   the latest update failed-launch on this phone) -> error, surface
+ *   the real reason with a retry option.
+ */
+export function classifyUpdateCheckReason(
+  reason: string | null | undefined,
+): "up-to-date" | "error" {
+  const r = String(reason || "");
+  if (!r || r === "noUpdateAvailableOnServer" ||
+      r === "updateRejectedBySelectionPolicy") return "up-to-date";
+  return "error";
+}
+
 export type AutoUpdateAction = "download" | "restart" | "none";
 
 /**

@@ -1,26 +1,19 @@
-// 1.6.59: Stage 1 painted on the phone, then close with no tap.
-// Gate must import full-layout suspects one by one with visible labels.
+// Superseded 1.6.62: app opens on phone, diagnostic staged imports removed.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 const read = (p) => readFileSync(new URL("../" + p, import.meta.url), "utf8");
 const gate = read("frontend/app/_layout.tsx");
 const app = JSON.parse(read("frontend/app.json")).expo;
-test("version 1.6.59 vc87 runtime 1.6.57", () => {
-  assert.ok(app.version >= "1.6.59");
-  assert.ok(app.android.versionCode >= 87);
+test("version >=1.6.62 runtime 1.6.57, no stage screen", () => {
+  assert.ok(app.version >= "1.6.62");
   assert.equal(app.runtimeVersion, "1.6.57");
+  assert.doesNotMatch(gate, /Stage \d/);
+  assert.doesNotMatch(gate, /sleep\(700\)/);
+  assert.match(gate, /import\("@\/src\/full-layout"\)/);
+  assert.match(gate, /App opening FAILED/);
 });
-test("staged labelled imports with paint delay and caught failures", () => {
-  for (const label of ["expo-font","expo-router","gesture handler","keyboard controller","safe area","react query","expo-sqlite","theme","auth + supabase sync","toast (icons)","error boundary (clipboard)","drive sync pill","install banner","problem report (constants)","web alert","chunk recovery"]) {
-    assert.ok(gate.includes(label), label);
-  }
-  assert.match(gate, /Stage 2\.\$\{i \+ 1\}: loading/);
-  assert.match(gate, /await sleep\(700\)/);
-  assert.match(gate, /FAILED/);
-  assert.match(gate, /Stage 2.20: rendering app/);
-});
-test("gate top-level imports still only react/rn/asyncstorage", () => {
+test("gate top-level imports only react/react-native", () => {
   const imports = [...gate.matchAll(/^import .* from "([^"]+)";/gm)].map((m) => m[1]);
-  assert.deepEqual(imports.sort(), ["@react-native-async-storage/async-storage","react","react-native"]);
+  assert.deepEqual(imports.sort(), ["react", "react-native"]);
 });
