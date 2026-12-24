@@ -2358,11 +2358,26 @@ async function reconcilePendingPatientPdfsWithDrive(): Promise<void> {
       if (archive.driveFileId) {
         try {
           const verified = await verifyPatientPdf(archive.driveFileId);
-          if (String(verified.appProperties?.orthoPatientId || "") === archive.patientId) remote = verified;
+          const owner = String(verified.appProperties?.orthoPatientId || "");
+          // Legacy uploaded PDFs may have no appProperties; the stored
+          // Drive file id itself is identity proof when file is a live PDF.
+          if (!owner || owner === archive.patientId) remote = verified;
         } catch { remote = null; }
       }
       if (!remote) remote = await findPatientPdfByPatientId(archive.patientId);
+      let folderId = "";
+      if (!remote) {
+        const folder = await findPatientImagePdfFolder().catch(() => null);
+        folderId = String(folder?.id || "");
+        if (folderId) {
+          remote = await findPatientPdfInFolder(archive.fileName, folderId).catch(() => null);
+          if (!remote) remote = await findPatientPdfByIdSuffix(archive.patientId, folderId).catch(() => null);
+        }
+      }
       if (!remote) continue;
+      const remoteInFolder = folderId
+        ? await isPatientPdfInsideRootFolder(remote, folderId).catch(() => false)
+        : Array.isArray(remote.parents) && remote.parents.length > 0;
       const remoteCountRaw = remote.appProperties?.orthoImageCount;
       const confirmed = isPatientPdfConfirmedOnDrive({
         remoteExists: !!remote.id,
@@ -2372,6 +2387,10 @@ async function reconcilePendingPatientPdfsWithDrive(): Promise<void> {
         archiveStamp: archive.sourceStamp,
         archiveImageCount: Number(archive.imageCount || 0),
         baseRemoteStamp: archive.baseDriveSourceStamp || archive.driveSourceStamp || "",
+        remotePatientIdMatches: String(remote.appProperties?.orthoPatientId || "") === archive.patientId,
+        remoteNameMatches: String(remote.name || "") === archive.fileName,
+        remoteInPatientPdfFolder: remoteInFolder,
+        remoteFileIdMatchesArchive: !!archive.driveFileId && String(remote.id) === String(archive.driveFileId),
       });
       if (confirmed) {
         await setPatientImageArchiveDriveState(archive.fileName, archive.sourceStamp, String(remote.id), archive.patientId);

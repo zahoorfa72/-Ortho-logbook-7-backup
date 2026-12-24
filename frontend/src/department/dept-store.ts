@@ -1664,6 +1664,43 @@ export function ensureOperationNoteReminders(user: DeptUser, now: Date = new Dat
   });
 }
 
+/** Admin manual send: create a fresh undone-operation-note email to
+ * all doctors now, regardless of weekday/day-2 automatic schedule.
+ * Returns notification record, or null when none undone. Caller drains
+ * email queue manually and reports sent/failed to admin. */
+export function createManualUndoneOperationNoteEmail(user: DeptUser, now: Date = new Date()): DeptRecord | null {
+  if (String(user.role || "").trim().toLowerCase() !== "admin") {
+    throw new Error("Only admin can manually send undone operation note email.");
+  }
+  const undone = listUndoneOperationNotes("admin", now);
+  if (!undone.length) return null;
+  const patientLinks = undone.map((u) => ({
+    patientId: u.patientId, name: u.name, mrNo: u.mrNo, ageDays: u.ageDays,
+    ...patientFileLinks(u.patientId),
+  }));
+  return notify({
+    category: "operation_note",
+    audience: { type: "all_doctors" },
+    title: `${undone.length} operation note(s) undone`,
+    body: undone.map((u) => `${u.name} (MR ${u.mrNo}) — operation note undone ${u.ageDays} day(s)`).join("\n"),
+    patientId: undone[0].patientId,
+    user,
+    systemReminder: true,
+    deterministicId: `opnote-manual-${now.getTime()}`,
+    email: true,
+    extraPayload: { manualUndoneEmail: true, patientLinks },
+    emailContext: {
+      patientName: undone.length === 1 ? undone[0].name : `${undone.length} patients`,
+      mrNo: undone.length === 1 ? undone[0].mrNo : "",
+      requestText: undone.map((u) => `${u.name} (MR ${u.mrNo}) undone ${u.ageDays} day(s)`).join("; "),
+      links: patientLinks.flatMap((l) => [
+        { label: `${l.name} (MR ${l.mrNo}) web`, url: l.web },
+        { label: `${l.name} (MR ${l.mrNo}) app`, url: l.app },
+      ]),
+    },
+  });
+}
+
 /** Admin only: mark ALL undone operation notes done (bulk clear) and
  * clear old undone-note notifications. Creates an explicit admin-done
  * operation note page per patient (synced + backed up), never deletes
