@@ -398,14 +398,22 @@ export function undoneAgeDays(sinceIso: string | null | undefined, now: Date = n
   return Math.max(0, Math.floor((now.getTime() - since) / 86400000));
 }
 
-/** Repeated reminder plan: in-app every day until done; email also
- * every day once the note is 2+ days undone. One digest per day. */
+/** Undone-note email days (UTC weekday: 0 Sun .. 6 Sat): Monday,
+ * Wednesday, Friday, Sunday -- email 4 times a week only
+ * (user 2026-12-24), never daily. In-app stays daily. */
+export const UNDONE_EMAIL_WEEKDAYS = [1, 3, 5, 0];
+
+/** Repeated reminder plan: in-app every day until done; email only
+ * 4 times a week (Mon/Wed/Fri/Sun) once the note is 2+ days undone.
+ * One digest per day. */
 export function undoneReminderPlan(input: {
   agesDays: number[]; lastReminderDay?: string; today: string;
 }): { dueInApp: boolean; dueEmail: boolean; overdueCount: number } {
   const overdueCount = (input.agesDays || []).filter((d) => d >= 2).length;
   const dueInApp = (input.agesDays || []).length > 0 && input.lastReminderDay !== input.today;
-  return { dueInApp, dueEmail: dueInApp && overdueCount > 0, overdueCount };
+  const weekday = new Date(`${input.today}T00:00:00Z`).getUTCDay();
+  const emailDay = UNDONE_EMAIL_WEEKDAYS.includes(weekday);
+  return { dueInApp, dueEmail: dueInApp && overdueCount > 0 && emailDay, overdueCount };
 }
 
 const stripImageData = (value: string) =>

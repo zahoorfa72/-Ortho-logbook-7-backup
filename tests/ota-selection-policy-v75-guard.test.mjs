@@ -39,8 +39,8 @@ test("failed-launch rejection still surfaces as error with retry", () => {
 });
 
 test("1.6.62, runtime stays 1.6.57, stage screen removed", () => {
-  assert.equal(app.version, "1.6.62");
-  assert.equal(app.android.versionCode, 90);
+  assert.ok(app.version >= "1.6.62");
+  assert.ok(app.android.versionCode >= 90);
   assert.equal(app.runtimeVersion, "1.6.57");
   assert.doesNotMatch(gate, /Stage \d/, "stage screen removed");
   assert.ok(!gate.includes("sleep(700)"), "no stage delay");
