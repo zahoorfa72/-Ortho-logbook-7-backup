@@ -7,6 +7,7 @@ import {
   getConnectedGoogleAccount,
   restoreGoogleAccountSilently,
   retryPendingPatientImagePdfUploads,
+  retryPendingNoteImageUploads,
 } from "@/src/utils/storage/google-drive";
 import { setDriveSyncState, setDriveSyncRefreshHandler } from "@/src/utils/storage/drive-sync-status";
 import { storage } from "@/src/utils/storage";
@@ -413,6 +414,20 @@ export function refreshAutomaticDriveBackup() {
     timer = setTimeout(() => { timer = null; runBackupAfterInteractions(); }, 0);
   });
 }
+
+// Note images: persistent outbox sweep. Dept-store is dynamic-imported
+// so this engine stays off the startup graph. Runs on start, foreground,
+// Google token renewal and the 5-minute timer below, so an adder upload
+// that failed while Google was disconnected reaches Drive (and other
+// users) without reopening that patient file.
+async function sweepNoteImageUploads() {
+  try {
+    const dept = await import("@/src/department/dept-store");
+    const remaining = await retryPendingNoteImageUploads(
+      dept.collectLocalNoteImages, dept.listPatientIdsWithLocalNoteImages);
+    if (remaining > 0) console.warn("[drive-auto-backup] note images remain queued for Drive upload:", remaining);
+  } catch (error) { console.warn("[drive-auto-backup] note image sweep deferred:", error); }
+}
 export function startAutomaticDriveBackup() {
   disposed = false;
   setDriveSyncRefreshHandler(refreshAutomaticDriveBackup);
@@ -423,11 +438,13 @@ export function startAutomaticDriveBackup() {
   void retryPendingPatientImagePdfUploads().then((remaining) => {
     if (remaining > 0) console.warn("[drive-auto-backup] patient PDFs remain queued for Drive upload:", remaining);
   }).catch((error) => console.warn("[drive-auto-backup] patient PDF retry deferred:", error));
+  void sweepNoteImageUploads();
   const patientPdfRetryTimer = setInterval(() => {
     if (AppState.currentState === "active") {
       void retryPendingPatientImagePdfUploads().then((remaining) => {
         if (remaining > 0) console.warn("[drive-auto-backup] patient PDFs remain queued for Drive upload:", remaining);
       }).catch((error) => console.warn("[drive-auto-backup] patient PDF retry deferred:", error));
+      void sweepNoteImageUploads();
     }
   }, 5 * 60 * 1000);
   void loadPendingTables().then(async () => {
@@ -458,6 +475,7 @@ export function startAutomaticDriveBackup() {
     appStateSubscription = AppState.addEventListener("change", (state: string) => {
       if (state === "active") {
         void retryPendingPatientImagePdfUploads().catch((error) => console.warn("[drive-auto-backup] patient PDF foreground retry deferred:", error));
+        void sweepNoteImageUploads();
         if (pendingTables.size) scheduleBackup();
       }
       // No scheduling while background/inactive: the debounce timer would
@@ -475,6 +493,7 @@ export function startAutomaticDriveBackup() {
     if (w.addEventListener) {
       tokenRenewedHandler = () => {
         void retryPendingPatientImagePdfUploads().catch(() => undefined);
+        void sweepNoteImageUploads();
         if (pendingTables.size) scheduleBackup();
       };
       w.addEventListener("ortho-google-token-renewed", tokenRenewedHandler);

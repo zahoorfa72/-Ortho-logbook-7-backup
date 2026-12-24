@@ -670,6 +670,21 @@ export function collectLocalNoteImages(patientId: string): { id: string; hash: s
   } catch { return []; }
 }
 
+/** Patient ids holding live note-image bytes on THIS device, for the
+ * background Drive sweep. A note image whose adder upload failed (Google
+ * disconnected at save) previously retried ONLY when that exact patient
+ * file was reopened, so other users never saw it. Discovery finds those
+ * already-stuck images without opening each patient. */
+export function listPatientIdsWithLocalNoteImages(): string[] {
+  try {
+    initializeDatabase();
+    const rows = db.getAllSync<any>(
+      "SELECT DISTINCT patient_id FROM dept_records WHERE deleted_at IS NULL AND patient_id <> '' AND payload_json LIKE '%imageRefs%' LIMIT 500");
+    return rows.map((r:any)=>String(r.patient_id||"")).filter(Boolean)
+      .filter((id:string)=>collectLocalNoteImages(id).length>0);
+  } catch { return []; }
+}
+
 /** Old note pages (pre exact-identity) carry imageUris with NO imageRefs.
  * Sync strips the data URI, so other users got neither bytes nor a ref
  * to resolve Drive bytes by — note image never showed for them, and
