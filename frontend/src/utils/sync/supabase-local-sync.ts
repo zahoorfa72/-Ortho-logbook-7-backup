@@ -1565,6 +1565,10 @@ export function startOrthoCloudSync(workspaceId: string, deviceId: string, role:
   currentDeviceId = deviceId;
   currentUserId = userId;
   currentRole = role;
+  try {
+    db.runSync("INSERT OR REPLACE INTO ortho_sync_state(key,value) VALUES(?,?)",
+      ["background-sync-identity", JSON.stringify({ workspaceId, deviceId, role, userId })]);
+  } catch {}
   runPatientImageMaintenance();
   void runSync(workspaceId, deviceId, userId);
   stopRealtime = subscribeToOrthoApprovedChanges(workspaceId, () => {
@@ -1574,9 +1578,9 @@ export function startOrthoCloudSync(workspaceId: string, deviceId: string, role:
     // RN Web AppState can report non-active for a visible tab; on web the
     // document visibility is the truth. A backgrounded-but-open clinic tab
     // must still push note edits and pull other users' changes.
-    const webVisible = Platform.OS !== "web" ||
-      typeof document === "undefined" || document.visibilityState !== "hidden";
-    if (webVisible && (Platform.OS === "web" || AppState.currentState === "active")) {
+    // Web hidden tab: browser throttles timers but sync must continue in
+    // background; pending work / 60s fallback below bounds the rate.
+    if (Platform.OS === "web" || AppState.currentState === "active") {
       // Adaptive poll: realtime + explicit queue kicks deliver changes
       // immediately, so an idle pass every 15s only burned CPU/network and
       // re-exported the web database. Poll fast only with work waiting or
@@ -1631,6 +1635,30 @@ export function startOrthoCloudSync(workspaceId: string, deviceId: string, role:
       })();
     }
   });
+}
+
+/** One sync pass from Android background task / app backgrounding.
+ * Identity persisted at start (ids only, no token); Supabase session is
+ * restored by its own storage. No-op when never signed in. */
+export async function runBackgroundOrthoCloudSyncOnce(): Promise<void> {
+  if (runningWorkspace && currentDeviceId && currentUserId) {
+    await runSync(runningWorkspace, currentDeviceId, currentUserId);
+    return;
+  }
+  try {
+    const row = db.getFirstSync<any>("SELECT value FROM ortho_sync_state WHERE key=?", ["background-sync-identity"]);
+    const identity = row?.value ? JSON.parse(String(row.value)) : null;
+    if (!identity?.workspaceId || !identity?.deviceId || !identity?.userId) return;
+    const { data } = await supabase.auth.getSession();
+    if (!data.session) return;
+    runningWorkspace = String(identity.workspaceId);
+    currentDeviceId = String(identity.deviceId);
+    currentUserId = String(identity.userId);
+    currentRole = identity.role || currentRole;
+    await runSync(runningWorkspace, currentDeviceId, currentUserId);
+  } catch (error) {
+    console.warn("[ortho-supabase-sync] background sync deferred:", error);
+  }
 }
 
 export function stopOrthoCloudSync() {

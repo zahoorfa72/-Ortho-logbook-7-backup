@@ -12,8 +12,8 @@ test("doctor undone note app + email notify, admin done all one time", () => {
   assert.match(read("frontend/src/department/dept-logic.ts"), /orthopaedic-department-sasims\.pages\.dev\/patient-file/);
   assert.match(read("frontend/src/department/dept-store.ts"), /ensureOperationNoteReminders/);
   assert.match(read("frontend/src/department/dept-store.ts"), /markAllOperationNotesDone/);
-  assert.match(read("frontend/app/(tabs)/index.tsx"), /logbook-opnote-done-all/);
+  assert.match(read("frontend/app/(tabs)/index.tsx"), /logbook-opnote-select-patients/);
   assert.match(read("frontend/app/(tabs)/index.tsx"), /processEmailQueue/);
-  assert.match(read("frontend/app/(tabs)/department.tsx"), /dept-opnote-done-all/);
+  assert.match(read("frontend/app/(tabs)/department.tsx"), /dept-opnote-sticky-selected/);
   assert.equal(JSON.parse(read("frontend/app.json")).expo.version, "1.6.44");
 });

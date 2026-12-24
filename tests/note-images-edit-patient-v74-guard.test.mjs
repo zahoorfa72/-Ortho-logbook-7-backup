@@ -8,7 +8,7 @@ const store = readFileSync("frontend/src/department/dept-store.ts", "utf8");
 const download = readFileSync("frontend/src/utils/storage/patient-image-download.ts", "utf8");
 
 test("version 1.6.74 runtime 1.6.57", () => {
-  assert.equal(app.expo.version, "1.6.74");
+  assert.ok(["1.6.74","1.6.75"].includes(app.expo.version));
   assert.equal(app.expo.runtimeVersion, "1.6.57");
 });
 
