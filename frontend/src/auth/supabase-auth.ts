@@ -196,6 +196,7 @@ export async function linkOrthoLocalAccountToCloud(
     // Never resume a cached workspace until the server confirms active membership.
     const membership = await getPreferredWorkspaceMembership(cloudUser.id, cachedWorkspace);
     applyCloudMembershipToLocalUser(email, membership);
+    await syncOrthoProfileMetadata(email).catch((e) => console.warn("[supabase-auth] profile sync deferred:", e));
 
     let workspaceId = membership?.workspace_id ? String(membership.workspace_id) : "";
     if (!workspaceId && cachedWorkspace) {
@@ -287,6 +288,7 @@ export async function resumeOrthoCloudSession(identity: LocalCloudIdentity): Pro
     // Cached workspace IDs are not authorization. Confirm current active membership first.
     const membership = await getPreferredWorkspaceMembership(sessionUser.id, cachedWorkspace);
     applyCloudMembershipToLocalUser(identity.email, membership);
+    await syncOrthoProfileMetadata(identity.email).catch((e) => console.warn("[supabase-auth] profile sync deferred:", e));
     let workspaceId = membership?.workspace_id ? String(membership.workspace_id) : "";
     if (!workspaceId && cachedWorkspace) {
       // Same transient-membership guard as linkOrthoLocalAccountToCloud: a
@@ -324,6 +326,62 @@ export async function resumeOrthoCloudSession(identity: LocalCloudIdentity): Pro
     await storage.secureSet(STATUS_KEY, "offline_or_unavailable");
     return { status: "offline_or_unavailable", message };
   }
+}
+
+
+function ensureProfileColumns() {
+  for (const column of ["phone", "designation", "qualification", "profile_updated_at"]) {
+    try { db.execSync(`ALTER TABLE users ADD COLUMN ${column} TEXT`); } catch {}
+  }
+}
+
+/**
+ * Profile setup sync (1.6.77): name/phone/designation/qualification live in
+ * the local users row (offline + Drive backup) and in Supabase auth metadata
+ * (same profile on web and Android). Newest profile_updated_at wins; an
+ * offline edit therefore pushes on the next cloud resume instead of being
+ * overwritten by the older cloud copy. Email/role are never changed here.
+ */
+export async function syncOrthoProfileMetadata(emailInput: string): Promise<void> {
+  if (!ORTHO_SUPABASE_CONFIGURED) return;
+  const email = emailInput.trim().toLowerCase();
+  const { data } = await supabase.auth.getSession();
+  const cloudUser: any = data.session?.user || null;
+  if (!cloudUser || String(cloudUser.email || "").trim().toLowerCase() !== email) return;
+  ensureProfileColumns();
+  const local = db.getFirstSync<any>(
+    "SELECT name,phone,designation,qualification,profile_updated_at FROM users WHERE lower(email)=? AND disabled=0 LIMIT 1",
+    [email],
+  );
+  if (!local) return;
+  const meta = cloudUser.user_metadata || {};
+  const localAt = String(local.profile_updated_at || "");
+  const cloudAt = String(meta.profile_updated_at || "");
+  if (cloudAt && cloudAt > localAt) {
+    db.runSync(
+      "UPDATE users SET name=?,phone=?,designation=?,qualification=?,profile_updated_at=? WHERE lower(email)=? AND disabled=0",
+      [
+        String(meta.display_name || meta.full_name || local.name || email),
+        String(meta.phone || "") || null,
+        String(meta.designation || "") || null,
+        String(meta.qualification || "") || null,
+        cloudAt, email,
+      ],
+    );
+    return;
+  }
+  if (!localAt || localAt === cloudAt) return;
+  const { error } = await supabase.auth.updateUser({
+    data: {
+      display_name: local.name,
+      full_name: local.name,
+      phone: String(local.phone || ""),
+      designation: String(local.designation || ""),
+      qualification: String(local.qualification || ""),
+      profile_updated_at: localAt,
+    },
+  });
+  if (error) throw error;
 }
 
 function applyCloudMembershipToLocalUser(email: string, membership: any) {
@@ -439,6 +497,7 @@ export async function inviteOrthoLocalUser(input: {
 export async function signInOrthoCloudUser(email: string, password: string): Promise<{
   id: string; email: string; name: string; role: OrthoRole;
   canEditPatients: boolean; fullAppAccess: boolean;
+  phone: string; designation: string; qualification: string; profileUpdatedAt: string;
 }> {
   if (!ORTHO_SUPABASE_CONFIGURED) {
     throw new Error("Cloud sign-in is not configured. Build this app with your Supabase project URL and publishable key.");
@@ -462,6 +521,8 @@ export async function signInOrthoCloudUser(email: string, password: string): Pro
     id: cloudUser.id,
     email: String(cloudUser.email || cleanEmail).toLowerCase(),
     name: String(meta.display_name || meta.full_name || cleanEmail),
+    phone: String(meta.phone || ""), designation: String(meta.designation || ""),
+    qualification: String(meta.qualification || ""), profileUpdatedAt: String(meta.profile_updated_at || ""),
     role: membership.role as OrthoRole,
     canEditPatients: Boolean(membership.can_edit_patients),
     fullAppAccess: Boolean(membership.full_app_access),

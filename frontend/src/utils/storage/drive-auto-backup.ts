@@ -70,12 +70,33 @@ let backgroundTaskRegistered = false;
 let backgroundRearmCount = 0;
 const MAX_BACKGROUND_REARMS = 12;
 
+async function healGoogleAndBackgroundUpdate() {
+  // Google sometimes looked disconnected after restart/token expiry:
+  // silently restore the saved account (no chooser) on start, foreground,
+  // background and the OS task, then retry queued work. Also download
+  // any OTA update in background; it installs on next open/foreground.
+  try { await restoreGoogleAccountSilently(); } catch {}
+  try {
+    const upd = await import("@/src/utils/app-update");
+    await upd.downloadAppUpdateInBackground();
+  } catch {}
+  // Sync files too: patient image PDFs up, note images up, and missing
+  // patient images down (bounded) — same background/foreground passes.
+  try { await retryPendingPatientImagePdfUploads(); } catch {}
+  try { await sweepNoteImageUploads(); } catch {}
+  try {
+    const dl = await import("@/src/utils/storage/patient-image-download");
+    await dl.autoDownloadMissingPatientImages(10);
+  } catch {}
+}
+
 TaskManager.defineTask(BACKGROUND_SYNC_TASK, async ({ error }) => {
   if (error) {
     console.warn("[drive-auto-backup] background task error:", error.message);
     return BackgroundTask.BackgroundTaskResult.Failed;
   }
   try {
+    await healGoogleAndBackgroundUpdate();
     await loadPendingTables();
     try {
       const sync = await import("@/src/utils/sync/supabase-local-sync");
@@ -438,6 +459,7 @@ export function startAutomaticDriveBackup() {
   setDriveSyncRefreshHandler(refreshAutomaticDriveBackup);
   const unregisterRefresh = () => setDriveSyncRefreshHandler(null);
   void registerBackgroundSyncTask();
+  void healGoogleAndBackgroundUpdate();
   // Patient PDFs have their own durable retry queue. Retry on app start and
   // periodically even when the main backup table queue is empty.
   void retryPendingPatientImagePdfUploads().then((remaining) => {
@@ -479,6 +501,7 @@ export function startAutomaticDriveBackup() {
   try {
     appStateSubscription = AppState.addEventListener("change", (state: string) => {
       if (state === "active") {
+        void healGoogleAndBackgroundUpdate();
         void retryPendingPatientImagePdfUploads().catch((error) => console.warn("[drive-auto-backup] patient PDF foreground retry deferred:", error));
         void sweepNoteImageUploads();
         if (pendingTables.size) scheduleBackup();
@@ -488,6 +511,7 @@ export function startAutomaticDriveBackup() {
         // its foreground service; if Android suspends JS mid-export the
         // persisted queue resumes on foreground / OS BackgroundTask.
         void registerBackgroundSyncTask();
+        void healGoogleAndBackgroundUpdate();
         void retryPendingPatientImagePdfUploads().catch(() => undefined);
         void sweepNoteImageUploads();
         if (pendingTables.size && !uploading) void runBackup();

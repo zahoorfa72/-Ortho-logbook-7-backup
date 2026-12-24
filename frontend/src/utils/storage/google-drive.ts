@@ -69,6 +69,7 @@ let accessTokenInFlight: Promise<string> | null = null;
 // asked to connect again every time even though the account was saved.
 let savedGoogleEmail = "";
 let savedGoogleScope = "";
+let googleScopeGeneration = 0;
 // Per-app-user isolation: the saved Google account belongs to the
 // signed-in app user (admin/doctor/staff), not the whole phone/browser.
 // Connect once per user; only that user's manual Disconnect forgets it.
@@ -84,6 +85,7 @@ async function applyGoogleScope(): Promise<string> {
   if (scope !== savedGoogleScope) {
     savedGoogleScope = scope;
     savedGoogleEmail = "";
+    googleScopeGeneration += 1;
   }
   try { GoogleSignin.setAccountScope?.(scope); } catch {}
   return scope;
@@ -93,6 +95,8 @@ async function applyGoogleScope(): Promise<string> {
 // account looked disconnected after restart. Underscore + sanitize.
 const scopedEmailKey = (scope: string) =>
   "ortho_drive_account_email_" + String(scope || "device").replace(/[^\w.-]/g, "_");
+const scopedBackupEmailKey = (scope: string) =>
+  "ortho_drive_account_email_backup_" + String(scope || "device").replace(/[^\w.-]/g, "_");
 // Email is not a secret. Keep an AsyncStorage copy too: SecureStore can
 // become unreadable after an APK signing/keystore change, which made
 // Android look Google-disconnected on every reopen despite a live
@@ -102,6 +106,7 @@ async function persistGoogleEmail(scope: string, email: string) {
   await storage.secureSet(scopedEmailKey(scope), email).catch(() => false);
   await storage.secureSet("ortho_drive_account_email", email).catch(() => false);
   await storage.setItem("ortho_drive_account_email_backup", email).catch(() => false);
+  await storage.setItem(scopedBackupEmailKey(scope), email).catch(() => false);
 }
 
 // Serialize manual backup, automatic sync and archive maintenance. A second
@@ -201,6 +206,7 @@ export async function disconnectGoogleAccount() {
   savedGoogleEmail = "";
   try { await storage.secureRemove(scopedEmailKey(scope)); } catch {}
   try { await storage.removeItem("ortho_drive_account_email_backup"); } catch {}
+  try { await storage.removeItem(scopedBackupEmailKey(scope)); } catch {}
   try {
     const legacy = String((await storage.secureGet("ortho_drive_account_email", "")) || "");
     if (legacy && email && legacy.toLowerCase() === email.toLowerCase()) {
@@ -226,14 +232,17 @@ export function getConnectedGoogleAccount(): string | null {
 
 async function loadSavedGoogleEmail(): Promise<string> {
   const scope = await applyGoogleScope();
+  const generation = googleScopeGeneration;
   if (!savedGoogleEmail) {
     try {
-      savedGoogleEmail = String((await storage.secureGet(scopedEmailKey(scope), "")) || "");
+      savedGoogleEmail = String((await storage.secureGet(scopedEmailKey(scope), "")) ||
+        (await storage.getItem(scopedBackupEmailKey(scope), "")) || "");
+      if (generation !== googleScopeGeneration) return "";
       if (!savedGoogleEmail) {
         // Migrate shared/AsyncStorage saved email to this app user.
         const legacy = String((await storage.secureGet("ortho_drive_account_email", "")) ||
           (await storage.getItem("ortho_drive_account_email_backup", "")) || "");
-        if (legacy) await persistGoogleEmail(scope, legacy);
+        if (legacy && generation === googleScopeGeneration) await persistGoogleEmail(scope, legacy);
       }
       if (!savedGoogleEmail && Platform.OS !== "web") {
         // Android native session survives app restart even when saved
@@ -241,7 +250,7 @@ async function loadSavedGoogleEmail(): Promise<string> {
         try {
           if (GoogleSignin.hasPreviousSignIn?.()) await GoogleSignin.signInSilently();
           const nativeEmail = GoogleSignin.getCurrentUser()?.user?.email || "";
-          if (nativeEmail) await persistGoogleEmail(scope, nativeEmail);
+          if (nativeEmail && generation === googleScopeGeneration) await persistGoogleEmail(scope, nativeEmail);
         } catch {}
       }
     } catch {}
