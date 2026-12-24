@@ -13,11 +13,34 @@
 //     dashboard render with preserved data.
 //   - App stays open 8s -> marker saved, gate skipped on later opens.
 // No feature is removed and no data is touched by the gate.
-import { useEffect, useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 
-const BOOT_OK_KEY = "ortho_boot_gate_ok_1.6.59";
+const BOOT_OK_KEY = "ortho_boot_gate_ok_1.6.60";
+
+// 1.6.60: Stage 2.17 (full app) went black and closed on the phone.
+// A JS render/effect throw in <Full/> had no boundary above it (the
+// app's own boundary is INSIDE Full), so release RN killed the process
+// with a black screen and no error text. This gate boundary catches
+// JS failures and stays open showing the exact error + last stage.
+class GateBoundary extends React.Component<{ stage: string; children: React.ReactNode }, { error: string }> {
+  state = { error: "" };
+  static getDerivedStateFromError(e: any) { return { error: String(e?.message || e || "unknown error") }; }
+  render() {
+    if (this.state.error) {
+      return (
+        <View style={{ flex: 1, backgroundColor: "#F9F8F6", alignItems: "center", justifyContent: "center", padding: 24 }}>
+          <Text style={{ fontSize: 20, fontWeight: "700", color: "#A83232", textAlign: "center" }}>App opening FAILED</Text>
+          <Text selectable style={{ fontSize: 15, color: "#1C1C1E", textAlign: "center", marginTop: 14 }}>{this.props.stage}</Text>
+          <Text selectable style={{ fontSize: 14, color: "#5B6B62", textAlign: "center", marginTop: 10 }}>{this.state.error}</Text>
+          <Text style={{ fontSize: 13, color: "#5B6B62", textAlign: "center", marginTop: 14 }}>Screenshot this screen and send it. Do not uninstall, do not clear data.</Text>
+        </View>
+      );
+    }
+    return this.props.children as any;
+  }
+}
 
 export default function RootLayout() {
   const [stage, setStage] = useState("Stage 1: basic screen OK");
@@ -65,17 +88,29 @@ export default function RootLayout() {
     }
     setStage("Stage 2.17: loading full app…");
     await sleep(700);
+    let mod: any;
     try {
-      const mod = await import("@/src/full-layout");
-      setFull(() => mod.default);
-      setStage("Stage 3: full app opening…");
-      setTimeout(() => {
-        AsyncStorage.setItem(BOOT_OK_KEY, "ok").catch(() => {});
-        setGateDone(true);
-      }, 8000);
+      mod = await import("@/src/full-layout");
     } catch (e: any) {
       setStage("Stage 2.17 FAILED (full app): " + String(e?.message || e || "unknown error"));
+      return;
     }
+    // 1.6.60: 2.17 passed import on the phone, then black/close during
+    // first render. DatabaseBootstrap runs initializeDatabase()
+    // synchronously in its first effect, before any provider mounts --
+    // run it here as its own labelled, caught stage first.
+    setStage("Stage 2.18: opening database…");
+    await sleep(700);
+    try {
+      const dbMod = await import("@/src/db/database");
+      dbMod.initializeDatabase();
+    } catch (e: any) {
+      setStage("Stage 2.18 FAILED (database): " + String(e?.message || e || "unknown error"));
+      return;
+    }
+    setStage("Stage 2.19: rendering app…");
+    await sleep(700);
+    setFull(() => mod.default);
   };
 
   useEffect(() => {
@@ -96,10 +131,22 @@ export default function RootLayout() {
     return () => { cancelled = true; };
   }, []);
 
+  const onBootStage = (label: string) => {
+    setStage(label);
+    if (label.startsWith("Stage 3.4")) {
+      setTimeout(() => {
+        AsyncStorage.setItem(BOOT_OK_KEY, "ok").catch(() => {});
+        setGateDone(true);
+      }, 8000);
+    }
+  };
+
   if (Full) {
     return (
       <View style={{ flex: 1 }}>
-        <Full />
+        <GateBoundary stage={stage}>
+          <Full onBootStage={onBootStage} progressive />
+        </GateBoundary>
         {!gateDone ? (
           <View pointerEvents="none" style={{ position: "absolute", left: 12, right: 12, bottom: 90, backgroundColor: "#2F5D46", borderRadius: 10, padding: 10 }}>
             <Text style={{ color: "#FFFFFF", fontSize: 14, fontWeight: "700", textAlign: "center" }}>{stage}</Text>
@@ -112,7 +159,7 @@ export default function RootLayout() {
 
   return (
     <View style={{ flex: 1, backgroundColor: "#F9F8F6", alignItems: "center", justifyContent: "center", padding: 24 }}>
-      <Text style={{ fontSize: 22, fontWeight: "700", color: "#2F5D46", textAlign: "center" }}>Ortho Logbook 1.6.59</Text>
+      <Text style={{ fontSize: 22, fontWeight: "700", color: "#2F5D46", textAlign: "center" }}>Ortho Logbook 1.6.60</Text>
       <Text style={{ fontSize: 16, fontWeight: "600", color: "#1C1C1E", textAlign: "center", marginTop: 16 }}>{stage}</Text>
       <Text style={{ fontSize: 13, color: "#5B6B62", textAlign: "center", marginTop: 8 }}>
         Opening step by step. Do not close the app.{"\n"}If it closes, tell us the stage text above.

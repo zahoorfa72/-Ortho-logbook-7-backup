@@ -7,7 +7,7 @@ const read = (p) => readFileSync(new URL("../" + p, import.meta.url), "utf8");
 const gate = read("frontend/app/_layout.tsx");
 const app = JSON.parse(read("frontend/app.json")).expo;
 test("version 1.6.59 vc87 runtime 1.6.57", () => {
-  assert.equal(app.version, "1.6.59");
+  assert.ok(app.version >= "1.6.59");
   assert.ok(app.android.versionCode >= 87);
   assert.equal(app.runtimeVersion, "1.6.57");
 });
@@ -18,7 +18,7 @@ test("staged labelled imports with paint delay and caught failures", () => {
   assert.match(gate, /Stage 2\.\$\{i \+ 1\}: loading/);
   assert.match(gate, /await sleep\(700\)/);
   assert.match(gate, /FAILED/);
-  assert.match(gate, /Stage 3: full app opening/);
+  assert.match(gate, /Stage 2.19: rendering app/);
 });
 test("gate top-level imports still only react/rn/asyncstorage", () => {
   const imports = [...gate.matchAll(/^import .* from "([^"]+)";/gm)].map((m) => m[1]);

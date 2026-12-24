@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import React, { useEffect, useState } from "react";
 import { useFonts, loadAsync as loadFontAsync } from "expo-font";
 import { Stack } from "expo-router";
 import { Appearance, AppState, InteractionManager, KeyboardAvoidingView, LogBox, Platform, Pressable, StatusBar, Text, View } from "react-native";
@@ -243,7 +243,35 @@ function DatabaseBootstrap({ children }: { children: React.ReactNode }) {
   return <>{children}</>;
 }
 
-export default function RootLayout() {
+export default function RootLayout({ onBootStage, progressive }: { onBootStage?: (label: string) => void; progressive?: boolean } = {}) {
+  // 1.6.60 staged render: Stage 2.17 import passed on the phone, then
+  // black/close in first render. Mount one layer at a time with a
+  // visible label + paint delay so the last label names the dying
+  // layer: 3.1 native providers, 3.2 auth+toast, 3.3 screens.
+  // Web (no progressive prop) mounts everything at once as before.
+  const [bootLevel, setBootLevel] = useState(progressive ? 0 : 3);
+  useEffect(() => {
+    if (!progressive) return;
+    const steps: Array<[number, string]> = [
+      [1, "Stage 3.1: providers (gesture/safe/theme/query/keyboard)…"],
+      [2, "Stage 3.2: auth + toast…"],
+      [3, "Stage 3.3: screens (dashboard)…"],
+    ];
+    let cancelled = false;
+    (async () => {
+      for (const [level, label] of steps) {
+        if (cancelled) return;
+        onBootStage?.(label);
+        await new Promise(r => setTimeout(r, 900));
+        if (cancelled) return;
+        setBootLevel(level);
+        await new Promise(r => setTimeout(r, 900));
+      }
+      if (!cancelled) onBootStage?.("Stage 3.4: app open OK");
+    })();
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [progressive]);
   useEffect(() => { installGlobalErrorCapture(); }, []);
   // Boot-light (1.6.54): non-critical bootstrap (approval alert,
   // low-stock runner) mounts seconds after first paint on EVERY
@@ -287,76 +315,85 @@ export default function RootLayout() {
   // Render the local app shell immediately; custom fonts swap in when ready.
   // Blocking the entire route tree on six font files delayed first paint.
 
-  return (
-    <AppErrorBoundary>
-      <DatabaseBootstrap>
-        <GestureHandlerRootView style={{ flex: 1 }}>
+  const placeholder = (
+    <View style={{ flex: 1, backgroundColor: "#F9F8F6", alignItems: "center", justifyContent: "center", padding: 24 }}>
+      <Text style={{ fontSize: 18, fontWeight: "700", color: "#2F5D46", textAlign: "center" }}>Ortho Logbook</Text>
+      <Text style={{ fontSize: 14, color: "#5B6B62", textAlign: "center", marginTop: 8 }}>Opening step by step…</Text>
+    </View>
+  );
+
+  const screens = (
+    <>
+      {deferredReady ? <LowStockAlertBootstrap /> : null}
+      <ThemedStatusBar />
+      {deferredReady ? <DeferredApprovalAlert /> : null}
+      {deferredReady ? <DeferredAppUpdatePrompt /> : null}
+      {deferredReady ? <PwaInstallBanner /> : null}
+      <KeyboardAvoidingView
+        style={{ flex: 1 }}
+        behavior={Platform.OS === "ios" ? "padding" : "height"}
+        keyboardVerticalOffset={0}
+      >
+        <Stack initialRouteName="index" screenOptions={{ headerShown: false, freezeOnBlur: true, animation: "simple_push" }}>
+          <Stack.Screen name="index" />
+          <Stack.Screen name="login" />
+          <Stack.Screen name="signup" />
+          <Stack.Screen name="forgot-password" />
+          <Stack.Screen name="user-management" />
+          <Stack.Screen name="patient-history" />
+          <Stack.Screen name="patient-file" />
+          <Stack.Screen name="(tabs)" />
+          <Stack.Screen name="patient-form" options={{ presentation: "modal" }} />
+          <Stack.Screen name="backup-restore" options={{ headerShown: false }} />
+          <Stack.Screen name="settings" options={{ freezeOnBlur: true, animation: "none" }} />
+          <Stack.Screen name="report-problem" />
+          <Stack.Screen name="low-stock-reports" />
+          <Stack.Screen name="trash" options={{ headerShown: false }} />
+          <Stack.Screen name="branding" />
+          <Stack.Screen name="admin-pin" />
+          <Stack.Screen name="inventory-usage" options={{ headerShown: false }} />
+          <Stack.Screen name="join-clinic" />
+          <Stack.Screen name="google-drive" options={{ headerShown: false }} />
+          <Stack.Screen name="connect-cloud" />
+          <Stack.Screen name="categories" />
+          <Stack.Screen name="lab-test-settings" />
+          <Stack.Screen name="patient-detail-pdf" />
+          <Stack.Screen name="patient-fields" />
+          <Stack.Screen name="procedures" />
+        </Stack>
+      </KeyboardAvoidingView>
+      <StatusOverlay />
+      <WebAlertHost />
+    </>
+  );
+
+  let inner: React.ReactNode = bootLevel >= 3 ? screens : placeholder;
+  if (bootLevel >= 2) {
+    inner = (
+      <AuthProvider>
+        <ToastProvider>{inner}</ToastProvider>
+      </AuthProvider>
+    );
+  }
+  if (bootLevel >= 1) {
+    inner = (
+      <GestureHandlerRootView style={{ flex: 1 }}>
         <SafeAreaProvider>
           <ThemeProvider>
             <ThemedShell>
-            <QueryClientProvider client={queryClient}>
-              <KeyboardProvider>
-                <AuthProvider>
-                  <ToastProvider>
-                    {deferredReady ? <LowStockAlertBootstrap /> : null}
-                    <ThemedStatusBar />
-                    
-                    {deferredReady ? <DeferredApprovalAlert /> : null}
-                    {deferredReady ? <DeferredAppUpdatePrompt /> : null}
-                    {deferredReady ? <PwaInstallBanner /> : null}
-
-                  <KeyboardAvoidingView
-                    style={{ flex: 1 }}
-                    behavior={Platform.OS === "ios" ? "padding" : "height"}
-                    keyboardVerticalOffset={0}
-                  >
-                  <Stack initialRouteName="index" screenOptions={{ headerShown: false, freezeOnBlur: true, animation: "simple_push" }}>
-                    <Stack.Screen name="index" />
-                    <Stack.Screen name="login" />
-                    <Stack.Screen name="signup" />
-                    <Stack.Screen name="forgot-password" />
-                    <Stack.Screen name="user-management" />
-                    <Stack.Screen name="patient-history" />
-                    <Stack.Screen name="patient-file" />
-                    <Stack.Screen name="(tabs)" />
-
-                    <Stack.Screen
-                      name="patient-form"
-                      options={{ presentation: "modal" }}
-                    />
-
-                    <Stack.Screen
-                      name="backup-restore"
-                      options={{ headerShown: false }}
-                    />
-                    <Stack.Screen name="settings" options={{ freezeOnBlur: true, animation: "none" }} />
-                    <Stack.Screen name="report-problem" />
-                    <Stack.Screen name="low-stock-reports" />
-                    <Stack.Screen name="trash" options={{ headerShown: false }} />
-                    <Stack.Screen name="branding" />
-                    <Stack.Screen name="admin-pin" />
-                    <Stack.Screen name="inventory-usage" options={{ headerShown: false }} />
-                    <Stack.Screen name="join-clinic" />
-                    <Stack.Screen name="google-drive" options={{ headerShown: false }} />
-                    <Stack.Screen name="connect-cloud" />
-                    <Stack.Screen name="categories" />
-                    <Stack.Screen name="lab-test-settings" />
-                    <Stack.Screen name="patient-detail-pdf" />
-                    <Stack.Screen name="patient-fields" />
-                    <Stack.Screen name="procedures" />
-                  </Stack>
-                  </KeyboardAvoidingView>
-                    <StatusOverlay />
-                    <WebAlertHost />
-                  </ToastProvider>
-                </AuthProvider>
-              </KeyboardProvider>
-            </QueryClientProvider>
+              <QueryClientProvider client={queryClient}>
+                <KeyboardProvider>{inner}</KeyboardProvider>
+              </QueryClientProvider>
             </ThemedShell>
           </ThemeProvider>
         </SafeAreaProvider>
       </GestureHandlerRootView>
-      </DatabaseBootstrap>
+    );
+  }
+
+  return (
+    <AppErrorBoundary>
+      <DatabaseBootstrap>{inner}</DatabaseBootstrap>
     </AppErrorBoundary>
   );
 }
