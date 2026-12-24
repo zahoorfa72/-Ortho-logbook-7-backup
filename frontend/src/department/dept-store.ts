@@ -769,6 +769,20 @@ export function getNoteImageIdentity(patientId: string): {
     for (const owner of Object.values(getNoteImageOwners(patientId))) {
       if (owner.id || owner.hash) refs.push({ id: owner.id || "", hash: owner.hash || "" });
     }
+    // Synced patient-image meta can itself mark a copy source "note"
+    // (or an earlier note-separation tombstone). Include that identity
+    // so Edit Patient / main file / Drive import filter it even when
+    // the note ref id/hash drifted on another device.
+    try {
+      initializeDatabase();
+      const row = db.getFirstSync<any>("SELECT custom_data_json FROM patients WHERE id=? LIMIT 1", [patientId]);
+      let customData: Record<string, string> = {};
+      try { const parsed = JSON.parse(String(row?.custom_data_json || "{}")); if (parsed && typeof parsed === "object") customData = parsed; } catch {}
+      for (const entry of parsePatientImageMeta(customData[PATIENT_IMAGE_META_KEY])) {
+        if (entry.source === "note" || entry.source === "note-separation" || entry.source === "note-deleted")
+          refs.push({ id: entry.id || "", hash: entry.hash || "" });
+      }
+    } catch {}
   } catch {}
   return { refs, uris, deletedRefs: getNoteImageTombstones(patientId) };
 }

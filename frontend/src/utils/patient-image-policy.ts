@@ -903,6 +903,12 @@ export function separateNoteImagesFromPhotos(input: {
       entry.source === "note-deleted" && entry.hash === uriHash;
     const separatedBefore = !!entry && isDeletedImageMeta(entry) &&
       entry.source === "note-separation" && entry.hash === uriHash;
+    // Synced meta itself can mark this copy as a note image (source
+    // "note") even when its id/hash drifted from the note ref (PDF
+    // render / other device). That mark is exact enough: a genuine
+    // patient photo is never stored with source "note".
+    const noteSourced = !!entry && !isDeletedImageMeta(entry) &&
+      (entry.source === "note" || entry.source === "note-separation");
     const ref = refs.find((r) => matches(r, entry, uriHash));
     if (deadRef || tombstoned) {
       removed.push({
@@ -910,7 +916,7 @@ export function separateNoteImagesFromPhotos(input: {
         ref: { id: deadRef?.id || entry?.id || "", hash: deadRef?.hash || entry?.hash || uriHash },
         meta: entry,
       });
-    } else if (ref || separatedBefore || noteUris.has(uri)) {
+    } else if (ref || separatedBefore || noteSourced || noteUris.has(uri)) {
       removed.push({ uri, ref: ref || { id: entry?.id || "", hash: entry?.hash || uriHash }, meta: entry });
     } else kept.push(uri);
   });

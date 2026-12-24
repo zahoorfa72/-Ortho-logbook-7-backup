@@ -52,7 +52,7 @@ import {
   readPatientPhotoRow,
 } from "@/src/utils/storage/patient-image-archive";
 import { downloadPatientImageArchiveForPatient, ensurePatientImagePdfOnDrive } from "@/src/utils/storage/google-drive";
-import { getNoteImageIdentity, getNoteImageLocalMap, recordNoteImageLocalMap, separateNoteImagesForPatient } from "@/src/department/dept-store";
+import { filterNoteImagesFromPhotos, getNoteImageIdentity, getNoteImageLocalMap, recordNoteImageLocalMap, separateNoteImagesForPatient } from "@/src/department/dept-store";
 import {
   currentImageUser,
   writeLocalPatientPhotos,
@@ -274,7 +274,7 @@ async function doImportPatientImagesFromDrive(
     presentMetaIds: [...presentMetaIds],
   })) {
     return {
-      patientId: id, imported: 0, importedUris: [], skippedExpired: 0, photos,
+      patientId: id, imported: 0, importedUris: [], skippedExpired: 0, photos: filterNoteImagesFromPhotos(id, photos),
       sourceStamp: knownStamp, alreadyUpToDate: true, status: "up-to-date",
     };
   }
@@ -298,7 +298,7 @@ async function doImportPatientImagesFromDrive(
         : kind === "google-not-connected" ? "not-connected" : state.lastDriveProbeResult,
     })).catch(() => {});
     return {
-      patientId: id, imported: 0, importedUris: [], skippedExpired: 0, photos,
+      patientId: id, imported: 0, importedUris: [], skippedExpired: 0, photos: filterNoteImagesFromPhotos(id, photos),
       sourceStamp: knownStamp, alreadyUpToDate: false,
       status: kind === "no-drive-pdf" ? "no-drive-pdf"
         : kind === "google-not-connected" ? "google-not-connected" : "drive-unavailable",
@@ -321,7 +321,7 @@ async function doImportPatientImagesFromDrive(
       downloaded.sourceStamp === local.lastImportedStamp &&
       presentCount >= downloaded.imageCount && !local.expired.length) {
     return {
-      patientId: id, imported: 0, importedUris: [], skippedExpired: 0, photos,
+      patientId: id, imported: 0, importedUris: [], skippedExpired: 0, photos: filterNoteImagesFromPhotos(id, photos),
       sourceStamp: downloaded.sourceStamp, alreadyUpToDate: true,
     };
   }
@@ -331,7 +331,7 @@ async function doImportPatientImagesFromDrive(
   if (options.mode === "auto" && downloaded.sourceStamp &&
       downloaded.sourceStamp === local.lastImportedStamp && presentCount > 0) {
     return {
-      patientId: id, imported: 0, importedUris: [], skippedExpired: 0, photos,
+      patientId: id, imported: 0, importedUris: [], skippedExpired: 0, photos: filterNoteImagesFromPhotos(id, photos),
       sourceStamp: downloaded.sourceStamp, alreadyUpToDate: true,
     };
   }
@@ -481,10 +481,15 @@ async function doImportPatientImagesFromDrive(
     if (entry?.id) recordNoteImageLocalMap(id, [{ id: entry.id, uri }]);
   }
 
-  const mergedPhotos = dedupeExactImageUris([...preserved, ...importedUris]);
+  // Final seal: whatever the PDF contained, a note image never returns
+  // to patient photos / Edit Patient from an import (identity or synced
+  // source="note" meta). It stays under the note page only.
+  const mergedPhotos = filterNoteImagesFromPhotos(id,
+    dedupeExactImageUris([...preserved, ...importedUris]));
   if (importedUris.length || mergedPhotos.length !== photos.length) {
     writeLocalPatientPhotos(id, mergedPhotos);
   }
+  try { separateNoteImagesForPatient(id); } catch {}
   const nowIso = new Date().toISOString();
   if (importedSeen.length) {
     await recordPatientImagesSeen(

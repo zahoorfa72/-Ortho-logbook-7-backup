@@ -60,7 +60,7 @@ import {
   patientImageUserKey,
 } from "@/src/utils/storage/patient-image-local";
 import { expirePatientImagesForUser } from "@/src/utils/storage/patient-image-expiry";
-import { applyDeletedNoteImages, getNoteImageOwners, separateNoteImagesForPatient } from "@/src/department/dept-store";
+import { applyDeletedNoteImages, filterNoteImagesFromPhotos, getNoteImageOwners, separateNoteImagesForPatient } from "@/src/department/dept-store";
 import {
   importPatientImagesFromDrive,
   uploadMergedPatientImagePdf,
@@ -256,7 +256,11 @@ export default function PatientForm() {
   }, [p.customData?.labOcrManualResults]);
   // Edit Patient thumbnails and lab photos open this same viewer; include
   // a selected lab photo that is not in p.photos so its index resolves.
-  const allViewerPhotos = [...new Set(selectedPhoto && !p.photos.includes(selectedPhoto) ? [...p.photos, selectedPhoto] : p.photos)];
+  // Note images belong ONLY under the note page, for every user: Edit
+  // Patient never renders them, even if a Drive import / sync pass put
+  // a copy back into p.photos after the one-time heal on open.
+  const visiblePhotos = isEdit && id ? filterNoteImagesFromPhotos(String(id), p.photos) : p.photos;
+  const allViewerPhotos = [...new Set(selectedPhoto && !visiblePhotos.includes(selectedPhoto) ? [...visiblePhotos, selectedPhoto] : visiblePhotos)];
   const [dismissedTrashMatchId, setDismissedTrashMatchId] = useState<string | null>(null);
   const selectedImplants = (Array.isArray(p.implants) ? p.implants : []).filter((value): value is SelectedImplant => !!value && typeof value === "object");
 
@@ -788,6 +792,22 @@ export default function PatientForm() {
     implants:(prev.implants || []).map(x => x.id === id ? { ...x, quantity:Math.max(1,x.quantity + delta) } : x),
   }));
   const [ready, setReady] = useState(false);
+  // Heal on EVERY photos change (hydration, Drive import, sync refetch),
+  // not only first open: a later import used to re-add the note copy
+  // into Edit Patient after the open-time heal had removed it.
+  useEffect(() => {
+    if (!isEdit || !id || !ready) return;
+    const filtered = filterNoteImagesFromPhotos(String(id), p.photos);
+    if (filtered.length === p.photos.length) return;
+    try { separateNoteImagesForPatient(String(id)); } catch {}
+    setP(previous => {
+      const next = filterNoteImagesFromPhotos(String(id), previous.photos);
+      return next.length === previous.photos.length ? previous
+        : { ...previous, photos: next, photoUri: next[0] || "" };
+    });
+    queueOrthoRecordSync("patients", String(id));
+    queueDriveBackupForTable("patients");
+  }, [isEdit, id, ready, p.photos]);
   // Lab OCR is intentionally manual: scanning starts only when the user taps
   // "Rescan lab photos", avoiding unexpected CPU use while opening patient files.
   const hydratedForRef = useRef("");
@@ -800,9 +820,10 @@ export default function PatientForm() {
     if (hydratedForRef.current === hydrateKey && ready) return;
     hydratedForRef.current = hydrateKey;
     // Normalise legacy records that only had photoUri.
-    const photos = Array.isArray(source.photos) && source.photos.length
+    const rawPhotos = Array.isArray(source.photos) && source.photos.length
       ? source.photos
       : source.photoUri ? [source.photoUri] : [];
+    const photos = isEdit && id ? filterNoteImagesFromPhotos(String(id), rawPhotos) : rawPhotos;
     const customData = source.customData || {};
     // Older API records may contain the literal strings "true"/"false".
     // Normalize them to booleans before rendering or applying OCR flags.
@@ -1435,10 +1456,11 @@ export default function PatientForm() {
     try {
       const result = await importPatientImagesFromDrive(patientId, { mode: "manual" });
       if (result.imported > 0) {
+        const importedPhotos = filterNoteImagesFromPhotos(patientId, result.photos);
         setP(previous => ({
           ...previous,
-          photos: result.photos,
-          photoUri: result.photos[0] || "",
+          photos: importedPhotos,
+          photoUri: importedPhotos[0] || "",
           customData: {
             ...(previous.customData || {}),
             drivePatientImagePdfSourceStamp: result.sourceStamp,
@@ -1577,10 +1599,11 @@ export default function PatientForm() {
         const expiry = await expirePatientImagesForUser(String(id), user as any);
         if (cancelled) return;
         if (expiry.removed > 0) {
+          const remaining = filterNoteImagesFromPhotos(String(id), expiry.remainingPhotos);
           setP(previous => ({
             ...previous,
-            photos: expiry.remainingPhotos,
-            photoUri: expiry.remainingPhotos[0] || "",
+            photos: remaining,
+            photoUri: remaining[0] || "",
           }));
           toast(
             expiry.removed + " image(s) expired on this phone after 15 days (non-admin). The Google Drive PDF still has them.",
@@ -1605,10 +1628,11 @@ export default function PatientForm() {
           setDriveImageNotice("");
         }
         if (result.imported <= 0) return;
+        const autoPhotos = filterNoteImagesFromPhotos(String(id), result.photos);
         setP(previous => ({
           ...previous,
-          photos: result.photos,
-          photoUri: result.photos[0] || "",
+          photos: autoPhotos,
+          photoUri: autoPhotos[0] || "",
         }));
         qc.invalidateQueries({ queryKey: ["patients"] });
         qc.invalidateQueries({ queryKey: ["patients-paged"] });
@@ -1634,7 +1658,7 @@ export default function PatientForm() {
 
   const createPatientPdf = async () => {
     if (photoBusy) return;
-    if (!p.photos.length) { toast("Add at least one patient image first.", "error"); return; }
+    if (!visiblePhotos.length) { toast("Add at least one patient image first.", "error"); return; }
     setPhotoBusy(true);
     try {
       const patientId = String(id || p.id || "unsaved-patient");
@@ -1646,7 +1670,7 @@ export default function PatientForm() {
         const parsed = JSON.parse(p.customData?.drivePatientImportedImageUris || "[]");
         if (Array.isArray(parsed)) importedUris = parsed.filter((x: any) => typeof x === "string");
       } catch {}
-      const uri = await createPatientImagePdfFile({ id: patientId, name: p.name, mrNo: p.mrNo }, p.photos, importedUris);
+      const uri = await createPatientImagePdfFile({ id: patientId, name: p.name, mrNo: p.mrNo }, visiblePhotos, importedUris);
       if (Platform.OS === "web") {
         const a = (globalThis as any).document.createElement("a");
         a.href = uri;
@@ -1668,20 +1692,20 @@ export default function PatientForm() {
   const downloadPatientPhotosToDevice = async () => {
     if (photoBusy) return;
     if (Platform.OS === "web") {
-      p.photos.forEach((uri: string, i: number) => {
+      visiblePhotos.forEach((uri: string, i: number) => {
         const a = (globalThis as any).document.createElement("a");
         a.href = uri; a.download = "patient-image-" + (i + 1) + ".jpg"; a.click();
       });
-      toast(p.photos.length + " patient image(s) downloaded.", "success");
+      toast(visiblePhotos.length + " patient image(s) downloaded.", "success");
       return;
     }
-    if (!p.photos.length) { toast("This patient has no images to download.", "error"); return; }
+    if (!visiblePhotos.length) { toast("This patient has no images to download.", "error"); return; }
     setPhotoBusy(true);
     let saved = 0;
     const temporaryUris: string[] = [];
     try {
-      for (let i = 0; i < p.photos.length; i++) {
-        let localUri = p.photos[i];
+      for (let i = 0; i < visiblePhotos.length; i++) {
+        let localUri = visiblePhotos[i];
         if (localUri.startsWith("data:image/")) {
           const match = localUri.match(/^data:image\/[^;]+;base64,([\s\S]+)$/i);
           if (!match?.[1]) throw new Error("Patient image " + (i + 1) + " has invalid embedded data.");
@@ -2264,8 +2288,8 @@ export default function PatientForm() {
       const payload = imageOnlyBase
         ? {
             ...imageOnlyBase,
-            photos: p.photos,
-            photoUri: p.photos[0] || "",
+            photos: visiblePhotos,
+            photoUri: visiblePhotos[0] || "",
             customData: {
               ...(imageOnlyBase.customData || {}),
               [PATIENT_IMAGE_META_KEY]: customData[PATIENT_IMAGE_META_KEY] ||
@@ -2274,7 +2298,7 @@ export default function PatientForm() {
               drivePatientImportedImageUris: customData.drivePatientImportedImageUris || "[]",
             },
           }
-        : { ...p, customData };
+        : { ...p, photos: visiblePhotos, photoUri: visiblePhotos[0] || "", customData };
       return isEdit ? api.put("/patients/" + id, payload) : api.post("/patients", payload);
     },
     onSuccess: async (savedPatient: Patient) => {
@@ -2290,7 +2314,7 @@ export default function PatientForm() {
       try { refreshOrthoCloudSync(); } catch {}
       // New and edited patients with images immediately get a per-patient PDF
       // and a verified Drive upload. No-image patients leave any old Drive PDF untouched.
-      const savedImageCount = Array.isArray(p.photos) ? p.photos.length : 0;
+      const savedImageCount = visiblePhotos.length;
       if (savedPatient?.id && (savedImageCount > 0 || Boolean(p.photoUri))) {
         void uploadCurrentPatientImagesToDrive(String(savedPatient.id), Math.max(savedImageCount, p.photoUri ? 1 : 0));
       }
@@ -2493,7 +2517,7 @@ export default function PatientForm() {
         </View>
         {!!scanProgress && <Text style={styles.hint} testID="scan-progress">{scanProgress}</Text>}
         <View style={styles.photoActions}>
-          <PrimaryButton title={"Add from Gallery" + (p.photos.length ? " (+)" : "")} onPress={addFromLibrary} disabled={!imagePickerReady || photoBusy} testID="add-photo-library-button" />
+          <PrimaryButton title={"Add from Gallery" + (visiblePhotos.length ? " (+)" : "")} onPress={addFromLibrary} disabled={!imagePickerReady || photoBusy} testID="add-photo-library-button" />
           <Pressable style={[styles.secondary, photoBusy && { opacity: 0.5 }]} onPress={() => { void scanWithCameraDocuments(); }} disabled={photoBusy || cameraOpen} testID="scan-patient-document-button">
             <Ionicons name="scan-outline" size={18} color={colors.brandPrimary} />
             <Text style={styles.secondaryText}> {photoBusy ? (scanProgress || "Processing…") : "Scan Document"}</Text>
@@ -2503,7 +2527,7 @@ export default function PatientForm() {
             <Text style={styles.secondaryText}> Take & Auto-Scan</Text>
           </Pressable>
         </View>
-        {p.photos.length > 0 ? (
+        {visiblePhotos.length > 0 ? (
           <View style={[styles.photoActions, { marginTop: spacing.sm }]}>
             <Pressable style={[styles.secondary, { justifyContent: "center", flexGrow: 1 }, photoBusy && { opacity: 0.5 }]} onPress={() => { void createPatientPdf(); }} disabled={photoBusy} testID="create-patient-images-pdf-button">
               <Ionicons name="document-text-outline" size={18} color={colors.brandPrimary} />
@@ -2515,21 +2539,21 @@ export default function PatientForm() {
             </Pressable>
           </View>
         ) : null}
-        {p.photos.length === 0 ? (
+        {visiblePhotos.length === 0 ? (
           <View style={styles.photoPlaceholder}>
             <Ionicons name="images-outline" size={38} color={colors.muted} />
             <Text style={styles.hint}>No photos yet. Add uncropped full-size photos.</Text>
           </View>
         ) : (
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.photoStrip}>
-            {p.photos.map((uri, idx) => (
+            {visiblePhotos.map((uri, idx) => (
               <View key={`${uri}-${idx}`} style={{ width: 140 }} testID={`patient-photo-${idx}`}>
               <View style={styles.photoBox}>
                 <Pressable style={{ flex: 1 }} onPress={() => setSelectedPhoto(uri)} testID={`open-patient-photo-${idx}`}>
                   <Image source={{ uri }} style={styles.photoThumb} resizeMode="cover" />
                 </Pressable>
                 {user && photoMetaByUri[uri] && canDeleteImage(user, photoMetaByUri[uri]) ? (
-                  <Pressable style={styles.photoRemove} onPress={() => removePhoto(idx)} hitSlop={8} testID={`remove-photo-${idx}`} accessibilityRole="button" accessibilityLabel={`Delete image ${idx + 1} added by ${imageOwnerLabel(photoMetaByUri[uri])}`}>
+                  <Pressable style={styles.photoRemove} onPress={() => removePhoto(p.photos.indexOf(uri))} hitSlop={8} testID={`remove-photo-${idx}`} accessibilityRole="button" accessibilityLabel={`Delete image ${idx + 1} added by ${imageOwnerLabel(photoMetaByUri[uri])}`}>
                     <Ionicons name="close" size={16} color="#FFFFFF" />
                   </Pressable>
                 ) : null}
@@ -2584,7 +2608,7 @@ export default function PatientForm() {
             testID="admin-approve-update-patient-drive-pdf-button"
           >
             <Ionicons name="shield-checkmark-outline" size={18} color={colors.warning} />
-            <Text style={styles.secondaryText}>{photoBusy ? "Updating PDF…" : p.photos.length ? "Admin: approve & update Drive PDF" : "Admin: approve removal of PDF images"}</Text>
+            <Text style={styles.secondaryText}>{photoBusy ? "Updating PDF…" : visiblePhotos.length ? "Admin: approve & update Drive PDF" : "Admin: approve removal of PDF images"}</Text>
           </Pressable>
         ) : null}
 
@@ -2607,8 +2631,8 @@ export default function PatientForm() {
                 <Text style={styles.photoCancelText}>Scan a New Paper with Camera</Text>
               </Pressable>
               <ScrollView contentContainerStyle={{ flexDirection: "row", flexWrap: "wrap", gap: spacing.sm }}>
-                {p.photos.map((uri, idx) => (
-                  <Pressable key={uri + "-scan-" + idx} onPress={() => openExistingPhotoForScan(idx)} disabled={photoBusy} style={{ width: "30%", minWidth: 84, marginBottom: spacing.sm }}>
+                {visiblePhotos.map((uri, idx) => (
+                  <Pressable key={uri + "-scan-" + idx} onPress={() => openExistingPhotoForScan(p.photos.indexOf(uri))} disabled={photoBusy} style={{ width: "30%", minWidth: 84, marginBottom: spacing.sm }}>
                     <Image source={{ uri }} style={{ width: "100%", height: 112, borderRadius: radius.sm, backgroundColor: colors.surfaceTertiary }} resizeMode="contain" />
                     <Text style={{ color: colors.onSurface, fontSize: fontSize.xs, textAlign: "center", marginTop: 4 }}>Photo {idx + 1}</Text>
                   </Pressable>
