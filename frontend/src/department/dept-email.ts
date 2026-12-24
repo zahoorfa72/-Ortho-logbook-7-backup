@@ -30,10 +30,10 @@ import {
 let draining = false;
 
 async function invokeEmail(body: {
-  to: string; toName?: string; subject: string; text: string;
+  to: string; toName?: string; subject: string; text: string; html?: string;
 }): Promise<{ ok: boolean; setupNeeded?: boolean; error?: string }> {
   try {
-    await sendGmailApiMessage({ to: body.to, subject: body.subject, text: body.text });
+    await sendGmailApiMessage({ to: body.to, subject: body.subject, text: body.text, html: body.html });
     return { ok: true };
   } catch (e: any) {
     const error = String(e?.message || "Gmail could not send the email.");
@@ -126,7 +126,7 @@ export async function processEmailQueue(user: DeptUser, opts?: { manual?: boolea
         if (job.status === "sent") { nextJobs.push(job); continue; }
         const result = await invokeEmail({
           to: job.email, toName: job.name,
-          subject: email.subject, text: email.text,
+          subject: email.subject, text: email.text, html: email.html,
         });
         const updated = applyEmailAttempt(job, { ...result, at: new Date().toISOString() });
         if (updated.status === "sent") sent += 1; else { pending += 1; failed += 1; }

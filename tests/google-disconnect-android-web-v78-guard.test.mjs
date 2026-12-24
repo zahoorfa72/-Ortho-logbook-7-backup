@@ -20,8 +20,8 @@ test("identity stays connected when only token expired",()=>{
  assert.match(g,/return saved \|\| null/);
  assert.match(g,/Google connected: " \+ savedEmail/);
 });
-test("version 1.6.68/96 runtime 1.6.57",()=>{const a=JSON.parse(read("frontend/app.json")).expo;
- assert.equal(a.version,"1.6.68"); assert.equal(a.android.versionCode,96); assert.equal(a.runtimeVersion,"1.6.57");});
+test("version 1.6.69/97 runtime 1.6.57",()=>{const a=JSON.parse(read("frontend/app.json")).expo;
+ assert.equal(a.version,"1.6.69"); assert.equal(a.android.versionCode,97); assert.equal(a.runtimeVersion,"1.6.57");});
 
 test("note images retry in open file after google token renewed",()=>{
  const pf=read("frontend/app/patient-file.tsx");
@@ -47,4 +47,14 @@ test("admin email success fail status + manual send",()=>{
  assert.match(d,/dept-email-manual-send/);
  assert.match(d,/Send pending emails now/);
  assert.match(d,/sent · \{st\.failed\} failed/);
+});
+
+test("professional email design + every patient link",()=>{
+ const l=read("frontend/src/department/dept-logic.ts");
+ assert.match(l,/SASIMS/); assert.match(l,/multipart|text\/html|<!doctype html>/);
+ const st=read("frontend/src/department/dept-store.ts");
+ assert.match(st,/Open patient file \(web\)/);
+ assert.match(st,/patientLinks\.flatMap/);
+ const g=read("frontend/src/utils/storage/google-drive.ts");
+ assert.match(g,/multipart\/alternative/);
 });
