@@ -10,10 +10,14 @@ const dept = readFileSync("frontend/app/(tabs)/department.tsx", "utf8");
 const index = readFileSync("frontend/app/(tabs)/index.tsx", "utf8");
 const email = readFileSync("frontend/src/department/dept-email.ts", "utf8");
 
-test("daily in-app, email from day 2, once per day", () => {
+test("daily in-app, email 4x/week from day 2, once per day", () => {
   assert.deepEqual(undoneReminderPlan({ agesDays: [0, 1], today: "2026-12-22" }),
     { dueInApp: true, dueEmail: false, overdueCount: 0 });
+  // 2026-12-22 is Tuesday: in-app yes, email no (Mon/Wed/Fri/Sun only).
   assert.deepEqual(undoneReminderPlan({ agesDays: [2, 5], today: "2026-12-22" }),
+    { dueInApp: true, dueEmail: false, overdueCount: 2 });
+  // 2026-12-23 is Wednesday: email due.
+  assert.deepEqual(undoneReminderPlan({ agesDays: [2, 5], today: "2026-12-23" }),
     { dueInApp: true, dueEmail: true, overdueCount: 2 });
   assert.deepEqual(undoneReminderPlan({
     agesDays: [5], lastReminderDay: "2026-12-22", today: "2026-12-22" }),

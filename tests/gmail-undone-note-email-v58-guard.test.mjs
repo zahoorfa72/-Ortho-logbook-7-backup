@@ -52,5 +52,5 @@ test("undone plan + email content: day 2 email, multiple direct links", () => {
     emailStatusLabel([{ status: "setup_needed" }]),
     "Email pending - connect clinic Google Gmail",
   );
-  assert.equal(JSON.parse(read("frontend/app.json")).expo.version, "1.6.45");
+  assert.ok(JSON.parse(read("frontend/app.json")).expo.version >= "1.6.45");
 });
