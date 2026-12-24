@@ -23,5 +23,5 @@ assert.doesNotMatch(layout, /deferredReady \? <DeferredAppUpdatePrompt/, "update
 assert.match(prompt, /1000/, "launch check about 1s");
 assert.doesNotMatch(prompt, /8000/, "no 8s launch delay");
 assert.match(update, /bypassThrottle/, "first launch check bypasses 60s throttle");
-assert.match(prompt, /Close app now/, "ready front modal");
+assert.match(prompt, /Install now/, "ready front modal");
 console.log("note-image-outbox-update-front-v73 guard: PASS");

@@ -43,13 +43,13 @@ test("prompt: restarting wins over pendingReady (the black-screen state)", () =>
   assert.doesNotMatch(PROMPT, /setRestarting/);
 });
 
-test("service hides Modal, waits, then closes app (no reloadAsync white hang)", () => {
+test("service hides Modal, waits, then direct reloads", () => {
   const restartFn = SERVICE.slice(SERVICE.indexOf("export async function restartForAppUpdate"));
   const hideAt = restartFn.indexOf('phase: "restarting"');
   const waitAt = restartFn.indexOf("setTimeout(resolve, 700)");
-  const exitAt = restartFn.indexOf("BackHandler.exitApp()");
+  const exitAt = restartFn.indexOf("Updates.reloadAsync");
   assert.ok(hideAt >= 0 && waitAt > hideAt && exitAt > waitAt);
-  assert.doesNotMatch(restartFn, /Updates\.reloadAsync\s*\(/);
+  assert.match(restartFn, /Updates\.reloadAsync\s*\(/);
 });
 
 test("version 1.6.56, runtime stays pinned 1.6.5", () => {

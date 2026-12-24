@@ -31,9 +31,9 @@ test("database repair deferred, never during first launch", () => {
   assert.match(layout, /repairDatabaseData\(\)/);
 });
 
-test("apply path unchanged: close app, no reloadAsync white hang", () => {
-  assert.doesNotMatch(update, /Updates\.reloadAsync\s*\(/);
-  assert.match(update, /BackHandler\.exitApp\(\)/);
+test("apply path direct reload with watchdog (1.6.76)", () => {
+  assert.match(update, /Updates\.reloadAsync\s*\(/);
+  assert.match(update, /RELOAD_WATCHDOG_MS/);
 });
 
 test("fresh version for a new update ID, runtime pinned", () => {

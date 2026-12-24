@@ -144,7 +144,7 @@ export default function SettingsScreen() {
       </View>
       <View style={{ flex: 1 }}>
         <Text style={styles.rowLabel}>
-          {updatePhase === "restart-failed" ? "Close app now" : "Try update again"}
+          {updatePhase === "restart-failed" ? "Install now" : "Try update again"}
         </Text>
         <Text style={styles.rowSub}>
           {updatePhase === "restart-failed"

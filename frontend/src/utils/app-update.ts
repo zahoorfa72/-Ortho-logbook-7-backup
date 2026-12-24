@@ -1,7 +1,7 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import Constants from "expo-constants";
 import * as Updates from "expo-updates";
-import { BackHandler, Platform } from "react-native";
+import { Platform } from "react-native";
 
 import {
   automaticUpdatesEnabled,
@@ -19,6 +19,11 @@ const LEGACY_SNOOZE_KEY = "ortho_app_update_snooze_v1";
 const LAST_CHECK_KEY = "ortho_app_update_last_check_v1";
 const AUTOMATIC_UPDATES_KEY = "ortho_automatic_updates_enabled_v1";
 const RESTART_RECORD_KEY = "ortho_app_update_restart_v1";
+// Direct install watchdog: reloadAsync normally restarts into the
+// downloaded bundle within seconds. If the native reload stalls
+// (the old white-screen hang), surface the honest fallback instead
+// of leaving the phone waiting forever.
+const RELOAD_WATCHDOG_MS = 8000;
 
 /** Automatic updates switch (Settings, all roles): default ON, per phone. */
 export async function getAutomaticUpdatesEnabled(): Promise<boolean> {
@@ -269,21 +274,22 @@ async function downloadAndRestart(manual: boolean): Promise<AppUpdateState> {
         const next: AppUpdateState = {
           phase: "ready",
           availableUpdateId: targetId,
-          message: "Update downloaded. Tap Close app now, then open the app again — the update applies on reopen. Your patient data stays on this phone.",
+          message: "Update downloaded. Installing now — the app will restart by itself. Your patient data stays on this phone.",
         };
         setState(next);
-        // NEVER reloadAsync: on the installed native build it hangs on
-        // a white screen for 10+ minutes, the user kills the app, and
-        // anti-bricking marks the update failed -- the phone then stays
-        // on the old version forever (2026-12-23, stuck 1.6.23). The
-        // downloaded update applies natively on the next cold start;
-        // the prompt button closes the app so reopening applies it.
+        // Direct install (1.6.76): BackHandler.exitApp() only finishes
+        // the Android activity; reopening can resume the same process,
+        // so the pending update never cold-starts and does not apply
+        // (user report 2026-12-24). Expo's reloadAsync is the direct
+        // apply path; the watchdog in restartForAppUpdate covers a
+        // stalled reload with an honest swipe-away fallback.
+        void restartForAppUpdate(targetId, manual);
         return next;
       }
       const next: AppUpdateState = {
         phase: "restart-failed",
         availableUpdateId: targetId,
-        message: `Restart failed: update downloaded but could not apply automatically after ${MAX_AUTO_RESTART_ATTEMPTS} tries. Tap Retry restart, or close the app fully and open it again.`,
+        message: `Restart failed: update downloaded but could not apply automatically after ${MAX_AUTO_RESTART_ATTEMPTS} tries. Tap Install now, or swipe it away from recent apps and open it again.`,
       };
       setState(next);
       return next;
@@ -333,7 +339,7 @@ export async function maybeAutoRestartPendingUpdate(
       setState({
         phase: "restart-failed",
         availableUpdateId: pendingUpdateId,
-        message: `Restart failed: update downloaded but could not apply automatically after ${MAX_AUTO_RESTART_ATTEMPTS} tries. Tap Retry restart, or close the app fully and open it again.`,
+        message: `Restart failed: update downloaded but could not apply automatically after ${MAX_AUTO_RESTART_ATTEMPTS} tries. Tap Install now, or swipe it away from recent apps and open it again.`,
       });
     }
     return false;
@@ -341,9 +347,10 @@ export async function maybeAutoRestartPendingUpdate(
   setState({
     phase: "ready",
     availableUpdateId: pendingUpdateId,
-    message: "Update downloaded. Tap Close app now, then open the app again — the update applies on reopen. Your patient data stays on this phone.",
+    message: "Update downloaded. Installing now — the app will restart by itself. Your patient data stays on this phone.",
   });
-  return false;
+  await restartForAppUpdate(pendingUpdateId, false);
+  return true;
 }
 
 export type AppUpdateRestartRecord = { updateId: string; attempts: number; at: number };
@@ -405,7 +412,7 @@ export async function restartForAppUpdate(
         setState({
           phase: "restart-failed",
           availableUpdateId: targetId,
-          message: `Restart failed: update downloaded but could not apply automatically after ${MAX_AUTO_RESTART_ATTEMPTS} tries. Tap Retry restart, or close the app fully and open it again.`,
+          message: `Restart failed: update downloaded but could not apply automatically after ${MAX_AUTO_RESTART_ATTEMPTS} tries. Tap Install now, or swipe it away from recent apps and open it again.`,
         });
         return;
       }
@@ -416,23 +423,37 @@ export async function restartForAppUpdate(
       // Record is a convenience; never block the restart on it.
     }
   }
-  // NEVER reloadAsync (white-screen hang above). Hide the Modal, then
-  // exit the app process; expo-updates applies the pending downloaded
-  // update natively on the next cold start. One tap here + reopen.
+  // Direct install: hide the Modal first (reloading with it open was
+  // the black-screen path), wait for it to unmount, then reload into
+  // the downloaded bundle. exitApp() is NOT the apply path: it only
+  // finishes the activity and reopening may resume the old process.
   setState({
     phase: "restarting",
     availableUpdateId: targetId || state.availableUpdateId,
-    message: "Closing app… open it again to apply the update.",
+    message: "Installing update… the app will restart by itself.",
   });
   await new Promise((resolve) => setTimeout(resolve, 700));
-  restartInFlight = false;
-  try {
-    BackHandler.exitApp();
-  } catch {
+  const watchdog = setTimeout(() => {
+    restartInFlight = false;
     setState({
       phase: "restart-failed",
       availableUpdateId: targetId || state.availableUpdateId,
-      message: "Close the app fully (swipe it away from recent apps), then open it again — the downloaded update applies then, no second download.",
+      message: "Install did not finish. Tap Install now again, or swipe it away from recent apps and open it again — the downloaded update applies then, no second download.",
+    });
+  }, RELOAD_WATCHDOG_MS);
+  try {
+    await Updates.reloadAsync({
+      reloadScreenOptions: { backgroundColor: "#F9F8F6", fade: false },
+    });
+    clearTimeout(watchdog);
+    restartInFlight = false;
+  } catch {
+    clearTimeout(watchdog);
+    restartInFlight = false;
+    setState({
+      phase: "restart-failed",
+      availableUpdateId: targetId || state.availableUpdateId,
+      message: "Install did not finish. Tap Install now again, or swipe it away from recent apps and open it again — the downloaded update applies then, no second download.",
     });
   }
 }

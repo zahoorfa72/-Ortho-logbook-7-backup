@@ -110,7 +110,7 @@ export function AppUpdatePrompt() {
               ? update.message
               : ready
                 ? (update.message ||
-                  "Update downloaded. Tap Close app now, then open the app again — the update applies on reopen. Your patient data stays on this phone.")
+                  "Update downloaded. Installing now — the app will restart by itself. Your patient data stays on this phone.")
                 : downloading
                   ? `Downloading only the changes${percent != null ? `… ${percent}%` : "…"}`
                   : "The administrator published an app update. Only the changes will download inside the app — no whole new app."}
@@ -133,7 +133,7 @@ export function AppUpdatePrompt() {
                   onPress={() => void retryAppUpdate()}
                   testID={restartFailed ? "app-update-retry-restart" : "app-update-retry"}
                 >
-                  <Text style={styles.primaryText}>{restartFailed ? "Close app now" : "Try again"}</Text>
+                  <Text style={styles.primaryText}>{restartFailed ? "Install now" : "Try again"}</Text>
                 </Pressable>
               </>
             ) : ready ? (
@@ -147,7 +147,7 @@ export function AppUpdatePrompt() {
                 }}
                 testID="app-update-restart"
               >
-                <Text style={styles.primaryText}>Close app now</Text>
+                <Text style={styles.primaryText}>Install now</Text>
               </Pressable>
             ) : (
               <Pressable
