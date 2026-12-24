@@ -33,10 +33,14 @@ import { installGlobalErrorCapture } from "@/src/utils/problem-report";
 import { WebAlertHost, installWebAlert } from "@/src/components/web-alert";
 import { installChunkLoadRecovery } from "@/src/utils/chunk-load-recovery";
 
-installWebAlert();
-installChunkLoadRecovery();
-
-LogBox.ignoreAllLogs(true);
+// 1.6.61: NO top-level side effects here. The 1.6.60 phone video
+// died during evaluating this module (Stage 2.17 painted, Stage 2.18
+// never did), and these three calls were the only work in this
+// module's own top level besides the already-staged imports.
+// installChunkLoadRecovery also ran on Android because its web
+// guard checked `window`, which React Native aliases to the global
+// object. All three now run from an effect in RootLayout below,
+// after first render; web behaviour is unchanged.
 
 function ThemedStatusBar() {
   const { scheme, colors } = useTheme();
@@ -273,6 +277,11 @@ export default function RootLayout({ onBootStage, progressive }: { onBootStage?:
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [progressive]);
   useEffect(() => { installGlobalErrorCapture(); }, []);
+  useEffect(() => {
+    installWebAlert();
+    installChunkLoadRecovery();
+    LogBox.ignoreAllLogs(true);
+  }, []);
   // Boot-light (1.6.54): non-critical bootstrap (approval alert,
   // low-stock runner) mounts seconds after first paint on EVERY
   // platform, not only web. A new OTA bundle must reach first render

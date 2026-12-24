@@ -18,7 +18,7 @@ test("staged labelled imports with paint delay and caught failures", () => {
   assert.match(gate, /Stage 2\.\$\{i \+ 1\}: loading/);
   assert.match(gate, /await sleep\(700\)/);
   assert.match(gate, /FAILED/);
-  assert.match(gate, /Stage 2.19: rendering app/);
+  assert.match(gate, /Stage 2.20: rendering app/);
 });
 test("gate top-level imports still only react/rn/asyncstorage", () => {
   const imports = [...gate.matchAll(/^import .* from "([^"]+)";/gm)].map((m) => m[1]);
