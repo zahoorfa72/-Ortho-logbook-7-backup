@@ -85,6 +85,15 @@ export default function PatientFileScreen() {
   // Notes/reviews/labs synced from web or another phone must appear in an
   // already-open patient file, not only after leaving and reopening it.
   useEffect(() => {
+    // Google token renewed (web GIS / reconnect): note images whose
+    // Drive download failed while disconnected must retry now, in the
+    // open file, not only after leaving and reopening the patient.
+    const onTokenRenewed = () => {
+      noteImageRetryRef.current = 0;
+      imageAutoRunRef.current = "";
+      setImageRun((n) => n + 1);
+    };
+    try { (globalThis as any).addEventListener?.("ortho-google-token-renewed", onTokenRenewed); } catch {}
     const sub = onOrthoSyncApplied((types) => {
       if (types.includes("dept_records") || types.includes("patients")) {
         reload();
@@ -94,7 +103,10 @@ export default function PatientFileScreen() {
         setImageRun((n) => n + 1);
       }
     });
-    return () => sub.remove();
+    return () => {
+      sub.remove();
+      try { (globalThis as any).removeEventListener?.("ortho-google-token-renewed", onTokenRenewed); } catch {}
+    };
   }, [reload]);
 
   const deptUser: DeptUser = useMemo(() => ({

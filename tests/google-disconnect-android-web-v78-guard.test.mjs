@@ -20,5 +20,12 @@ test("identity stays connected when only token expired",()=>{
  assert.match(g,/return saved \|\| null/);
  assert.match(g,/Google connected: " \+ savedEmail/);
 });
-test("version 1.6.65/93 runtime 1.6.57",()=>{const a=JSON.parse(read("frontend/app.json")).expo;
- assert.equal(a.version,"1.6.65"); assert.equal(a.android.versionCode,93); assert.equal(a.runtimeVersion,"1.6.57");});
+test("version 1.6.66/94 runtime 1.6.57",()=>{const a=JSON.parse(read("frontend/app.json")).expo;
+ assert.equal(a.version,"1.6.66"); assert.equal(a.android.versionCode,94); assert.equal(a.runtimeVersion,"1.6.57");});
+
+test("note images retry in open file after google token renewed",()=>{
+ const pf=read("frontend/app/patient-file.tsx");
+ assert.match(pf,/addEventListener\?\.\("ortho-google-token-renewed", onTokenRenewed\)/);
+ assert.match(pf,/downloadNoteImagesFromDrive\(patientId\)/);
+ assert.match(pf,/All notes/);
+});
