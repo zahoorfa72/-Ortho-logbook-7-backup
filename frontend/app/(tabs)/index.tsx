@@ -51,7 +51,7 @@ import {
 import { buildPatientListHtml, generateAndSharePdf } from "@/src/utils/pdf";
 import { deletePatientImagePdfFromDrive, getPatientPdfUploadStatus, getPendingPatientPdfPatientIds, retryPendingPatientImagePdfUploads, type PatientPdfUploadStatus } from "@/src/utils/storage/google-drive";
 import { uploadMergedPatientImagePdf } from "@/src/utils/storage/patient-image-download";
-import { operationNoteUndonePatientIds, ensureOperationNoteReminders, markAllOperationNotesDone } from "@/src/department/dept-store";
+import { operationNoteUndonePatientIds, ensureOperationNoteReminders } from "@/src/department/dept-store";
 import { processEmailQueue } from "@/src/department/dept-email";
 import { operationNoteBarDueToday, markOperationNoteBarShown, showOperationNoteSystemNotification } from "@/src/utils/operation-note-bar";
 
@@ -1428,15 +1428,9 @@ export default function Logbook() {
           </View>
           <View style={styles.reminderActions}>
             {user?.role === "admin" ? (
-              <Pressable testID="opnote-bar-done-all" hitSlop={6} style={styles.reminderCta}
-                onPress={() => {
-                  try {
-                    const done = markAllOperationNotesDone({ id: user.id, email: user.email || "", name: user.name || "Admin", role: "admin" });
-                    setOperationNoteUndoneIds(new Set()); setOpNoteBar(0);
-                    Alert.alert("Done", done + " operation note(s) marked done.");
-                  } catch (e: any) { Alert.alert("Failed", String(e?.message || "Failed.")); }
-                }}>
-                <Text style={styles.reminderCtaText}>Done all ({opNoteBar})</Text>
+              <Pressable testID="opnote-bar-select-patients" hitSlop={6} style={styles.reminderCta}
+                onPress={() => router.push("/department?section=Alerts" as any)}>
+                <Text style={styles.reminderCtaText}>Select patients</Text>
               </Pressable>
             ) : null}
             <Pressable testID="opnote-bar-dismiss" hitSlop={6} style={styles.reminderDismiss} onPress={() => setOpNoteBar(0)}>
@@ -1534,20 +1528,13 @@ export default function Logbook() {
               ) : null}
               {user?.role === "admin" && operationNoteUndoneIds.size > 0 ? (
                 <Pressable
-                  testID="logbook-opnote-done-all"
+                  testID="logbook-opnote-select-patients"
                   accessibilityRole="button"
-                  onPress={() => {
-                    // ONE tap done with count (no confirm step).
-                    try {
-                      const done = markAllOperationNotesDone({ id: user.id, email: user.email || "", name: user.name || "Admin", role: "admin" });
-                      setOperationNoteUndoneIds(new Set()); setOpNoteBar(0);
-                      Alert.alert("Done", done + " operation note(s) marked done.");
-                    } catch (e: any) { Alert.alert("Failed", String(e?.message || "Failed.")); }
-                  }}
+                  onPress={() => router.push("/department?section=Alerts" as any)}
                   style={{ alignSelf: "flex-start", marginTop: spacing.xs, paddingHorizontal: spacing.sm, paddingVertical: 4, borderRadius: radius.pill, backgroundColor: "#FDE8E8" }}
                 >
                   <Text style={{ color: "#B3261E", fontFamily: fontFamily.semibold, fontSize: fontSize.xs }}>
-                    {operationNoteUndoneIds.size} operation note(s) undone · tap: done all ({operationNoteUndoneIds.size})
+                    {operationNoteUndoneIds.size} operation note(s) undone · tap: select patients
                   </Text>
                 </Pressable>
               ) : null}

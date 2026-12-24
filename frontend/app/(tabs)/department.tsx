@@ -30,7 +30,7 @@ import {
   listPendingReviews, listQrPool, markNotificationsRead, setNotificationPrefs,
   completeDeptEntry, createOutdoorPatient, deleteApprovedEmails, listDepartmentUsers, replyReview,
   setDeletePermission, deleteAdmission, deleteDischarge, userCanDelete, operationNoteUndonePatientIds, deletePatientHistory,
-  ensureOperationNoteReminders, createManualUndoneOperationNoteEmail, markAllOperationNotesDone, markSelectedOperationNotesDone, listUndoneOperationNotes, clearOldNotifications,
+  ensureOperationNoteReminders, createManualUndoneOperationNoteEmail, markSelectedOperationNotesDone, listUndoneOperationNotes, clearOldNotifications,
   type DeptPatient, type DeptUser, type QrPoolItem,
 } from "@/src/department/dept-store";
 import { QrView, qrHtmlTable, escapeHtmlText } from "@/src/department/qr-view";
@@ -61,7 +61,9 @@ export default function DepartmentScreen() {
   const [section, setSection] = useState<Section>("Dashboard");
   // Android home-screen (desktop) shortcuts deep-link here:
   // frontend://department?shortcut=my-patients|reviews-pending|operation-undone|admit-qr
-  const shortcutParam = String(useLocalSearchParams().shortcut || "");
+  const searchParams = useLocalSearchParams();
+  const shortcutParam = String(searchParams.shortcut || "");
+  const sectionParam = String(searchParams.section || "");
   const shortcutHandledRef = useRef("");
   useEffect(() => {
     if (!shortcutParam || shortcutHandledRef.current === shortcutParam) return;
@@ -72,6 +74,9 @@ export default function DepartmentScreen() {
     else if (shortcutParam === "operation-undone") setSection("Operations");
     else if (shortcutParam === "admit-qr") { setAdmitQrRecordId(""); setAdmitOpen(true); }
   }, [shortcutParam]);
+  useEffect(() => {
+    if ((SECTIONS as readonly string[]).includes(sectionParam)) setSection(sectionParam as Section);
+  }, [sectionParam]);
   const [sideMenuOpen, setSideMenuOpen] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const [search, setSearch] = useState("");
@@ -135,6 +140,18 @@ export default function DepartmentScreen() {
   // earlier list (already done / no longer undone) never count or act.
   const validSelectedUndone = selectedUndone.filter((id) =>
     data.undoneNotes.some((u) => u.patientId === id));
+
+  const doneSelectedUndone = () => {
+    if (!validSelectedUndone.length) { toast("Select at least one patient first.", "error"); return; }
+    try {
+      const done = markSelectedOperationNotesDone(deptUser, validSelectedUndone);
+      queueDriveBackupForTable("dept_records");
+      try { refreshOrthoCloudSync(); } catch {}
+      setSelectedUndone([]);
+      toast(`${done} selected operation note(s) marked done. Others stay undone.`, "success");
+      reload();
+    } catch (e: any) { toast(String(e?.message || "Failed."), "error"); }
+  };
 
   // Search Everything loads lazily, only when the doctor types, and uses
   // the photo-free query. Loading every patient + photos on dashboard
@@ -556,27 +573,13 @@ export default function DepartmentScreen() {
             />
             {deptUser.role === "admin" && (
               <>
-                <PrimaryButton
-                  title={`Done all operation notes (${data.operationNoteUndoneIds.size}) — one tap`}
-                  variant="secondary"
-                  testID="dept-opnote-done-all"
-                  onPress={() => {
-                    // ONE tap done with count (no confirm step).
-                    try {
-                      const done = markAllOperationNotesDone(deptUser);
-                      queueDriveBackupForTable("dept_records");
-                      toast(`${done} operation note(s) marked done. Old undone alerts cleared.`, "success");
-                      reload();
-                    } catch (e: any) { toast(String(e?.message || "Failed."), "error"); }
-                  }}
-                />
                 {data.undoneNotes.length > 0 && (
                   <View testID="dept-opnote-select-panel" style={styles.card}>
                     <Text style={styles.cardTitle}>Select patients — operation note done</Text>
                     <Text style={styles.cardMeta}>Tick patients, then tap Done selected. Others stay undone.</Text>
                     <View style={{ flexDirection: "row", gap: 8, marginVertical: 8 }}>
                       <Pressable testID="dept-opnote-select-all" onPress={() => setSelectedUndone(sortedUndoneNotes.map((u) => u.patientId))} style={{ paddingVertical: 6, paddingHorizontal: 10 }}>
-                        <Text style={{ color: colors.brandPrimary, fontWeight: "700" }}>Select all</Text>
+                        <Text style={{ color: colors.brandPrimary, fontWeight: "700" }}>Select all ({sortedUndoneNotes.length})</Text>
                       </Pressable>
                       <Pressable testID="dept-opnote-select-clear" onPress={() => setSelectedUndone([])} style={{ paddingVertical: 6, paddingHorizontal: 10 }}>
                         <Text style={{ color: colors.brandPrimary, fontWeight: "700" }}>Clear</Text>
@@ -604,21 +607,6 @@ export default function DepartmentScreen() {
                         </Pressable>
                       );
                     })}
-                    <PrimaryButton
-                      title={`Done selected operation notes (${validSelectedUndone.length})`}
-                      testID="dept-opnote-done-selected"
-                      onPress={() => {
-                        if (!validSelectedUndone.length) { toast("Select at least one patient first.", "error"); return; }
-                        try {
-                          const done = markSelectedOperationNotesDone(deptUser, validSelectedUndone);
-                          queueDriveBackupForTable("dept_records");
-                          try { refreshOrthoCloudSync(); } catch {}
-                          setSelectedUndone([]);
-                          toast(`${done} selected operation note(s) marked done. Others stay undone.`, "success");
-                          reload();
-                        } catch (e: any) { toast(String(e?.message || "Failed."), "error"); }
-                      }}
-                    />
                   </View>
                 )}
                 <PrimaryButton
@@ -789,6 +777,33 @@ export default function DepartmentScreen() {
           </>
         )}
       </KeyboardAwareScrollView>
+
+      {section === "Alerts" && deptUser.role === "admin" && data.undoneNotes.length > 0 && (
+        <View testID="dept-opnote-sticky-selected" style={{
+          position: "absolute", left: 12, right: 12, bottom: insets.bottom + 76, zIndex: 50, elevation: 8,
+          flexDirection: "row", alignItems: "center", gap: 10, padding: 10, borderRadius: 16,
+          backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border,
+          shadowColor: "#000", shadowOpacity: 0.18, shadowRadius: 10, shadowOffset: { width: 0, height: 4 },
+        }}>
+          <Text testID="dept-opnote-selected-count" style={{ color: colors.onSurface, fontWeight: "800", flex: 1 }}>
+            {validSelectedUndone.length} selected
+          </Text>
+          {validSelectedUndone.length > 0 && (
+            <Pressable testID="dept-opnote-sticky-clear" onPress={() => setSelectedUndone([])} style={{ paddingVertical: 8, paddingHorizontal: 6 }}>
+              <Text style={{ color: colors.brandPrimary, fontWeight: "700" }}>Clear</Text>
+            </Pressable>
+          )}
+          <Pressable testID="dept-opnote-done-selected" disabled={!validSelectedUndone.length}
+            onPress={doneSelectedUndone}
+            style={{ paddingVertical: 11, paddingHorizontal: 14, borderRadius: 999,
+              backgroundColor: validSelectedUndone.length ? colors.brandPrimary : colors.surfaceSecondary,
+              opacity: validSelectedUndone.length ? 1 : 0.55 }}>
+            <Text style={{ color: validSelectedUndone.length ? colors.onBrandPrimary : colors.muted, fontWeight: "800" }}>
+              Done selected ({validSelectedUndone.length})
+            </Text>
+          </Pressable>
+        </View>
+      )}
 
       {admitOpen ? <AdmitModal
         visible={admitOpen}

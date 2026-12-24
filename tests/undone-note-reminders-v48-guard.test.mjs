@@ -56,7 +56,7 @@ test("admin bulk done counts done; digest deterministic; old clears", () => {
   // v58: system digest email drains on admin device only (clinic Gmail there)
   assert.match(email, /systemReminder === true/);
   assert.match(email, /isAdmin/);
-  assert.match(dept, /dept-opnote-done-all/);
+  assert.match(dept, /dept-opnote-sticky-selected/);
   assert.match(dept, /dept-alerts-clear-old/);
   assert.match(dept, /dept-opnote-link-/);
   assert.match(index, /ensureOperationNoteReminders\(deptUser\)/);

@@ -77,7 +77,12 @@ TaskManager.defineTask(BACKGROUND_SYNC_TASK, async ({ error }) => {
   }
   try {
     await loadPendingTables();
+    try {
+      const sync = await import("@/src/utils/sync/supabase-local-sync");
+      await sync.runBackgroundOrthoCloudSyncOnce();
+    } catch (e) { console.warn("[drive-auto-backup] background cloud sync deferred:", e); }
     await retryPendingPatientImagePdfUploads();
+    await sweepNoteImageUploads();
     if (!pendingTables.size) return BackgroundTask.BackgroundTaskResult.Success;
     const completed = await runBackup();
     return completed ? BackgroundTask.BackgroundTaskResult.Success : BackgroundTask.BackgroundTaskResult.Failed;
@@ -207,7 +212,7 @@ function runBackupAfterInteractions(options: { verifyPatientPdfs?: boolean } = {
   // reschedule. Re-arm a short retry instead; the AppState "active" listener
   // is the normal resume path and this is the safety net for states that
   // never produce another event. The retry is a no-op when the queue drains.
-  if (AppState.currentState !== "active") {
+  if (Platform.OS !== "web" && AppState.currentState !== "active") {
     if (timer) clearTimeout(timer);
     backgroundRearmCount += 1;
     if (backgroundRearmCount > MAX_BACKGROUND_REARMS) {
@@ -222,7 +227,7 @@ function runBackupAfterInteractions(options: { verifyPatientPdfs?: boolean } = {
   }
   backgroundRearmCount = 0;
   InteractionManager.runAfterInteractions(() => {
-    if (!disposed && AppState.currentState === "active") void runBackup(options);
+    if (!disposed && (Platform.OS === "web" || AppState.currentState === "active")) void runBackup(options);
   });
 }
 
@@ -440,7 +445,7 @@ export function startAutomaticDriveBackup() {
   }).catch((error) => console.warn("[drive-auto-backup] patient PDF retry deferred:", error));
   void sweepNoteImageUploads();
   const patientPdfRetryTimer = setInterval(() => {
-    if (AppState.currentState === "active") {
+    if (Platform.OS === "web" || AppState.currentState === "active") {
       void retryPendingPatientImagePdfUploads().then((remaining) => {
         if (remaining > 0) console.warn("[drive-auto-backup] patient PDFs remain queued for Drive upload:", remaining);
       }).catch((error) => console.warn("[drive-auto-backup] patient PDF retry deferred:", error));
@@ -478,11 +483,17 @@ export function startAutomaticDriveBackup() {
         void sweepNoteImageUploads();
         if (pendingTables.size) scheduleBackup();
       }
-      // No scheduling while background/inactive: the debounce timer would
-      // fire while backgrounded and runBackupAfterInteractions would only
-      // re-arm it. Foreground return (above), the retry timer in
-      // runBackupAfterInteractions, and the OS BackgroundTask resume the
-      // queue instead.
+      if (state === "background" || state === "inactive") {
+        // Start queued sync/backup now: native Drive upload continues in
+        // its foreground service; if Android suspends JS mid-export the
+        // persisted queue resumes on foreground / OS BackgroundTask.
+        void registerBackgroundSyncTask();
+        void retryPendingPatientImagePdfUploads().catch(() => undefined);
+        void sweepNoteImageUploads();
+        if (pendingTables.size && !uploading) void runBackup();
+        void import("@/src/utils/sync/supabase-local-sync")
+          .then((m) => m.runBackgroundOrthoCloudSyncOnce()).catch(() => undefined);
+      }
     });
   } catch {}
   // Web: after a click-gesture Google token renewal, immediately retry
@@ -497,11 +508,23 @@ export function startAutomaticDriveBackup() {
         if (pendingTables.size) scheduleBackup();
       };
       w.addEventListener("ortho-google-token-renewed", tokenRenewedHandler);
+      if (Platform.OS === "web") {
+        w.addEventListener("online", tokenRenewedHandler);
+        w.addEventListener("focus", tokenRenewedHandler);
+        w.document?.addEventListener?.("visibilitychange", tokenRenewedHandler);
+      }
     }
   } catch {}
   return () => {
     disposed = true;
-    try { if (tokenRenewedHandler) (globalThis as any).removeEventListener?.("ortho-google-token-renewed", tokenRenewedHandler); } catch {}
+    try {
+      if (tokenRenewedHandler) {
+        (globalThis as any).removeEventListener?.("ortho-google-token-renewed", tokenRenewedHandler);
+        (globalThis as any).removeEventListener?.("online", tokenRenewedHandler);
+        (globalThis as any).removeEventListener?.("focus", tokenRenewedHandler);
+        (globalThis as any).document?.removeEventListener?.("visibilitychange", tokenRenewedHandler);
+      }
+    } catch {}
     unregisterRefresh();
     if (timer) clearTimeout(timer);
     clearInterval(patientPdfRetryTimer);
