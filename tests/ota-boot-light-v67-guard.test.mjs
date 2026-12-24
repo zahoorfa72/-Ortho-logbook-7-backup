@@ -37,7 +37,7 @@ test("apply path unchanged: close app, no reloadAsync white hang", () => {
 });
 
 test("fresh version for a new update ID, runtime pinned for installed APKs", () => {
-  assert.equal(appJson.expo.version, "1.6.58");
+  assert.equal(appJson.expo.version, "1.6.59");
   assert.equal(appJson.expo.runtimeVersion, "1.6.57");
   assert.equal(appJson.expo.updates.checkAutomatically, "ON_LOAD");
   assert.equal(appJson.expo.updates.requestHeaders["expo-channel-name"], "production");

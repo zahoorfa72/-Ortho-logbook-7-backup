@@ -9,7 +9,7 @@ const read = (p) => readFileSync(new URL("../" + p, import.meta.url), "utf8");
 // same runtime never opens it.
 test("1.6.57 new runtime makes carried-over 1.6.5 OTA bundles ineligible", () => {
   const app = JSON.parse(read("frontend/app.json")).expo;
-  assert.equal(app.version, "1.6.58");
+  assert.equal(app.version, "1.6.59");
   assert.equal(app.runtimeVersion, "1.6.57");
   assert.ok(app.android.versionCode >= 86);
 });
