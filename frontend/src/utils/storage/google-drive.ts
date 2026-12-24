@@ -88,7 +88,11 @@ async function applyGoogleScope(): Promise<string> {
   try { GoogleSignin.setAccountScope?.(scope); } catch {}
   return scope;
 }
-const scopedEmailKey = (scope: string) => "ortho_drive_account_email:" + scope;
+// SecureStore keys allow only [\w.-]: the old ":" scoped key threw on
+// Android, so the per-user saved Google email never persisted and the
+// account looked disconnected after restart. Underscore + sanitize.
+const scopedEmailKey = (scope: string) =>
+  "ortho_drive_account_email_" + String(scope || "device").replace(/[^\w.-]/g, "_");
 
 // Serialize manual backup, automatic sync and archive maintenance. A second
 // operation used to restart progress near 100% and repeat huge uploads.
@@ -189,6 +193,12 @@ export async function disconnectGoogleAccount() {
   const email = savedGoogleEmail || await loadSavedGoogleEmail();
   savedGoogleEmail = "";
   try { await storage.secureRemove(scopedEmailKey(scope)); } catch {}
+  try {
+    const legacy = String((await storage.secureGet("ortho_drive_account_email", "")) || "");
+    if (legacy && email && legacy.toLowerCase() === email.toLowerCase()) {
+      await storage.secureRemove("ortho_drive_account_email");
+    }
+  } catch {}
   try {
     const nativeEmail = GoogleSignin.getCurrentUser()?.user?.email || "";
     if (Platform.OS === "web" || !email ||

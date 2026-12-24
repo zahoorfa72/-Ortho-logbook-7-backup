@@ -225,22 +225,25 @@ function armRenewalListeners() {
   renewalListenersArmed = true;
   const kick = () => { void renewTokenSilently(); };
   window.addEventListener("focus", kick);
-  document.addEventListener("click", () => { void renewTokenSilently(false, true); }, true);
+  // No click-anywhere renewal: a GIS popup on an ordinary tap read as
+  // "Google wants reconnect every time". Silent prompt:"none" on
+  // focus/online/visible + explicit Renew tap only.
   window.addEventListener("online", kick);
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") kick();
   });
 }
 function armGestureRenewal() {
-  if (gestureRenewalArmed || typeof document === "undefined") return;
+  // Identity stays connected; only the ~1h token expired. Retry the
+  // silent prompt:"none" renewal after the cooldown instead of
+  // ambushing the next ordinary click with a Google popup. The
+  // explicit "Renew Drive access" tap still renews in-gesture.
+  if (gestureRenewalArmed) return;
   gestureRenewalArmed = true;
-  const handler = () => {
-    document.removeEventListener("click", handler, true);
+  setTimeout(() => {
     gestureRenewalArmed = false;
-    void renewTokenSilently(true, true);
-  };
-  // click (not pointerdown) is the gesture browsers accept for the GIS popup.
-  document.addEventListener("click", handler, true);
+    void renewTokenSilently();
+  }, RENEWAL_COOLDOWN_MS);
 }
 
 function requestTokenOnce(prompt: string, scopesOverride?: string): Promise<void> {

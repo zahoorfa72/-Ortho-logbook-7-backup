@@ -31,7 +31,7 @@ const form = read("frontend/app/patient-form.tsx");
 
 test("version/runtime", () => {
   assert.equal(app.expo.version, "1.6.38");
-  assert.equal(app.expo.runtimeVersion, "1.6.5");
+  assert.equal(app.expo.runtimeVersion, "1.6.57");
 });
 
 test("presence: online now, offline last online how long ago", () => {
@@ -254,7 +254,7 @@ test("Google stays connected: no auto disconnect, silent renewal, per-user", () 
   assert.match(drive, /options\?\.switchAccount && Platform\.OS !== "web"/);
   assert.doesNotMatch(drive, /Clear only the app's/);
   // Per-app-user scoped saved account + web session.
-  assert.match(drive, /ortho_drive_account_email:" \+ scope/);
+  assert.match(drive, /ortho_drive_account_email_" \+/);
   assert.match(drive, /setAccountScope/);
   assert.match(signin, /scoped\(LS_EMAIL\)/);
   assert.match(signin, /loadScopedSession/);
