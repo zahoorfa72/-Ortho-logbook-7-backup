@@ -415,6 +415,18 @@ export function patientSmartLinks(
   return out;
 }
 
+/** Sort undone operation-note patients for admin select list:
+ * "newest" = most recent first, "oldest" = longest undone first. */
+export function sortUndoneOperationNotes<T extends { sinceIso?: string; ageDays?: number; name?: string }>(
+  list: T[], order: "newest" | "oldest",
+): T[] {
+  const time = (u: T) => { const t = Date.parse(String(u.sinceIso || "")); return Number.isFinite(t) ? t : 0; };
+  return [...(list || [])].sort((a, b) =>
+    (order === "newest" ? time(b) - time(a) || (a.ageDays || 0) - (b.ageDays || 0)
+      : time(a) - time(b) || (b.ageDays || 0) - (a.ageDays || 0))
+    || String(a.name || "").localeCompare(String(b.name || "")));
+}
+
 export function undoneAgeDays(sinceIso: string | null | undefined, now: Date = new Date()): number {
   const since = Date.parse(String(sinceIso || ""));
   if (!Number.isFinite(since)) return 0;

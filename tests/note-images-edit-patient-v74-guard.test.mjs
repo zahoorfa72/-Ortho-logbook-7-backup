@@ -43,3 +43,22 @@ test("Drive import never returns a note image to patient photos", () => {
   assert.match(download, /const mergedPhotos = filterNoteImagesFromPhotos\(id,/);
   assert.match(download, /separateNoteImagesForPatient\(id\)/);
 });
+
+import { sortUndoneOperationNotes } from "../frontend/src/department/dept-logic.ts";
+const dept = readFileSync("frontend/app/(tabs)/department.tsx", "utf8");
+test("undone select list sorts newest/oldest", () => {
+  const list = [
+    { patientId: "old", name: "Old", sinceIso: "2026-12-20", ageDays: 4 },
+    { patientId: "new", name: "New", sinceIso: "2026-12-24", ageDays: 0 },
+    { patientId: "mid", name: "Mid", sinceIso: "2026-12-22", ageDays: 2 },
+  ];
+  assert.deepEqual(sortUndoneOperationNotes(list, "newest").map((u) => u.patientId), ["new", "mid", "old"]);
+  assert.deepEqual(sortUndoneOperationNotes(list, "oldest").map((u) => u.patientId), ["old", "mid", "new"]);
+  assert.match(dept, /Newest first/);
+  assert.match(dept, /Oldest first/);
+});
+test("Done selected acts on valid ticked patients only", () => {
+  assert.match(dept, /const validSelectedUndone = selectedUndone\.filter/);
+  assert.match(dept, /markSelectedOperationNotesDone\(deptUser, validSelectedUndone\)/);
+  assert.doesNotMatch(dept, /markSelectedOperationNotesDone\(deptUser, selectedUndone\)/);
+});

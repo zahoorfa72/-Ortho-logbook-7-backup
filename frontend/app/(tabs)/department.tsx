@@ -23,7 +23,7 @@ import { EmptyState } from "@/src/components/EmptyState";
 import { useToast } from "@/src/components/toast";
 import { fontFamily, fontSize, makeStyles, radius, spacing, THEME_PREFERENCES, useTheme } from "@/src/theme";
 import { dailySummary, patientQrCardHtml, REVIEW_QUICK_REPLIES, reviewQuickReplyText, searchEverything, todayList } from "@/src/department/doctor-tools";
-import { parseQrPayload, qrPayload, isToday, qrScanAction, validateFormDate, todayIso, canDeleteHistoryRecord, type NotificationCategory } from "@/src/department/dept-logic";
+import { parseQrPayload, qrPayload, isToday, qrScanAction, validateFormDate, todayIso, canDeleteHistoryRecord, sortUndoneOperationNotes, type NotificationCategory } from "@/src/department/dept-logic";
 import {
   admitPatient, ensureQrPool, findDcByCode, findQrByCode, getNotificationPrefs, getEmailPrefs,
   listAdmissions, listDeptRecords, listNotificationsFor, listPatientsForSearch,
@@ -39,6 +39,7 @@ import { emailQueueStatus, processEmailQueue, sendTestDoctorEmail } from "@/src/
 import { PinPromptModal } from "@/src/components/PinPromptModal";
 import { hasAdminPin } from "@/src/utils/admin-pin";
 import { queueDriveBackupForTable } from "@/src/utils/storage/drive-auto-backup";
+import { refreshOrthoCloudSync } from "@/src/utils/sync/supabase-local-sync";
 
 const SECTIONS = ["Dashboard", "Admitted", "DC Patients", "Ward Board", "QR Codes", "Alerts", "Reviews", "Operations", "Tasks"] as const;
 type Section = (typeof SECTIONS)[number];
@@ -82,6 +83,7 @@ export default function DepartmentScreen() {
   const [scanOpen, setScanOpen] = useState(false);
   const [settingsPinOpen, setSettingsPinOpen] = useState(false);
   const [selectedUndone, setSelectedUndone] = useState<string[]>([]);
+  const [undoneSort, setUndoneSort] = useState<"newest" | "oldest">("newest");
   const [qrDetail, setQrDetail] = useState<QrPoolItem | null>(null);
   const [cameraPermission, requestCameraPermission] = useCameraPermissions();
   const scanLock = useRef(false);
@@ -127,6 +129,12 @@ export default function DepartmentScreen() {
     const undoneNotes = deptUser.role === "admin" ? listUndoneOperationNotes("admin") : [];
     return { admitted, discharged, pool, notifications, pendingReviews, dueToday, visitsToday, operations, tasks, orders, vitalsToday, transfersToday, operationNoteUndoneIds, undoneNotes, today, summary };
   }, [refresh, user, deptUser]);
+
+  const sortedUndoneNotes = sortUndoneOperationNotes(data.undoneNotes, undoneSort);
+  // Done selected must act on ticked patients ONLY: stale ids from an
+  // earlier list (already done / no longer undone) never count or act.
+  const validSelectedUndone = selectedUndone.filter((id) =>
+    data.undoneNotes.some((u) => u.patientId === id));
 
   // Search Everything loads lazily, only when the doctor types, and uses
   // the photo-free query. Loading every patient + photos on dashboard
@@ -567,14 +575,25 @@ export default function DepartmentScreen() {
                     <Text style={styles.cardTitle}>Select patients — operation note done</Text>
                     <Text style={styles.cardMeta}>Tick patients, then tap Done selected. Others stay undone.</Text>
                     <View style={{ flexDirection: "row", gap: 8, marginVertical: 8 }}>
-                      <Pressable testID="dept-opnote-select-all" onPress={() => setSelectedUndone(data.undoneNotes.map((u) => u.patientId))} style={{ paddingVertical: 6, paddingHorizontal: 10 }}>
+                      <Pressable testID="dept-opnote-select-all" onPress={() => setSelectedUndone(sortedUndoneNotes.map((u) => u.patientId))} style={{ paddingVertical: 6, paddingHorizontal: 10 }}>
                         <Text style={{ color: colors.brandPrimary, fontWeight: "700" }}>Select all</Text>
                       </Pressable>
                       <Pressable testID="dept-opnote-select-clear" onPress={() => setSelectedUndone([])} style={{ paddingVertical: 6, paddingHorizontal: 10 }}>
                         <Text style={{ color: colors.brandPrimary, fontWeight: "700" }}>Clear</Text>
                       </Pressable>
                     </View>
-                    {data.undoneNotes.map((u) => {
+                    <View style={{ flexDirection: "row", gap: 8, marginBottom: 4 }}>
+                      {(["newest", "oldest"] as const).map((order) => (
+                        <Pressable key={order} testID={`dept-opnote-sort-${order}`} onPress={() => setUndoneSort(order)}
+                          style={{ paddingVertical: 6, paddingHorizontal: 10, borderRadius: 999,
+                            backgroundColor: undoneSort === order ? colors.brandPrimary : colors.surfaceSecondary }}>
+                          <Text style={{ color: undoneSort === order ? colors.onBrandPrimary : colors.brandPrimary, fontWeight: "700" }}>
+                            {order === "newest" ? "Newest first" : "Oldest first"}
+                          </Text>
+                        </Pressable>
+                      ))}
+                    </View>
+                    {sortedUndoneNotes.map((u) => {
                       const checked = selectedUndone.includes(u.patientId);
                       return (
                         <Pressable key={u.patientId} testID={`dept-opnote-select-${u.patientId}`}
@@ -586,13 +605,14 @@ export default function DepartmentScreen() {
                       );
                     })}
                     <PrimaryButton
-                      title={`Done selected operation notes (${selectedUndone.length})`}
+                      title={`Done selected operation notes (${validSelectedUndone.length})`}
                       testID="dept-opnote-done-selected"
                       onPress={() => {
-                        if (!selectedUndone.length) { toast("Select at least one patient first.", "error"); return; }
+                        if (!validSelectedUndone.length) { toast("Select at least one patient first.", "error"); return; }
                         try {
-                          const done = markSelectedOperationNotesDone(deptUser, selectedUndone);
+                          const done = markSelectedOperationNotesDone(deptUser, validSelectedUndone);
                           queueDriveBackupForTable("dept_records");
+                          try { refreshOrthoCloudSync(); } catch {}
                           setSelectedUndone([]);
                           toast(`${done} selected operation note(s) marked done. Others stay undone.`, "success");
                           reload();
