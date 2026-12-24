@@ -310,7 +310,7 @@ export async function gmailConsentDeclinedRecently(): Promise<boolean> {
  * Supabase secret needed; the clinic Google already set up for
  * low-stock email is the sender.
  */
-export async function sendGmailApiMessage(input: { to: string; subject: string; text: string }): Promise<void> {
+export async function sendGmailApiMessage(input: { to: string; subject: string; text: string; html?: string }): Promise<void> {
   const to = String(input.to || "").trim();
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) throw new Error("Invalid doctor email address: " + to);
   let token: string;
@@ -327,9 +327,17 @@ export async function sendGmailApiMessage(input: { to: string; subject: string; 
   try { await storage.secureRemove(GMAIL_CONSENT_DECLINED_KEY); } catch {}
   // RFC 2047 encoded-word subject so patient names / dashes never mojibake.
   const subject = "=?UTF-8?B?" + btoa(unescape(encodeURIComponent(String(input.subject || "")))) + "?=";
-  const raw = "To: " + to + "\r\nSubject: " + subject +
-    "\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n" +
-    btoa(unescape(encodeURIComponent(String(input.text || ""))));
+  const b64 = (v: string) => btoa(unescape(encodeURIComponent(v)));
+  const raw = input.html
+    ? "To: " + to + "\r\nSubject: " + subject +
+      "\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=\"ortho-email-boundary\"\r\n\r\n" +
+      "--ortho-email-boundary\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n" +
+      b64(String(input.text || "")) +
+      "\r\n--ortho-email-boundary\r\nContent-Type: text/html; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n" +
+      b64(String(input.html)) + "\r\n--ortho-email-boundary--"
+    : "To: " + to + "\r\nSubject: " + subject +
+      "\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n" +
+      b64(String(input.text || ""));
   const encoded = btoa(unescape(encodeURIComponent(raw))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
   const response = await fetch("https://gmail.googleapis.com/gmail/v1/users/me/messages/send", {
     method: "POST", headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },

@@ -1047,7 +1047,19 @@ export function notify(input: {
       senderEmail: input.systemReminder ? "" : input.user.email,
       senderName: input.systemReminder ? "Ortho Logbook reminder" : input.user.name,
       systemReminder: input.systemReminder === true,
-      emailContext: input.emailContext || {},
+      // Every patient email carries direct patient-file links (web +
+      // app) unless the caller already gave per-patient links (digest).
+      emailContext: {
+        ...(input.emailContext || {}),
+        links: Array.isArray((input.emailContext as any)?.links) && (input.emailContext as any).links.length
+          ? (input.emailContext as any).links
+          : input.patientId
+            ? [
+                { label: "Open patient file (web)", url: patientFileLinks(input.patientId).web },
+                { label: "Open patient file (app)", url: patientFileLinks(input.patientId).app },
+              ]
+            : [],
+      },
       emailJobs: [],
       ...(input.extraPayload || {}),
     },
@@ -1644,7 +1656,7 @@ export function ensureOperationNoteReminders(user: DeptUser, now: Date = new Dat
       patientName: overdue.length === 1 ? overdue[0].name : `${overdue.length} patients`,
       mrNo: overdue.length === 1 ? overdue[0].mrNo : "",
       requestText: overdue.map((l) => `${l.name} (MR ${l.mrNo}) undone ${l.ageDays} day(s)`).join("; "),
-      links: overdue.flatMap((l) => [
+      links: patientLinks.flatMap((l) => [
         { label: `${l.name} (MR ${l.mrNo}) web`, url: l.web },
         { label: `${l.name} (MR ${l.mrNo}) app`, url: l.app },
       ]),

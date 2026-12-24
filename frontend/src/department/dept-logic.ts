@@ -419,7 +419,8 @@ export function undoneReminderPlan(input: {
 const stripImageData = (value: string) =>
   String(value || "").replace(/data:image\/[^\s"']+/gi, "").replace(/https?:\/\/\S+\.(png|jpe?g|webp|gif)\S*/gi, "").trim();
 
-/** Professional doctor email. Text only, no pictures, minimum necessary. */
+/** Professional doctor email: designed HTML + plain text, no pictures,
+ * direct link for every patient. */
 export function buildDoctorEmail(input: {
   category: NotificationCategory;
   title: string;
@@ -434,31 +435,44 @@ export function buildDoctorEmail(input: {
   requesterName?: string;
   urgency?: string;
   links?: { label: string; url: string }[];
-}): { subject: string; text: string } {
+}): { subject: string; text: string; html: string } {
+  const esc = (v: string) => stripImageData(v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   const patient = stripImageData(input.patientName || "");
   const mr = stripImageData(input.mrNo || "");
-  const subject = `[Ortho Department] ${stripImageData(input.title)}${patient ? ` — ${patient}` : ""}${mr ? ` (MR ${mr})` : ""}`;
+  const title = stripImageData(input.title);
+  const subject = `[Ortho Department] ${title}${patient ? ` \u2014 ${patient}` : ""}${mr ? ` (MR ${mr})` : ""}`;
+  const rows: [string, string][] = [];
+  if (patient) rows.push(["Patient", `${patient}${mr ? ` (MR ${mr})` : ""}`]);
+  if (input.ward || input.bed) rows.push(["Ward / Bed", [stripImageData(input.ward || ""), input.bed ? `Bed ${stripImageData(input.bed)}` : ""].filter(Boolean).join(" \u00b7 ")]);
+  if (input.diagnosis) rows.push(["Diagnosis", stripImageData(input.diagnosis)]);
+  if (input.reviewType) rows.push(["Review", stripImageData(input.reviewType)]);
+  if (input.urgency) rows.push(["Urgency", stripImageData(input.urgency)]);
+  if (input.requestText) rows.push(["Request", stripImageData(input.requestText)]);
+  if (input.requesterName) rows.push(["Requested by", stripImageData(input.requesterName)]);
+  const links = (input.links || []).filter((l) => l && l.url);
   const lines = [
-    "Assalam-o-Alaikum Doctor,",
-    "",
-    stripImageData(input.body),
-    "",
-    patient ? `Patient: ${patient}${mr ? ` (MR ${mr})` : ""}` : "",
-    input.ward || input.bed ? `Ward/Bed: ${[stripImageData(input.ward || ""), input.bed ? `Bed ${stripImageData(input.bed)}` : ""].filter(Boolean).join(" · ")}` : "",
-    input.diagnosis ? `Diagnosis: ${stripImageData(input.diagnosis)}` : "",
-    input.reviewType ? `Review: ${stripImageData(input.reviewType)}` : "",
-    input.urgency ? `Urgency: ${stripImageData(input.urgency)}` : "",
-    input.requestText ? `Request: ${stripImageData(input.requestText)}` : "",
-    input.requesterName ? `Requested by: ${stripImageData(input.requesterName)}` : "",
-    "",
-    ...(input.links && input.links.length
-      ? ["Open patient file directly:", ...input.links.map((l) => `${stripImageData(l.label)}: ${l.url}`), ""]
-      : []),
-    "Please open the Ortho Logbook app → Dept tab → Alerts to see the patient file and reply.",
-    "",
-    "Orthopaedic Department (automatic notification, please do not reply to this email)",
+    "Assalam-o-Alaikum Doctor,", "", stripImageData(input.body), "",
+    ...rows.map(([k, v]) => `${k}: ${v}`), "",
+    ...(links.length ? ["Open patient file directly:", ...links.map((l) => `${stripImageData(l.label)}: ${l.url}`), ""] : []),
+    "Please open the Ortho Logbook app \u2192 Dept tab \u2192 Alerts to see the patient file and reply.", "",
+    "Orthopaedic Department, SASIMS (automatic notification, please do not reply to this email)",
   ].filter((l, i, a) => l !== "" || (a[i - 1] !== "" && i > 0));
-  return { subject, text: lines.join("\n") };
+  const html = `<!doctype html><html><body style="margin:0;padding:24px 12px;background:#EEF3EE;font-family:Arial,Helvetica,sans-serif;color:#1E2A22">
+<div style="max-width:620px;margin:0 auto;background:#ffffff;border:1px solid #D7E2D8;border-radius:16px;overflow:hidden">
+<div style="background:#2F5D46;color:#ffffff;padding:20px 24px">
+<div style="font-size:12px;letter-spacing:2px;text-transform:uppercase;opacity:.85">SASIMS \u00b7 Orthopaedic Department</div>
+<div style="font-size:22px;font-weight:800;margin-top:6px">${esc(title)}</div>
+</div>
+<div style="padding:22px 24px">
+<p style="margin:0 0 14px;font-size:15px">Assalam-o-Alaikum Doctor,</p>
+<p style="margin:0 0 18px;font-size:15px;line-height:1.55;white-space:pre-line">${esc(input.body)}</p>
+${rows.length ? `<table role="presentation" style="width:100%;border-collapse:collapse;background:#F6F9F6;border:1px solid #E1EBE2;border-radius:12px">${rows.map(([k, v]) => `<tr><td style="padding:9px 14px;font-size:13px;font-weight:700;color:#2F5D46;white-space:nowrap;vertical-align:top">${esc(k)}</td><td style="padding:9px 14px;font-size:14px">${esc(v)}</td></tr>`).join("")}</table>` : ""}
+${links.length ? `<div style="margin-top:20px"><div style="font-size:13px;font-weight:700;color:#2F5D46;margin-bottom:10px">Open patient file directly</div>${links.map((l) => `<a href="${esc(l.url)}" style="display:block;margin:0 0 9px;padding:12px 16px;background:#2F5D46;color:#ffffff;text-decoration:none;border-radius:10px;font-size:14px;font-weight:700;text-align:center">${esc(l.label)}</a>`).join("")}</div>` : ""}
+<p style="margin:18px 0 0;font-size:13px;color:#5B6B5E;line-height:1.5">Or open Ortho Logbook \u2192 Dept tab \u2192 Alerts to see the patient file and reply.</p>
+</div>
+<div style="padding:14px 24px;background:#F6F9F6;border-top:1px solid #E1EBE2;font-size:12px;color:#5B6B5E">Orthopaedic Department, SASIMS \u00b7 Automatic notification \u2014 please do not reply to this email.</div>
+</div></body></html>`;
+  return { subject, text: lines.join("\n"), html };
 }
 
 // ------------------------------------------------ pen accuracy + conversion
