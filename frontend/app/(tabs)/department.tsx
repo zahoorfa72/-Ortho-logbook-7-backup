@@ -30,7 +30,7 @@ import {
   listPendingReviews, listQrPool, markNotificationsRead, setNotificationPrefs,
   completeDeptEntry, createOutdoorPatient, deleteApprovedEmails, listDepartmentUsers, replyReview,
   setDeletePermission, deleteAdmission, deleteDischarge, userCanDelete, operationNoteUndonePatientIds, deletePatientHistory,
-  ensureOperationNoteReminders, createManualUndoneOperationNoteEmail, markAllOperationNotesDone, clearOldNotifications,
+  ensureOperationNoteReminders, createManualUndoneOperationNoteEmail, markAllOperationNotesDone, markSelectedOperationNotesDone, listUndoneOperationNotes, clearOldNotifications,
   type DeptPatient, type DeptUser, type QrPoolItem,
 } from "@/src/department/dept-store";
 import { QrView, qrHtmlTable, escapeHtmlText } from "@/src/department/qr-view";
@@ -81,6 +81,7 @@ export default function DepartmentScreen() {
   const [admitQrRecordId, setAdmitQrRecordId] = useState("");
   const [scanOpen, setScanOpen] = useState(false);
   const [settingsPinOpen, setSettingsPinOpen] = useState(false);
+  const [selectedUndone, setSelectedUndone] = useState<string[]>([]);
   const [qrDetail, setQrDetail] = useState<QrPoolItem | null>(null);
   const [cameraPermission, requestCameraPermission] = useCameraPermissions();
   const scanLock = useRef(false);
@@ -123,7 +124,8 @@ export default function DepartmentScreen() {
     const summary = dailySummary({ admittedCount: admitted.length, operations,
       operationNoteUndoneCount: operationNoteUndoneIds.size,
       pendingReviewCount: pendingReviews.length, today: todayIso() });
-    return { admitted, discharged, pool, notifications, pendingReviews, dueToday, visitsToday, operations, tasks, orders, vitalsToday, transfersToday, operationNoteUndoneIds, today, summary };
+    const undoneNotes = deptUser.role === "admin" ? listUndoneOperationNotes("admin") : [];
+    return { admitted, discharged, pool, notifications, pendingReviews, dueToday, visitsToday, operations, tasks, orders, vitalsToday, transfersToday, operationNoteUndoneIds, undoneNotes, today, summary };
   }, [refresh, user, deptUser]);
 
   // Search Everything loads lazily, only when the doctor types, and uses
@@ -560,6 +562,45 @@ export default function DepartmentScreen() {
                     } catch (e: any) { toast(String(e?.message || "Failed."), "error"); }
                   }}
                 />
+                {data.undoneNotes.length > 0 && (
+                  <View testID="dept-opnote-select-panel" style={styles.card}>
+                    <Text style={styles.cardTitle}>Select patients — operation note done</Text>
+                    <Text style={styles.cardMeta}>Tick patients, then tap Done selected. Others stay undone.</Text>
+                    <View style={{ flexDirection: "row", gap: 8, marginVertical: 8 }}>
+                      <Pressable testID="dept-opnote-select-all" onPress={() => setSelectedUndone(data.undoneNotes.map((u) => u.patientId))} style={{ paddingVertical: 6, paddingHorizontal: 10 }}>
+                        <Text style={{ color: colors.brandPrimary, fontWeight: "700" }}>Select all</Text>
+                      </Pressable>
+                      <Pressable testID="dept-opnote-select-clear" onPress={() => setSelectedUndone([])} style={{ paddingVertical: 6, paddingHorizontal: 10 }}>
+                        <Text style={{ color: colors.brandPrimary, fontWeight: "700" }}>Clear</Text>
+                      </Pressable>
+                    </View>
+                    {data.undoneNotes.map((u) => {
+                      const checked = selectedUndone.includes(u.patientId);
+                      return (
+                        <Pressable key={u.patientId} testID={`dept-opnote-select-${u.patientId}`}
+                          onPress={() => setSelectedUndone(checked ? selectedUndone.filter((id) => id !== u.patientId) : [...selectedUndone, u.patientId])}
+                          style={{ flexDirection: "row", alignItems: "center", gap: 10, paddingVertical: 8 }}>
+                          <Ionicons name={checked ? "checkbox" : "square-outline"} size={24} color={checked ? colors.brandPrimary : colors.muted} />
+                          <Text style={[styles.cardBody, { flex: 1 }]}>{u.name} (MR {u.mrNo}) · undone {u.ageDays} day(s)</Text>
+                        </Pressable>
+                      );
+                    })}
+                    <PrimaryButton
+                      title={`Done selected operation notes (${selectedUndone.length})`}
+                      testID="dept-opnote-done-selected"
+                      onPress={() => {
+                        if (!selectedUndone.length) { toast("Select at least one patient first.", "error"); return; }
+                        try {
+                          const done = markSelectedOperationNotesDone(deptUser, selectedUndone);
+                          queueDriveBackupForTable("dept_records");
+                          setSelectedUndone([]);
+                          toast(`${done} selected operation note(s) marked done. Others stay undone.`, "success");
+                          reload();
+                        } catch (e: any) { toast(String(e?.message || "Failed."), "error"); }
+                      }}
+                    />
+                  </View>
+                )}
                 <PrimaryButton
                   title="Clear old notifications"
                   variant="secondary"

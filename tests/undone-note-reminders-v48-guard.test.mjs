@@ -39,7 +39,7 @@ test("multiple direct patient file links in email (web + app per patient)", () =
       { label: "Wahid (MR 1269) web", url: patientFileLinks("p2").web },
     ],
   });
-  assert.match(mail.text, /Open patient file directly:/);
+  assert.match(mail.text, /Open patient file \(app if installed, otherwise web\):/);
   assert.match(mail.text, /Muskan \(MR 1293\) web: https:/);
   assert.match(mail.text, /Wahid \(MR 1269\) web: https:/);
 });
