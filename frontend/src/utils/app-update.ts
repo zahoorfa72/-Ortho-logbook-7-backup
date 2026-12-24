@@ -6,6 +6,7 @@ import { BackHandler, Platform } from "react-native";
 import {
   automaticUpdatesEnabled,
   classifyAppUpdateError,
+  classifyUpdateCheckReason,
   decideAutoUpdateAction,
   MAX_AUTO_RESTART_ATTEMPTS,
   shouldRunAutomaticUpdateCheck,
@@ -181,7 +182,10 @@ export async function checkForAppUpdate(manual = false): Promise<AppUpdateState>
       // phone). Surface the real reason so a screenshot names it; a
       // freshly published update ID is not failed-marked and applies.
       const reason = String((result as any).reason || "");
-      const rejected = reason && reason !== "noUpdateAvailableOnServer";
+      // updateRejectedBySelectionPolicy = server update older than the
+      // running bundle (fresh APK newer than channel OTA): already
+      // up to date, never an error popup. See app-update-logic.
+      const rejected = classifyUpdateCheckReason(reason) === "error";
       const next: AppUpdateState = {
         phase: rejected ? "error" : "up-to-date",
         availableUpdateId: null,

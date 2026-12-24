@@ -20,20 +20,13 @@ test("version 1.6.58, versionCode 86, runtime stays 1.6.57", () => {
 
 test("gate layout imports only react, react-native, AsyncStorage", () => {
   const imports = [...gate.matchAll(/^import .* from "([^"]+)";/gm)].map((m) => m[1]);
-  assert.deepEqual(imports.sort(), [
-    "@react-native-async-storage/async-storage",
-    "react",
-    "react-native",
-  ]);
+  assert.deepEqual(imports.sort(), ["react", "react-native"]);
 });
 
-test("gate shows stages and dynamic-imports the full layout", () => {
-  assert.match(gate, /Stage 1: basic screen OK/);
-  assert.match(gate, /Stage 2.18: loading full app/);
-  assert.match(gate, /Stage 2.20: rendering app/);
+test("no stage screen: plain Opening, dynamic-imports full layout", () => {
+  assert.doesNotMatch(gate, /Stage \d/);
+  assert.match(gate, /Opening… please wait/);
   assert.match(gate, /import\("@\/src\/full-layout"\)/);
-  assert.match(gate, /ortho_boot_gate_ok_1.6.61/);
-  assert.match(gate, /Open app now/);
 });
 
 test("full layout kept intact with deferred engines and Stack", () => {
