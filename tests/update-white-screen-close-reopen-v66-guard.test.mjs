@@ -8,13 +8,13 @@ import test from "node:test";
 const update = readFileSync(new URL("../frontend/src/utils/app-update.ts", import.meta.url), "utf8");
 const prompt = readFileSync(new URL("../frontend/src/components/app-update-prompt.tsx", import.meta.url), "utf8");
 const appJson = JSON.parse(readFileSync(new URL("../frontend/app.json", import.meta.url), "utf8"));
-test("no reloadAsync call anywhere in update service", () => {
-  assert.doesNotMatch(update, /Updates\.reloadAsync\s*\(/);
+test("direct reloadAsync with watchdog in update service", () => {
+  assert.match(update, /Updates\.reloadAsync\s*\(/);
 });
 test("apply = close app, native pending update applies on cold reopen", () => {
-  assert.match(update, /BackHandler\.exitApp\(\)/);
-  assert.match(update, /Tap Close app now, then open the app again/);
-  assert.match(prompt, /Close app now/);
+  assert.match(update, /RELOAD_WATCHDOG_MS/);
+  assert.match(update, /Installing now/);
+  assert.match(prompt, /Install now/);
   assert.doesNotMatch(prompt, /Restart now/);
 });
 test("no automatic restart timer after download/pending", () => {

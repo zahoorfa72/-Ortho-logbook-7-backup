@@ -27,16 +27,16 @@ test("every restart failure path lands in restart-failed with retry wording", ()
 });
 
 test("prompt shows Retry restart button wired to retry", () => {
-  assert.match(prompt, /Close app now/);
+  assert.match(prompt, /Install now/);
   assert.match(prompt, /app-update-retry-restart/);
   assert.match(prompt, /void retryAppUpdate\(\)/);
-  assert.match(prompt, /restartFailed \? "Close app now" : "Try again"/);
+  assert.match(prompt, /restartFailed \? "Install now" : "Try again"/);
 });
 
 test("Settings keeps retry option after prompt closed", () => {
   assert.match(settings, /settings-update-retry/);
   assert.match(settings, /subscribeAppUpdate/);
-  assert.match(settings, /Close app now/);
+  assert.match(settings, /Install now/);
 });
 
 test("version 1.6.56 fresh OTA id, runtime pinned 1.6.5", () => {
