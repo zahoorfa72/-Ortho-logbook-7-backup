@@ -17,7 +17,11 @@ import React, { useEffect, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 
-const BOOT_OK_KEY = "ortho_boot_gate_ok_1.6.60";
+const BOOT_OK_KEY = "ortho_boot_gate_ok_1.6.61";
+// 1.6.61: persistent breadcrumb. Written (awaited) BEFORE each stage
+// runs, so even a native/process death that cannot be caught names
+// its exact stage on the next launch ("Last time died at: ...").
+const BREADCRUMB_KEY = "ortho_boot_breadcrumb";
 
 // 1.6.60: Stage 2.17 (full app) went black and closed on the phone.
 // A JS render/effect throw in <Full/> had no boundary above it (the
@@ -44,6 +48,7 @@ class GateBoundary extends React.Component<{ stage: string; children: React.Reac
 
 export default function RootLayout() {
   const [stage, setStage] = useState("Stage 1: basic screen OK");
+  const [lastDied, setLastDied] = useState("");
   const [Full, setFull] = useState<any>(null);
   const [gateDone, setGateDone] = useState(false);
   const started = useRef(false);
@@ -58,6 +63,10 @@ export default function RootLayout() {
     // the dying module. A JS throw is caught and shown, staying open;
     // only a native crash closes, leaving its label as the evidence.
     const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    const mark = async (label: string) => {
+      setStage(label);
+      try { await AsyncStorage.setItem(BREADCRUMB_KEY, label); } catch {}
+    };
     const steps: Array<[string, () => Promise<any>]> = [
       ["fonts (expo-font)", () => import("expo-font")],
       ["router (expo-router)", () => import("expo-router")],
@@ -75,9 +84,12 @@ export default function RootLayout() {
       ["problem report (constants)", () => import("@/src/utils/problem-report")],
       ["web alert", () => import("@/src/components/web-alert")],
       ["chunk recovery", () => import("@/src/utils/chunk-load-recovery")],
+      // 1.6.61: query-client was the one full-layout import never
+      // staged (it creates the React Query client at module load).
+      ["query client", () => import("@/src/query-client")],
     ];
     for (let i = 0; i < steps.length; i++) {
-      setStage(`Stage 2.${i + 1}: loading ${steps[i][0]}…`);
+      await mark(`Stage 2.${i + 1}: loading ${steps[i][0]}…`);
       await sleep(700);
       try {
         await steps[i][1]();
@@ -86,29 +98,29 @@ export default function RootLayout() {
         return;
       }
     }
-    setStage("Stage 2.17: loading full app…");
+    await mark("Stage 2.18: loading full app…");
     await sleep(700);
     let mod: any;
     try {
       mod = await import("@/src/full-layout");
     } catch (e: any) {
-      setStage("Stage 2.17 FAILED (full app): " + String(e?.message || e || "unknown error"));
+      setStage("Stage 2.18 FAILED (full app): " + String(e?.message || e || "unknown error"));
       return;
     }
     // 1.6.60: 2.17 passed import on the phone, then black/close during
     // first render. DatabaseBootstrap runs initializeDatabase()
     // synchronously in its first effect, before any provider mounts --
     // run it here as its own labelled, caught stage first.
-    setStage("Stage 2.18: opening database…");
+    await mark("Stage 2.19: opening database…");
     await sleep(700);
     try {
       const dbMod = await import("@/src/db/database");
       dbMod.initializeDatabase();
     } catch (e: any) {
-      setStage("Stage 2.18 FAILED (database): " + String(e?.message || e || "unknown error"));
+      setStage("Stage 2.19 FAILED (database): " + String(e?.message || e || "unknown error"));
       return;
     }
-    setStage("Stage 2.19: rendering app…");
+    await mark("Stage 2.20: rendering app…");
     await sleep(700);
     setFull(() => mod.default);
   };
@@ -118,6 +130,10 @@ export default function RootLayout() {
     (async () => {
       let ok = "";
       try { ok = (await AsyncStorage.getItem(BOOT_OK_KEY)) || ""; } catch {}
+      try {
+        const crumb = (await AsyncStorage.getItem(BREADCRUMB_KEY)) || "";
+        if (crumb && ok !== "ok" && !cancelled) setLastDied(crumb);
+      } catch {}
       if (cancelled) return;
       if (ok === "ok") {
         setGateDone(true);
@@ -136,6 +152,7 @@ export default function RootLayout() {
     if (label.startsWith("Stage 3.4")) {
       setTimeout(() => {
         AsyncStorage.setItem(BOOT_OK_KEY, "ok").catch(() => {});
+        AsyncStorage.removeItem(BREADCRUMB_KEY).catch(() => {});
         setGateDone(true);
       }, 8000);
     }
@@ -159,11 +176,16 @@ export default function RootLayout() {
 
   return (
     <View style={{ flex: 1, backgroundColor: "#F9F8F6", alignItems: "center", justifyContent: "center", padding: 24 }}>
-      <Text style={{ fontSize: 22, fontWeight: "700", color: "#2F5D46", textAlign: "center" }}>Ortho Logbook 1.6.60</Text>
+      <Text style={{ fontSize: 22, fontWeight: "700", color: "#2F5D46", textAlign: "center" }}>Ortho Logbook 1.6.61</Text>
       <Text style={{ fontSize: 16, fontWeight: "600", color: "#1C1C1E", textAlign: "center", marginTop: 16 }}>{stage}</Text>
       <Text style={{ fontSize: 13, color: "#5B6B62", textAlign: "center", marginTop: 8 }}>
         Opening step by step. Do not close the app.{"\n"}If it closes, tell us the stage text above.
       </Text>
+      {lastDied ? (
+        <Text selectable style={{ fontSize: 14, fontWeight: "700", color: "#A83232", textAlign: "center", marginTop: 14 }}>
+          Last time died at: {lastDied}
+        </Text>
+      ) : null}
       <Pressable onPress={() => void loadFull()} style={{ marginTop: 24, paddingHorizontal: 24, paddingVertical: 14, borderRadius: 12, backgroundColor: "#2F5D46" }}>
         <Text style={{ color: "#FFFFFF", fontWeight: "700" }}>Open app now</Text>
       </Pressable>

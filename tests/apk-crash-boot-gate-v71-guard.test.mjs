@@ -29,10 +29,10 @@ test("gate layout imports only react, react-native, AsyncStorage", () => {
 
 test("gate shows stages and dynamic-imports the full layout", () => {
   assert.match(gate, /Stage 1: basic screen OK/);
-  assert.match(gate, /Stage 2\.17: loading full app/);
-  assert.match(gate, /Stage 2.19: rendering app/);
+  assert.match(gate, /Stage 2.18: loading full app/);
+  assert.match(gate, /Stage 2.20: rendering app/);
   assert.match(gate, /import\("@\/src\/full-layout"\)/);
-  assert.match(gate, /ortho_boot_gate_ok_1\.6\.60/);
+  assert.match(gate, /ortho_boot_gate_ok_1.6.61/);
   assert.match(gate, /Open app now/);
 });
 

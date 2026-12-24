@@ -7,7 +7,7 @@ import {
 
 const app = JSON.parse(readFileSync("frontend/app.json", "utf8"));
 const boundary = readFileSync("frontend/src/components/error-boundary.tsx", "utf8");
-const layout = readFileSync("frontend/app/_layout.tsx", "utf8");
+const layout = readFileSync("frontend/src/full-layout.tsx", "utf8"); // 1.6.61: install runs from effect in full-layout, not module top level
 
 // Exact error from the user's 2026-12-21 19:38 PKT screenshot.
 const screenshotError = new Error(
@@ -31,7 +31,7 @@ function fakeEnv(start = 1_000_000) {
 
 test("version/runtime", () => {
   assert.equal(app.expo.version, "1.6.36");
-  assert.equal(app.expo.runtimeVersion, "1.6.5");
+  assert.equal(app.expo.runtimeVersion, "1.6.57");
 });
 
 test("screenshot chunk error is recognised, ordinary errors are not", () => {

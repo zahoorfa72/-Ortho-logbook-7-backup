@@ -37,7 +37,10 @@ type ReloadEnv = {
 };
 
 function defaultEnv(): ReloadEnv | null {
-  if (typeof window === "undefined") return null;
+  // Web only: in React Native `window` is an alias of the global
+  // object, so a window check does NOT early-return on Android.
+  // `document` exists only in a real browser.
+  if (typeof document === "undefined" || typeof window === "undefined") return null;
   let storage: ReloadEnv["storage"] = null;
   try {
     storage = window.sessionStorage;
@@ -76,7 +79,7 @@ let installed = false;
 /** Catch chunk failures that surface outside React (unhandled rejection /
  * window error) as well as through the error boundaries. Web only. */
 export function installChunkLoadRecovery(): void {
-  if (installed || typeof window === "undefined") return;
+  if (installed || typeof document === "undefined" || typeof window === "undefined") return;
   installed = true;
   window.addEventListener("unhandledrejection", (event) => {
     if (maybeAutoReloadForChunkError(event.reason)) event.preventDefault();
