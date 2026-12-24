@@ -35,7 +35,7 @@ import {
 } from "@/src/department/dept-store";
 import { QrView, qrHtmlTable, escapeHtmlText } from "@/src/department/qr-view";
 import { PenField, type Stroke } from "@/src/components/PenPad";
-import { processEmailQueue, sendTestDoctorEmail } from "@/src/department/dept-email";
+import { emailQueueStatus, processEmailQueue, sendTestDoctorEmail } from "@/src/department/dept-email";
 import { PinPromptModal } from "@/src/components/PinPromptModal";
 import { hasAdminPin } from "@/src/utils/admin-pin";
 import { queueDriveBackupForTable } from "@/src/utils/storage/drive-auto-backup";
@@ -940,6 +940,34 @@ function NotificationToggles({ user, onChanged }: { user: DeptUser; onChanged: (
             }}
           />
           {!!testResult && <Text style={styles.help}>{testResult}</Text>}
+          {(() => { const st = emailQueueStatus(); return (
+            <View testID="dept-email-status">
+              <Text style={styles.help}>
+                Email status (admin): {st.sent} sent · {st.failed} failed · {st.pending} pending
+              </Text>
+              {st.last.map((l, i) => (
+                <Text key={i} style={styles.help}>
+                  {l.status === "sent" ? "✓ Sent" : l.status === "pending" ? "… Pending" : "✗ Failed"}: {l.to}
+                  {l.error ? " — " + l.error : ""}{l.at ? " · " + l.at.slice(0, 16).replace("T", " ") : ""}
+                </Text>
+              ))}
+            </View> ); })()}
+          <PrimaryButton
+            title="Send pending emails now"
+            testID="dept-email-manual-send"
+            onPress={() => {
+              setTestResult("Sending pending emails…");
+              void processEmailQueue(user, { manual: true }).then((r) => {
+                const msg = `Manual email send: ${r.sent} sent, ${r.failed} failed, ${r.pending} still pending.`;
+                setTestResult(msg);
+                toast(msg, r.failed ? "error" : "success");
+                onChanged();
+              }).catch((e: any) => {
+                const msg = "Manual email send failed: " + String(e?.message || e);
+                setTestResult(msg); toast(msg, "error");
+              });
+            }}
+          />
         </>
       )}
     </View>
