@@ -93,6 +93,16 @@ async function applyGoogleScope(): Promise<string> {
 // account looked disconnected after restart. Underscore + sanitize.
 const scopedEmailKey = (scope: string) =>
   "ortho_drive_account_email_" + String(scope || "device").replace(/[^\w.-]/g, "_");
+// Email is not a secret. Keep an AsyncStorage copy too: SecureStore can
+// become unreadable after an APK signing/keystore change, which made
+// Android look Google-disconnected on every reopen despite a live
+// native Google session. Token itself is never stored here.
+async function persistGoogleEmail(scope: string, email: string) {
+  savedGoogleEmail = email; savedGoogleScope = scope;
+  await storage.secureSet(scopedEmailKey(scope), email).catch(() => false);
+  await storage.secureSet("ortho_drive_account_email", email).catch(() => false);
+  await storage.setItem("ortho_drive_account_email_backup", email).catch(() => false);
+}
 
 // Serialize manual backup, automatic sync and archive maintenance. A second
 // operation used to restart progress near 100% and repeat huge uploads.
@@ -119,7 +129,7 @@ function configure() {
   // gmail.send made silent renewal fail / show consent again whenever
   // Gmail was not granted, so Google looked disconnected every time
   // (specially web). Gmail scope is added only when actually sending.
-  GoogleSignin.configure({ scopes: [GOOGLE_DRIVE_SCOPE], iosClientId });
+  GoogleSignin.configure({ scopes: [GOOGLE_DRIVE_SCOPE], iosClientId, webClientId: process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID || "704134942807-qgpfmfuv85urck0kf69ab7uuor94nlsk.apps.googleusercontent.com" });
   configured = true;
 }
 
@@ -140,10 +150,7 @@ export async function connectGoogleAccount(options?: { switchAccount?: boolean }
     if (!result || result.type === "cancelled") throw new Error("Google account selection was cancelled.");
     const current = GoogleSignin.getCurrentUser();
     if (!current?.user?.email) throw new Error("Google account was not returned.");
-    savedGoogleEmail = current.user.email;
-    savedGoogleScope = scope;
-    await storage.secureSet(scopedEmailKey(scope), current.user.email);
-    await storage.secureSet("ortho_drive_account_email", current.user.email);
+    await persistGoogleEmail(scope, current.user.email);
     await storage.secureSet(DRIVE_SCOPE_VERSION_KEY, DRIVE_SCOPE_VERSION);
 
     // The clinic uses one shared Google identity on all staff devices.
@@ -193,6 +200,7 @@ export async function disconnectGoogleAccount() {
   const email = savedGoogleEmail || await loadSavedGoogleEmail();
   savedGoogleEmail = "";
   try { await storage.secureRemove(scopedEmailKey(scope)); } catch {}
+  try { await storage.removeItem("ortho_drive_account_email_backup"); } catch {}
   try {
     const legacy = String((await storage.secureGet("ortho_drive_account_email", "")) || "");
     if (legacy && email && legacy.toLowerCase() === email.toLowerCase()) {
@@ -222,12 +230,19 @@ async function loadSavedGoogleEmail(): Promise<string> {
     try {
       savedGoogleEmail = String((await storage.secureGet(scopedEmailKey(scope), "")) || "");
       if (!savedGoogleEmail) {
-        // Migrate the old shared saved email to this app user once.
-        const legacy = String((await storage.secureGet("ortho_drive_account_email", "")) || "");
-        if (legacy) {
-          savedGoogleEmail = legacy;
-          await storage.secureSet(scopedEmailKey(scope), legacy);
-        }
+        // Migrate shared/AsyncStorage saved email to this app user.
+        const legacy = String((await storage.secureGet("ortho_drive_account_email", "")) ||
+          (await storage.getItem("ortho_drive_account_email_backup", "")) || "");
+        if (legacy) await persistGoogleEmail(scope, legacy);
+      }
+      if (!savedGoogleEmail && Platform.OS !== "web") {
+        // Android native session survives app restart even when saved
+        // email storage was lost. Adopt it silently, no chooser.
+        try {
+          if (GoogleSignin.hasPreviousSignIn?.()) await GoogleSignin.signInSilently();
+          const nativeEmail = GoogleSignin.getCurrentUser()?.user?.email || "";
+          if (nativeEmail) await persistGoogleEmail(scope, nativeEmail);
+        } catch {}
       }
     } catch {}
   }
@@ -247,7 +262,7 @@ export async function restoreGoogleAccountSilently(): Promise<string | null> {
     await GoogleSignin.signInSilently();
     const email = GoogleSignin.getCurrentUser()?.user?.email || saved || null;
     if (email && saved && email.toLowerCase() !== saved.toLowerCase()) return saved;
-    if (email) savedGoogleEmail = email;
+    if (email) await persistGoogleEmail(await googleAccountScope(), email);
     return email;
   } catch {
     // A failed silent token renewal (offline, web popup blocked) does not
@@ -2358,11 +2373,26 @@ async function reconcilePendingPatientPdfsWithDrive(): Promise<void> {
       if (archive.driveFileId) {
         try {
           const verified = await verifyPatientPdf(archive.driveFileId);
-          if (String(verified.appProperties?.orthoPatientId || "") === archive.patientId) remote = verified;
+          const owner = String(verified.appProperties?.orthoPatientId || "");
+          // Legacy uploaded PDFs may have no appProperties; the stored
+          // Drive file id itself is identity proof when file is a live PDF.
+          if (!owner || owner === archive.patientId) remote = verified;
         } catch { remote = null; }
       }
       if (!remote) remote = await findPatientPdfByPatientId(archive.patientId);
+      let folderId = "";
+      if (!remote) {
+        const folder = await findPatientImagePdfFolder().catch(() => null);
+        folderId = String(folder?.id || "");
+        if (folderId) {
+          remote = await findPatientPdfInFolder(archive.fileName, folderId).catch(() => null);
+          if (!remote) remote = await findPatientPdfByIdSuffix(archive.patientId, folderId).catch(() => null);
+        }
+      }
       if (!remote) continue;
+      const remoteInFolder = folderId
+        ? await isPatientPdfInsideRootFolder(remote, folderId).catch(() => false)
+        : Array.isArray(remote.parents) && remote.parents.length > 0;
       const remoteCountRaw = remote.appProperties?.orthoImageCount;
       const confirmed = isPatientPdfConfirmedOnDrive({
         remoteExists: !!remote.id,
@@ -2372,6 +2402,10 @@ async function reconcilePendingPatientPdfsWithDrive(): Promise<void> {
         archiveStamp: archive.sourceStamp,
         archiveImageCount: Number(archive.imageCount || 0),
         baseRemoteStamp: archive.baseDriveSourceStamp || archive.driveSourceStamp || "",
+        remotePatientIdMatches: String(remote.appProperties?.orthoPatientId || "") === archive.patientId,
+        remoteNameMatches: String(remote.name || "") === archive.fileName,
+        remoteInPatientPdfFolder: remoteInFolder,
+        remoteFileIdMatchesArchive: !!archive.driveFileId && String(remote.id) === String(archive.driveFileId),
       });
       if (confirmed) {
         await setPatientImageArchiveDriveState(archive.fileName, archive.sourceStamp, String(remote.id), archive.patientId);

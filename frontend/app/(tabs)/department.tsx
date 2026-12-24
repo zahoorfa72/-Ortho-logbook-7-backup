@@ -30,7 +30,7 @@ import {
   listPendingReviews, listQrPool, markNotificationsRead, setNotificationPrefs,
   completeDeptEntry, createOutdoorPatient, deleteApprovedEmails, listDepartmentUsers, replyReview,
   setDeletePermission, deleteAdmission, deleteDischarge, userCanDelete, operationNoteUndonePatientIds, deletePatientHistory,
-  ensureOperationNoteReminders, markAllOperationNotesDone, clearOldNotifications,
+  ensureOperationNoteReminders, createManualUndoneOperationNoteEmail, markAllOperationNotesDone, clearOldNotifications,
   type DeptPatient, type DeptUser, type QrPoolItem,
 } from "@/src/department/dept-store";
 import { QrView, qrHtmlTable, escapeHtmlText } from "@/src/department/qr-view";
@@ -952,6 +952,28 @@ function NotificationToggles({ user, onChanged }: { user: DeptUser; onChanged: (
                 </Text>
               ))}
             </View> ); })()}
+          <PrimaryButton
+            title="Send undone operation note email to doctors now"
+            testID="dept-email-manual-undone"
+            onPress={() => {
+              setTestResult("Sending undone operation note email to doctors…");
+              try {
+                const record = createManualUndoneOperationNoteEmail(user);
+                if (!record) { setTestResult("No undone operation notes. Email not sent."); return; }
+                const doctors = Array.isArray(record.payload.emailJobs) ? record.payload.emailJobs.length : 0;
+                void processEmailQueue(user, { manual: true }).then((r) => {
+                  const msg = `Undone operation note email: ${r.sent} sent, ${r.failed} failed, ${r.pending} pending (${doctors} doctor recipient(s)).`;
+                  setTestResult(msg); toast(msg, r.failed ? "error" : "success"); onChanged();
+                }).catch((e: any) => {
+                  const msg = "Undone operation note email failed: " + String(e?.message || e);
+                  setTestResult(msg); toast(msg, "error");
+                });
+              } catch (e: any) {
+                const msg = "Undone operation note email failed: " + String(e?.message || e);
+                setTestResult(msg); toast(msg, "error");
+              }
+            }}
+          />
           <PrimaryButton
             title="Send pending emails now"
             testID="dept-email-manual-send"

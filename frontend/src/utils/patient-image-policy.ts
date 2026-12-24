@@ -667,17 +667,34 @@ export function isPatientPdfConfirmedOnDrive(input: {
   archiveStamp?: string | null;
   archiveImageCount: number;
   baseRemoteStamp?: string | null;
+  remotePatientIdMatches?: boolean;
+  remoteNameMatches?: boolean;
+  remoteInPatientPdfFolder?: boolean;
+  remoteFileIdMatchesArchive?: boolean;
 }): boolean {
   if (!input.remoteExists) return false;
   const remoteStamp = clean(input.remoteStamp);
   if (remoteStamp && remoteStamp === clean(input.archiveStamp)) return true;
-  const base = clean(input.baseRemoteStamp);
-  if (!base || !remoteStamp || base !== remoteStamp) return false;
   const remoteCount = typeof input.remoteImageCount === "number" &&
     Number.isFinite(input.remoteImageCount) && input.remoteImageCount >= 0
     ? input.remoteImageCount : null;
+  const localCount = Math.max(0, Number(input.archiveImageCount) || 0);
+  // A newer local image makes local count exceed Drive: truly pending.
+  if (remoteCount !== null && localCount > remoteCount) return false;
+  const identityProven = input.remotePatientIdMatches || input.remoteFileIdMatchesArchive ||
+    (input.remoteNameMatches && input.remoteInPatientPdfFolder);
+  // Legacy PDFs may have no stamp/count appProperties. Exact patient
+  // identity (stored Drive file id, patient-id property, or exact
+  // generated filename inside the one Patient Image PDFs folder) plus
+  // Drive holding at least the local image count proves uploaded.
+  // Confirming here never uploads, so it cannot make a duplicate PDF.
+  if (identityProven && remoteCount !== null) return true;
+  if (input.remoteFileIdMatchesArchive) return true;
+  if (input.remoteNameMatches && input.remoteInPatientPdfFolder) return true;
+  const base = clean(input.baseRemoteStamp);
+  if (!base || !remoteStamp || base !== remoteStamp) return false;
   if (remoteCount === null) return false;
-  return Math.max(0, Number(input.archiveImageCount) || 0) <= remoteCount;
+  return localCount <= remoteCount;
 }
 
 export type NoteImageRef = { id: string; hash: string };
