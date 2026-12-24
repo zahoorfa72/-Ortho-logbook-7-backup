@@ -655,7 +655,9 @@ function LinedNotePages({ patient, pages: allPages, category, user, onChanged, n
   // images. Defaulting to General hid Operation/Follow-up note images
   // from other users until that chip was tapped. A chosen chip still
   // filters strictly: Operation shows ONLY operation pages/images.
-  const [selectedCategory, setSelectedCategory] = useState<NoteCategory | null>(category ?? null);
+  // Default note side = Operation Note (user rule, web + Android).
+  // All notes chip still shows every category combined.
+  const [selectedCategory, setSelectedCategory] = useState<NoteCategory | null>(category ?? "operation");
   const pages = filterNotePagesByCategory(allPages, selectedCategory) as DeptRecord[];
   const [pageIndex, setPageIndex] = useState(0);
   const [pageWidth, setPageWidth] = useState(320);
@@ -746,7 +748,7 @@ function LinedNotePages({ patient, pages: allPages, category, user, onChanged, n
         ))}
         {creating && (
           <View key={`new-note-page-${selectedCategory}`} style={{ width: pageWidth }}>
-            <LinedNotePage patient={patient} page={null} defaultCategory={selectedCategory || "general"} user={user} width={pageWidth}
+            <LinedNotePage patient={patient} page={null} defaultCategory={selectedCategory || "operation"} user={user} width={pageWidth}
               images={[]} onWritingChange={setWriting}
               onChanged={afterSaveNew}
               onZoom={(images: string[], index: number) => setViewer({ images, index })} />
@@ -894,8 +896,10 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
   // Default is Only type letters: opening a new/blank page needs no
   // selection, tap a line and type there. A saved handwriting page keeps
   // its saved style so its strokes/text are not duplicated or lost.
-  const [typeStyle, setTypeStyle] = useState<"hand" | "letters">(
-    isNew || page?.payload?.typeStyle === "letters" || !initialPen.length ? "letters" : "hand");
+  // Default typing = Only type letters, not pen handwriting (web +
+  // Android). Existing pen strokes still show; Type to handwriting /
+  // pen remain one tap away.
+  const [typeStyle, setTypeStyle] = useState<"hand" | "letters">("letters");
   // startLine is the ANCHOR line of existing written text. Selecting a
   // line must never move written text up/down (user bug 2026-12-20):
   // selection only chooses where NEW text starts on an empty page.
@@ -970,7 +974,7 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
   const [extraImages, setExtraImages] = useState<string[]>([]);
   const [deletedImages, setDeletedImages] = useState<string[]>([]);
   const [markOperationDone, setMarkOperationDone] = useState<boolean>(page?.payload?.operationNoteDone === true);
-  const [noteCategory, setNoteCategory] = useState<NoteCategory>(isNew ? (defaultCategory || "general") : noteCategoryForRecord(page));
+  const [noteCategory, setNoteCategory] = useState<NoteCategory>(isNew ? (defaultCategory || "operation") : noteCategoryForRecord(page));
   const [nextFollowUpDate, setNextFollowUpDate] = useState(String(page?.payload?.nextFollowUpDate || ""));
   const [template, setTemplate] = useState<NoteTemplate | null>(null);
   const [templateOpen, setTemplateOpen] = useState(false);
