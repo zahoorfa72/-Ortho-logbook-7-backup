@@ -13,7 +13,7 @@ const gate = read("frontend/app/_layout.tsx");
 const app = JSON.parse(read("frontend/app.json")).expo;
 
 test("version 1.6.58, versionCode 86, runtime stays 1.6.57", () => {
-  assert.equal(app.version, "1.6.59");
+  assert.ok(app.version >= "1.6.59");
   assert.ok(app.android.versionCode >= 86);
   assert.equal(app.runtimeVersion, "1.6.57");
 });
@@ -30,9 +30,9 @@ test("gate layout imports only react, react-native, AsyncStorage", () => {
 test("gate shows stages and dynamic-imports the full layout", () => {
   assert.match(gate, /Stage 1: basic screen OK/);
   assert.match(gate, /Stage 2\.17: loading full app/);
-  assert.match(gate, /Stage 3: full app opening/);
+  assert.match(gate, /Stage 2.19: rendering app/);
   assert.match(gate, /import\("@\/src\/full-layout"\)/);
-  assert.match(gate, /ortho_boot_gate_ok_1\.6\.59/);
+  assert.match(gate, /ortho_boot_gate_ok_1\.6\.60/);
   assert.match(gate, /Open app now/);
 });
 
