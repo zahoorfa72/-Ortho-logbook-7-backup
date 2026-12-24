@@ -2983,10 +2983,95 @@ async function noteImageDataUri(uri: string): Promise<string> {
   }
   return "";
 }
+// Persistent note-image upload outbox (1.6.73): saving a note image
+// while Google was disconnected used to retry ONLY when that exact
+// patient file was reopened on the adder phone. If the adder never
+// reopened it, bytes never reached Drive and other users saw a blank
+// note forever (Muskan MR 1293). Every upload attempt queues the
+// patient here first; only a verified Drive upload clears it. The
+// background sweep (drive-auto-backup) retries on app start,
+// foreground, Google token renewal and every 5 minutes, and also
+// discovers already-stuck local note images once a day.
+const NOTE_IMAGE_PENDING_KEY = "note_image_upload_pending_v1";
+const NOTE_IMAGE_DISCOVERY_KEY = "note_image_discovery_sweep_v1";
+function readNoteImagePending(): string[] {
+  try {
+    initializeDatabase();
+    const row = db.getFirstSync<any>("SELECT value FROM app_meta WHERE key=? LIMIT 1", [NOTE_IMAGE_PENDING_KEY]);
+    const parsed = row?.value ? JSON.parse(String(row.value)) : [];
+    return Array.isArray(parsed) ? parsed.map(String).filter(Boolean) : [];
+  } catch { return []; }
+}
+function writeNoteImagePending(ids: string[]) {
+  try {
+    initializeDatabase();
+    db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES(?,?)",
+      [NOTE_IMAGE_PENDING_KEY, JSON.stringify([...new Set(ids)].slice(0, 200))]);
+  } catch {}
+}
+export function queueNoteImageUpload(patientId: string) {
+  if (!patientId) return;
+  const ids = readNoteImagePending();
+  if (!ids.includes(String(patientId))) writeNoteImagePending([...ids, String(patientId)]);
+}
+function clearNoteImageUpload(patientId: string) {
+  writeNoteImagePending(readNoteImagePending().filter((id) => id !== String(patientId)));
+}
+let noteImageSweepInFlight: Promise<number> | null = null;
+/** Retry queued + already-stuck note-image uploads. collectLocal is
+ * injected by drive-auto-backup (dept-store) to avoid an import cycle.
+ * Returns how many patients still pending. Uploads only images missing
+ * from Drive, exact id/hash; merged into the same Drive file in place,
+ * never a duplicate. No Google = stays queued, no private folder. */
+export function retryPendingNoteImageUploads(
+  collectLocal: (patientId: string) => any[],
+  discoverPatientIds: () => string[],
+): Promise<number> {
+  if (noteImageSweepInFlight) return noteImageSweepInFlight;
+  noteImageSweepInFlight = (async () => {
+    let pending = readNoteImagePending();
+    // Discovery at most once a day: find stuck images saved before the
+    // outbox existed, without a Drive check for every patient each open.
+    try {
+      initializeDatabase();
+      const row = db.getFirstSync<any>("SELECT value FROM app_meta WHERE key=? LIMIT 1", [NOTE_IMAGE_DISCOVERY_KEY]);
+      const last = Number(row?.value || 0);
+      if (!last || Date.now() - last > 24 * 60 * 60 * 1000) {
+        db.runSync("INSERT OR REPLACE INTO app_meta(key,value) VALUES(?,?)",
+          [NOTE_IMAGE_DISCOVERY_KEY, String(Date.now())]);
+        for (const id of discoverPatientIds()) if (!pending.includes(id)) pending.push(id);
+        writeNoteImagePending(pending);
+      }
+    } catch {}
+    if (!pending.length) return 0;
+    if (!getConnectedGoogleAccount()) await restoreGoogleAccountSilently().catch(() => null);
+    if (!getConnectedGoogleAccount()) return pending.length;
+    for (const patientId of pending.slice(0, 20)) {
+      try {
+        const local = collectLocal(patientId);
+        if (!local.length) { clearNoteImageUpload(patientId); continue; }
+        const inDrive = new Set(
+          (await downloadNoteImagesFromDrive(patientId))
+            .filter((e) => !e.deletedAt && e.dataUri)
+            .flatMap((e) => [e.id, e.hash].filter(Boolean)));
+        const missing = local.filter((e: any) =>
+          !(e.id && inDrive.has(e.id)) && !(e.hash && inDrive.has(e.hash)));
+        if (!missing.length) { clearNoteImageUpload(patientId); continue; }
+        await uploadNoteImagesToDrive(patientId, missing); // clears queue on verified success
+      } catch (error) {
+        console.warn("[drive-note-images] upload still pending:", patientId, error);
+      }
+    }
+    return readNoteImagePending().length;
+  })().finally(() => { noteImageSweepInFlight = null; });
+  return noteImageSweepInFlight;
+}
+
 export async function uploadNoteImagesToDrive(
   patientId: string,
   entries: (NoteImageDriveEntry & { uri?: string })[],
 ): Promise<NoteImageDriveEntry[]> {
+  queueNoteImageUpload(patientId);
   if (!entries.length) return downloadNoteImagesFromDrive(patientId).catch(() => []);
   const prepared: NoteImageDriveEntry[] = [];
   let unreadable = 0;
@@ -3048,14 +3133,14 @@ export async function uploadNoteImagesToDrive(
         try { await ensureDriveFileInFolder(String(file.id), String(folder.id)); }
         catch { continue; }
       }
-      if (await verify()) return merged;
+      if (await verify()) { clearNoteImageUpload(patientId); return merged; }
       lastError = new Error("Note image upload could not be confirmed in Drive.");
     } catch (e) { lastError = e; }
   }
   try {
     await uploadContent(text, undefined, undefined, noteImagesFileName(patientId),
       { parents: [String(folder.id)], appProperties });
-    if (await verify()) return merged;
+    if (await verify()) { clearNoteImageUpload(patientId); return merged; }
     throw new Error("Note image upload could not be confirmed in Drive.");
   } catch (e) { throw lastError || e; }
 }

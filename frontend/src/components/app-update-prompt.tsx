@@ -46,9 +46,12 @@ export function AppUpdatePrompt() {
   useEffect(() => subscribeAppUpdate(setUpdate), []);
 
   useEffect(() => {
+    // Front on open (1.6.73): check ~1s after first paint, bypassing
+    // the 60s throttle once per launch. Before, prompt mounted at 12s
+    // + check at +8s, so no update notification showed on opening.
     const timer = setTimeout(() => {
-      void checkForAppUpdate(false);
-    }, 8000);
+      void checkForAppUpdate(false, { bypassThrottle: true });
+    }, 1000);
     const subscription = AppState.addEventListener("change", (next) => {
       if (next === "active") void checkForAppUpdate(false);
     });

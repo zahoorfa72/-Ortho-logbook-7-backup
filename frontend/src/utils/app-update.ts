@@ -108,7 +108,7 @@ async function clearLegacySnooze(): Promise<void> {
  * offline; a manual "Check for updates" always forces the full
  * check+download+restart and reports the real error text.
  */
-export async function checkForAppUpdate(manual = false): Promise<AppUpdateState> {
+export async function checkForAppUpdate(manual = false, options?: { bypassThrottle?: boolean }): Promise<AppUpdateState> {
   if (manual && checkInFlight) {
     // A manual tap must force a fresh check, never just return an
     // automatic check that may have been throttled or skipped.
@@ -133,7 +133,7 @@ export async function checkForAppUpdate(manual = false): Promise<AppUpdateState>
       setState(next);
       return next;
     }
-    if (!manual) {
+    if (!manual && !options?.bypassThrottle) {
       try {
         const last = Number(await AsyncStorage.getItem(LAST_CHECK_KEY));
         if (!shouldRunAutomaticUpdateCheck(

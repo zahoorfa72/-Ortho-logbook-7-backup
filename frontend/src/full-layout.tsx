@@ -343,7 +343,8 @@ export default function RootLayout({ onBootStage, progressive }: { onBootStage?:
       {deferredReady ? <LowStockAlertBootstrap /> : null}
       <ThemedStatusBar />
       {deferredReady ? <DeferredApprovalAlert /> : null}
-      {deferredReady ? <DeferredAppUpdatePrompt /> : null}
+      {/* Update notification front on open: not deferred 12s. Dynamic import keeps it off bundle load. */}
+      <DeferredAppUpdatePrompt />
       {deferredReady ? <PwaInstallBanner /> : null}
       <KeyboardAvoidingView
         style={{ flex: 1 }}
