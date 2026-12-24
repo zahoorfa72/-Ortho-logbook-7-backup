@@ -44,11 +44,33 @@ async function invokeEmail(body: {
 
 /** Send every pending/failed email job this device is responsible for.
  * Safe to call often; never shows a Google popup on app open. */
-export async function processEmailQueue(user: DeptUser): Promise<{ sent: number; pending: number }> {
-  if (draining) return { sent: 0, pending: 0 };
+export type EmailQueueStatus = {
+  sent: number; failed: number; pending: number;
+  last: { to: string; status: string; error: string; at: string; title: string }[];
+};
+/** Admin view: email success / fail / pending counts + last results. */
+export function emailQueueStatus(): EmailQueueStatus {
+  const out: EmailQueueStatus = { sent: 0, failed: 0, pending: 0, last: [] };
+  for (const record of listDeptRecords("notification")) {
+    const jobs: EmailJob[] = Array.isArray(record.payload.emailJobs) ? record.payload.emailJobs : [];
+    for (const job of jobs) {
+      if (job.status === "sent") out.sent += 1;
+      else if (job.status === "failed" || job.status === "setup_needed") out.failed += 1;
+      else out.pending += 1;
+      out.last.push({ to: job.email, status: job.status, error: String(job.lastError || ""),
+        at: String(job.sentAt || ""), title: record.title });
+    }
+  }
+  out.last = out.last.slice(-8).reverse();
+  return out;
+}
+
+export async function processEmailQueue(user: DeptUser, opts?: { manual?: boolean }): Promise<{ sent: number; pending: number; failed: number }> {
+  if (draining) return { sent: 0, pending: 0, failed: 0 };
   draining = true;
   let sent = 0;
   let pending = 0;
+  let failed = 0;
   try {
     const mine = user.email.trim().toLowerCase();
     const isAdmin = String(user.role || "").trim().toLowerCase() === "admin";
@@ -63,25 +85,29 @@ export async function processEmailQueue(user: DeptUser): Promise<{ sent: number;
       // an admin device only (clinic Gmail / low-stock setup there);
       // on a doctor device it stays pending for admin, never prompts.
       const sender = String(record.payload.senderEmail || "").toLowerCase();
-      const mineToSend = record.payload.systemReminder === true
-        ? isAdmin
-        : String(sender || record.createdByEmail || "").toLowerCase() === mine;
+      // Admin manual "Send pending emails now" sends every queued job
+      // from the clinic Gmail; automatic drain keeps sender-only rule
+      // so two phones never duplicate a review email.
+      const mineToSend = opts?.manual && isAdmin ? true
+        : record.payload.systemReminder === true
+          ? isAdmin
+          : String(sender || record.createdByEmail || "").toLowerCase() === mine;
       if (!mineToSend) { pending += jobs.filter((j) => j.status !== "sent").length; continue; }
       work.push({ record, jobs });
     }
-    if (!work.length) return { sent, pending };
+    if (!work.length) return { sent, pending, failed };
     // No Google connected on this device: leave every job pending
     // exactly as-is. Opening the app must never launch the Google
     // account chooser just to retry email.
     const connected = getConnectedGoogleAccount() || await restoreGoogleAccountSilently();
     if (!connected) {
-      return { sent, pending: pending + work.reduce((n, w) => n + w.jobs.filter((j) => j.status !== "sent").length, 0) };
+      return { sent, failed, pending: pending + work.reduce((n, w) => n + w.jobs.filter((j) => j.status !== "sent").length, 0) };
     }
     // Gmail permission not granted yet and consent was cancelled
     // recently: do not re-prompt on every open. The explicit
     // "Send test email to me" tap (admin) grants it once.
-    if (!hasGmailSendScopeGranted() && await gmailConsentDeclinedRecently()) {
-      return { sent, pending: pending + work.reduce((n, w) => n + w.jobs.filter((j) => j.status !== "sent").length, 0) };
+    if (!opts?.manual && !hasGmailSendScopeGranted() && await gmailConsentDeclinedRecently()) {
+      return { sent, failed, pending: pending + work.reduce((n, w) => n + w.jobs.filter((j) => j.status !== "sent").length, 0) };
     }
     for (const { record, jobs } of work) {
       const ctx = record.payload.emailContext || {};
@@ -103,7 +129,7 @@ export async function processEmailQueue(user: DeptUser): Promise<{ sent: number;
           subject: email.subject, text: email.text,
         });
         const updated = applyEmailAttempt(job, { ...result, at: new Date().toISOString() });
-        if (updated.status === "sent") sent += 1; else pending += 1;
+        if (updated.status === "sent") sent += 1; else { pending += 1; failed += 1; }
         nextJobs.push(updated);
       }
       updateDeptRecordPayload(record.id, { ...record.payload, emailJobs: nextJobs }, user);
@@ -111,7 +137,7 @@ export async function processEmailQueue(user: DeptUser): Promise<{ sent: number;
   } finally {
     draining = false;
   }
-  return { sent, pending };
+  return { sent, pending, failed };
 }
 
 /** Admin test email to own login email, sent via the same Gmail API
