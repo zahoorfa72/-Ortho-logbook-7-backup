@@ -17,3 +17,12 @@ test("admin manual undone email button creates and sends to doctors",()=>{
  assert.match(store,/audience: \{ type: "all_doctors" \}/);
  assert.match(store,/manualUndoneEmail: true/);
 });
+test("Google Android persists and web defaults operation typing",()=>{
+ const drive=read("frontend/src/utils/storage/google-drive.ts");
+ assert.match(drive,/ortho_drive_account_email_backup/);
+ assert.match(drive,/hasPreviousSignIn/);
+ assert.match(drive,/webClientId/);
+ const pf=read("frontend/app/patient-file.tsx");
+ assert.match(pf,/category === "general" \? "operation"/);
+ assert.match(pf,/if \(m === "type"\) \{ basePenRef\.current = flushed; setTypeStyle\("letters"\); \}/);
+});

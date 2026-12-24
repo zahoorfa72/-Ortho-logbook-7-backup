@@ -657,7 +657,7 @@ function LinedNotePages({ patient, pages: allPages, category, user, onChanged, n
   // filters strictly: Operation shows ONLY operation pages/images.
   // Default note side = Operation Note (user rule, web + Android).
   // All notes chip still shows every category combined.
-  const [selectedCategory, setSelectedCategory] = useState<NoteCategory | null>(category ?? "operation");
+  const [selectedCategory, setSelectedCategory] = useState<NoteCategory | null>(!category || category === "general" ? "operation" : category);
   const pages = filterNotePagesByCategory(allPages, selectedCategory) as DeptRecord[];
   const [pageIndex, setPageIndex] = useState(0);
   const [pageWidth, setPageWidth] = useState(320);
@@ -748,7 +748,7 @@ function LinedNotePages({ patient, pages: allPages, category, user, onChanged, n
         ))}
         {creating && (
           <View key={`new-note-page-${selectedCategory}`} style={{ width: pageWidth }}>
-            <LinedNotePage patient={patient} page={null} defaultCategory={selectedCategory || "operation"} user={user} width={pageWidth}
+            <LinedNotePage patient={patient} page={null} defaultCategory={!selectedCategory || selectedCategory === "general" ? "operation" : selectedCategory} user={user} width={pageWidth}
               images={[]} onWritingChange={setWriting}
               onChanged={afterSaveNew}
               onZoom={(images: string[], index: number) => setViewer({ images, index })} />
@@ -892,7 +892,7 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
     }
     penRef.current = next; setPen(next);
   };
-  const openFull = (m: "read" | "pen" | "type" | "eraser") => { const flushed = flushHandwritingAdjust(); if (m === "type") basePenRef.current = flushed; setMode(m); setFullOpen(true); if (m === "type") [80, 300].forEach((ms) => setTimeout(() => typeInputRef.current?.focus(), ms)); };
+  const openFull = (m: "read" | "pen" | "type" | "eraser") => { const flushed = flushHandwritingAdjust(); if (m === "type") { basePenRef.current = flushed; setTypeStyle("letters"); } setMode(m); setFullOpen(true); if (m === "type") [80, 300].forEach((ms) => setTimeout(() => typeInputRef.current?.focus(), ms)); };
   // Default is Only type letters: opening a new/blank page needs no
   // selection, tap a line and type there. A saved handwriting page keeps
   // its saved style so its strokes/text are not duplicated or lost.
