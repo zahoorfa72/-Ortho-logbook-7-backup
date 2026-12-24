@@ -226,6 +226,36 @@ export async function checkForAppUpdate(manual = false, options?: { bypassThrott
   }
 }
 
+/**
+ * Background update sync (1.6.77): check + download only, never reload
+ * while the user is away. The pending bundle installs on next open /
+ * foreground through the normal ready path. Respects Automatic updates.
+ */
+export async function downloadAppUpdateInBackground(): Promise<AppUpdateState> {
+  if (Platform.OS === "web" || !isAppUpdateConfigured()) return state;
+  if (!(await getAutomaticUpdatesEnabled())) return state;
+  if (checkInFlight || downloadInFlight) return state;
+  try {
+    const result = await Updates.checkForUpdateAsync();
+    await AsyncStorage.setItem(LAST_CHECK_KEY, String(Date.now())).catch(() => undefined);
+    if (!result.isAvailable) return state;
+    const manifest: any = (result as any).manifest;
+    const availableId = manifest?.id ? String(manifest.id) : "available";
+    if (availableId === runningUpdateId()) return state;
+    setState({ phase: "downloading", availableUpdateId: availableId, message: null });
+    const fetched = await Updates.fetchUpdateAsync();
+    const fetchedManifest: any = (fetched as any).manifest;
+    const fetchedId = fetchedManifest?.id ? String(fetchedManifest.id) : availableId;
+    if (fetchedId && fetchedId !== runningUpdateId()) {
+      setState({ phase: "ready", availableUpdateId: fetchedId,
+        message: "Update downloaded in background. Installing now — the app will restart by itself." });
+    }
+  } catch (error) {
+    console.warn("[app-update] background download deferred:", error);
+  }
+  return state;
+}
+
 /** Manual download tap (prompt "Update now" / "Try again"): forces the
  * full download + restart, with the real error text on failure. */
 export async function downloadAppUpdate(): Promise<AppUpdateState> {

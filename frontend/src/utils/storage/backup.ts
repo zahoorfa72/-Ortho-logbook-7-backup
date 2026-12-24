@@ -1041,7 +1041,7 @@ async function createBackupData(filter: BackupFilter = { type: "all" }, onProgre
   // Recovery codes are plaintext secrets and are included only in encrypted phone exports.
   users:include("users") ? db.getAllSync<any>(includeSensitiveSettings
     ? "SELECT * FROM users ORDER BY created_at ASC"
-    : "SELECT id,email,name,password_hash,role,can_edit_patients,full_app_access,disabled,created_at FROM users ORDER BY created_at ASC") : [],
+    : "SELECT id,email,name,phone,designation,qualification,profile_updated_at,password_hash,role,can_edit_patients,full_app_access,disabled,created_at FROM users ORDER BY created_at ASC") : [],
   patientHistory:embeddedHistory,
   intelligenceRecords:include("intelligenceRecords") ? await (async()=>{
     const f=whereForFilter(filter,"event_date");
@@ -1999,7 +1999,7 @@ withSyncTrackingSuppressed(() => db.withTransactionSync(()=>{
     const email=baseEmail && !usedUserEmails.has(baseEmail) ? baseEmail : ("restored-"+Crypto.randomUUID().slice(0,12)+"@local.invalid");
     usedUserEmails.add(email);
     const role=["admin","doctor","staff"].includes(String(u.role)) ? String(u.role) : "doctor";
-    db.runSync("INSERT INTO users (id,email,name,password_hash,recovery_code,role,can_edit_patients,full_app_access,disabled,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",[restoredUserId,email,restoreText(u.name,"User"),restoreText(u.password_hash),restoreText(u.recovery_code)||null,role,restoreReal(u.can_edit_patients,1,0)>0?1:0,restoreReal(u.full_app_access,0,0)>0?1:0,restoreReal(u.disabled,0,0)>0?1:0,restoreText(u.created_at,new Date().toISOString())]);
+    db.runSync("INSERT INTO users (id,email,name,phone,designation,qualification,profile_updated_at,password_hash,recovery_code,role,can_edit_patients,full_app_access,disabled,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",[restoredUserId,email,restoreText(u.name,"User"),restoreText(u.phone)||null,restoreText(u.designation)||null,restoreText(u.qualification)||null,restoreText(u.profile_updated_at)||null,restoreText(u.password_hash),restoreText(u.recovery_code)||null,role,restoreReal(u.can_edit_patients,1,0)>0?1:0,restoreReal(u.full_app_access,0,0)>0?1:0,restoreReal(u.disabled,0,0)>0?1:0,restoreText(u.created_at,new Date().toISOString())]);
   }
   
   const allowedIntelligenceKinds = new Set(["body_map","xray","implant_passport","digital_twin","xray_review","rehab","surgery_checklist","clinical_note","follow_up"]);
@@ -2346,7 +2346,7 @@ export async function mergeBackup(backup: BackupData) {
   for (const u of backup.users) {
    const existing = db.getFirstSync<any>("SELECT id FROM users WHERE email=? LIMIT 1", [u.email]);
    if (existing) continue;
-   db.runSync("INSERT INTO users (id,email,name,password_hash,recovery_code,role,can_edit_patients,full_app_access,disabled,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)", [u.id, u.email, u.name, u.password_hash, u.recovery_code||null, u.role||"doctor", Number(u.can_edit_patients??1), Number(u.full_app_access??0), Number(u.disabled??0), u.created_at]);
+   db.runSync("INSERT INTO users (id,email,name,phone,designation,qualification,profile_updated_at,password_hash,recovery_code,role,can_edit_patients,full_app_access,disabled,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)", [u.id, u.email, u.name, u.phone||null, u.designation||null, u.qualification||null, u.profile_updated_at||null, u.password_hash, u.recovery_code||null, u.role||"doctor", Number(u.can_edit_patients??1), Number(u.full_app_access??0), Number(u.disabled??0), u.created_at]);
    stats.users++;
   }
   

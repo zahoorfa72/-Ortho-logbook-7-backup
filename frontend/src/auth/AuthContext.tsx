@@ -4,10 +4,11 @@ import * as Crypto from "expo-crypto";
 import { queryClient } from "@/src/query-client";
 import { storage } from "@/src/utils/storage";
 import { db, initializeDatabase, addDatabaseChangeListener } from "@/src/db/database";
-import { linkOrthoLocalAccountToCloud, resumeOrthoCloudSession, signInOrthoCloudUser, logoutOrthoCloudSession } from "@/src/auth/supabase-auth";
+import { linkOrthoLocalAccountToCloud, resumeOrthoCloudSession, signInOrthoCloudUser, logoutOrthoCloudSession, syncOrthoProfileMetadata } from "@/src/auth/supabase-auth";
 import { supabase, ORTHO_SUPABASE_CONFIGURED } from "@/src/lib/supabase";
 
-export type User = { id: string; email: string; name: string; role: "admin" | "doctor" | "staff"; canEditPatients: boolean; fullAppAccess: boolean };
+export type User = { id: string; email: string; name: string; phone: string; designation: string; qualification: string; profileUpdatedAt: string; role: "admin" | "doctor" | "staff"; canEditPatients: boolean; fullAppAccess: boolean };
+export type ProfileInput = { name: string; phone: string; designation: string; qualification: string };
 type AuthState = {
   user: User | null; initializing: boolean;
   login: (email: string, password: string) => Promise<void>;
@@ -19,6 +20,7 @@ type AuthState = {
   sendPasswordResetOtp: (email: string) => Promise<void>;
   resetPasswordWithOtp: (email: string, token: string, newPassword: string) => Promise<void>;
   changePassword: (currentPassword: string, newPassword: string) => Promise<void>;
+  updateProfile: (profile: ProfileInput) => Promise<User>;
   logout: () => Promise<void>;
 };
 const AuthContext = createContext<AuthState | undefined>(undefined);
@@ -34,20 +36,26 @@ function isNetworkFailure(error: unknown): boolean {
 }
 const toUser = (r: any): User => ({
   id: r.id, email: r.email, name: r.name,
+  phone: String(r.phone || ""), designation: String(r.designation || ""),
+  qualification: String(r.qualification || ""), profileUpdatedAt: String(r.profile_updated_at || ""),
   role: (r.role || "doctor") as User["role"],
   canEditPatients: Number(r.can_edit_patients ?? 1) === 1,
   fullAppAccess: r.role === "admin" || Number(r.full_app_access ?? 0) === 1,
 });
 function getUserById(userId: string) {
   const row = db.getFirstSync<any>(
-    "SELECT id,email,name,role,can_edit_patients,full_app_access FROM users WHERE id=? AND disabled=0 LIMIT 1",
+    `SELECT ${USER_COLUMNS} FROM users WHERE id=? AND disabled=0 LIMIT 1`,
     [userId],
   );
   return row ? toUser(row) : null;
 }
 function ensureFullAppAccessColumn() {
   try { db.execSync("ALTER TABLE users ADD COLUMN full_app_access INTEGER NOT NULL DEFAULT 0"); } catch {}
+  for (const column of ["phone", "designation", "qualification", "profile_updated_at"]) {
+    try { db.execSync(`ALTER TABLE users ADD COLUMN ${column} TEXT`); } catch {}
+  }
 }
+const USER_COLUMNS = "id,email,name,phone,designation,qualification,profile_updated_at,role,can_edit_patients,full_app_access";
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
@@ -73,7 +81,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             // reconnection is best-effort and must never compete with local startup.
             InteractionManager.runAfterInteractions(() => {
               void resumeOrthoCloudSession({ email: restored.email, name: restored.name, role: restored.role }).then(() => {
-                const refreshed = db.getFirstSync<any>("SELECT id,email,name,password_hash,role,can_edit_patients,full_app_access FROM users WHERE id=? AND disabled=0 LIMIT 1", [restored.id]);
+                const refreshed = db.getFirstSync<any>(`SELECT ${USER_COLUMNS},password_hash FROM users WHERE id=? AND disabled=0 LIMIT 1`, [restored.id]);
                 if (refreshed) setUser(toUser(refreshed));
               }).catch((error) => {
                 console.warn("[auth] cloud resume callback deferred; local account remains active:", error);
@@ -96,12 +104,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const refreshLocalPermissions = () => {
       try {
         const refreshed = db.getFirstSync<any>(
-          "SELECT id,email,name,password_hash,role,can_edit_patients,full_app_access FROM users WHERE id=? AND disabled=0 LIMIT 1",
+          `SELECT ${USER_COLUMNS},password_hash FROM users WHERE id=? AND disabled=0 LIMIT 1`,
           [user.id],
         );
         if (!refreshed) return;
         const next = toUser(refreshed);
         if (
+          next.name !== user.name || next.phone !== user.phone ||
+          next.designation !== user.designation || next.qualification !== user.qualification ||
           next.role !== user.role ||
           next.canEditPatients !== user.canEditPatients ||
           Boolean(next.fullAppAccess) !== Boolean(user.fullAppAccess)
@@ -118,7 +128,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       refreshLocalPermissions();
     });
     return () => subscription.remove();
-  }, [user?.id, user?.role, user?.canEditPatients, user?.fullAppAccess]);
+  }, [user?.id, user?.name, user?.phone, user?.designation, user?.qualification, user?.role, user?.canEditPatients, user?.fullAppAccess]);
 
   const signup = async (name: string, email: string, password: string): Promise<string> => {
     const cleanName = name.trim();
@@ -212,7 +222,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       [userId, cleanEmail, cleanName, salt + ":" + passwordHash, null, "admin", 1, 1, 0, new Date().toISOString()],
     );
     await storage.secureSet(CURRENT_USER_KEY, userId);
-    const u: User = { id: userId, email: cleanEmail, name: cleanName, role: "admin", canEditPatients: true, fullAppAccess: true };
+    const u: User = { id: userId, email: cleanEmail, name: cleanName, phone: "", designation: "", qualification: "", profileUpdatedAt: "", role: "admin", canEditPatients: true, fullAppAccess: true };
     setUser(u);
     await linkOrthoLocalAccountToCloud({ email: cleanEmail, name: cleanName, role: "admin" }, password);
   };
@@ -248,7 +258,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     initializeDatabase();
     ensureFullAppAccessColumn();
     const cleanEmail = email.trim().toLowerCase();
-    const r=db.getFirstSync<any>("SELECT id,email,name,password_hash,role,can_edit_patients,full_app_access,disabled FROM users WHERE email=? LIMIT 1",[cleanEmail]);
+    const r=db.getFirstSync<any>(`SELECT ${USER_COLUMNS},password_hash,disabled FROM users WHERE email=? LIMIT 1`,[cleanEmail]);
     if (r && Number(r.disabled) === 1) throw new Error("This account is disabled. Contact your administrator.");
     if (!r) {
       // A staff account may be logging in on a phone that has never stored its
@@ -266,12 +276,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const salt = id();
       const hash = await hashPassword(password, salt);
       db.runSync(
-        "INSERT INTO users (id,email,name,password_hash,recovery_code,role,can_edit_patients,disabled,created_at,full_app_access) VALUES (?,?,?,?,?,?,?,?,?,?)",
-        [cloud.id, cloud.email, cloud.name, salt + ":" + hash, null, cloud.role, cloud.canEditPatients ? 1 : 0, 0, new Date().toISOString(), cloud.fullAppAccess ? 1 : 0],
+        "INSERT INTO users (id,email,name,phone,designation,qualification,profile_updated_at,password_hash,recovery_code,role,can_edit_patients,disabled,created_at,full_app_access) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        [cloud.id, cloud.email, cloud.name, cloud.phone || null, cloud.designation || null, cloud.qualification || null, cloud.profileUpdatedAt || null, salt + ":" + hash, null, cloud.role, cloud.canEditPatients ? 1 : 0, 0, new Date().toISOString(), cloud.fullAppAccess ? 1 : 0],
       );
       const u: User = {
-        id: cloud.id, email: cloud.email, name: cloud.name, role: cloud.role,
-        canEditPatients: cloud.canEditPatients, fullAppAccess: cloud.fullAppAccess,
+        id: cloud.id, email: cloud.email, name: cloud.name,
+        phone: cloud.phone || "", designation: cloud.designation || "",
+        qualification: cloud.qualification || "", profileUpdatedAt: cloud.profileUpdatedAt || "",
+        role: cloud.role, canEditPatients: cloud.canEditPatients, fullAppAccess: cloud.fullAppAccess,
       };
       await storage.secureSet(CURRENT_USER_KEY, u.id);
       setUser(u);
@@ -294,13 +306,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           [salt + ":" + newHash, cloud.role, cloud.canEditPatients ? 1 : 0, cloud.fullAppAccess ? 1 : 0, r.id],
         );
         const u: User = {
-          id: r.id, email: cloud.email, name: cloud.name, role: cloud.role,
-          canEditPatients: cloud.canEditPatients, fullAppAccess: cloud.fullAppAccess,
+          id: r.id, email: cloud.email, name: cloud.name,
+          phone: cloud.phone || String(r.phone || ""), designation: cloud.designation || String(r.designation || ""),
+          qualification: cloud.qualification || String(r.qualification || ""),
+          profileUpdatedAt: cloud.profileUpdatedAt || String(r.profile_updated_at || ""),
+          role: cloud.role, canEditPatients: cloud.canEditPatients, fullAppAccess: cloud.fullAppAccess,
         };
         await storage.secureSet(CURRENT_USER_KEY, u.id);
         setUser(u);
         void resumeOrthoCloudSession({ email: u.email, name: u.name, role: u.role }).then(() => {
-          const refreshed = db.getFirstSync<any>("SELECT id,email,name,password_hash,role,can_edit_patients,full_app_access FROM users WHERE id=? AND disabled=0 LIMIT 1", [u.id]);
+          const refreshed = db.getFirstSync<any>(`SELECT ${USER_COLUMNS},password_hash FROM users WHERE id=? AND disabled=0 LIMIT 1`, [u.id]);
           if (refreshed) setUser(toUser(refreshed));
         });
         return;
@@ -316,7 +331,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     // device and provisions/loads its workspace; failed network attempts retry
     // on the next sign-in without changing local records.
     void linkOrthoLocalAccountToCloud({ email: u.email, name: u.name, role: u.role }, password).then(() => {
-      const refreshed = db.getFirstSync<any>("SELECT id,email,name,password_hash,role,can_edit_patients,full_app_access FROM users WHERE id=? AND disabled=0 LIMIT 1", [u.id]);
+      const refreshed = db.getFirstSync<any>(`SELECT ${USER_COLUMNS},password_hash FROM users WHERE id=? AND disabled=0 LIMIT 1`, [u.id]);
       if (refreshed) setUser(toUser(refreshed));
     }).catch((error) => {
       // Cloud authentication is best-effort after a valid local login.
@@ -367,7 +382,39 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     db.runSync("UPDATE users SET password_hash=? WHERE id=?", [salt + ":" + newHash, r.id]);
   };
 
+  const updateProfile = async (profile: ProfileInput): Promise<User> => {
+    if (!user) throw new Error("Sign in first, then update your profile.");
+    const clean = {
+      name: profile.name.trim().replace(/\s+/g, " "),
+      phone: profile.phone.trim(),
+      designation: profile.designation.trim().replace(/\s+/g, " "),
+      qualification: profile.qualification.trim().replace(/\s+/g, " "),
+    };
+    if (clean.name.length < 2) throw new Error("Enter your full name.");
+    if (clean.name.length > 80) throw new Error("Name is too long.");
+    if (clean.phone && !/^[+()\d][\d ()-]{6,19}$/.test(clean.phone)) throw new Error("Enter a correct phone / WhatsApp number, or leave it blank.");
+    if (clean.designation.length > 80 || clean.qualification.length > 120) throw new Error("Designation or qualification is too long.");
+    initializeDatabase(); ensureFullAppAccessColumn();
+    const updatedAt = new Date().toISOString();
+    db.runSync(
+      "UPDATE users SET name=?,phone=?,designation=?,qualification=?,profile_updated_at=? WHERE id=? AND disabled=0",
+      [clean.name, clean.phone || null, clean.designation || null, clean.qualification || null, updatedAt, user.id],
+    );
+    const next: User = { ...user, ...clean, profileUpdatedAt: updatedAt };
+    setUser(next);
+    // Local save is immediate/offline. Cloud metadata carries the same
+    // profile to web/Android; a network failure retries on cloud resume
+    // because profile_updated_at remains newer than the cloud copy.
+    void syncOrthoProfileMetadata(next.email).catch((error) => {
+      console.warn("[auth] profile cloud sync deferred; local profile saved:", error);
+    });
+    void import("@/src/utils/storage/drive-auto-backup")
+      .then((m) => m.triggerAutomaticDriveBackup("users"))
+      .catch(() => undefined);
+    return next;
+  };
+
   const logout = async () => { await logoutOrthoCloudSession(); await storage.secureRemove(CURRENT_USER_KEY); setUser(null); queryClient.clear(); };
-  return <AuthContext.Provider value={{user,initializing,login,signup,checkAdminSignupApproval,sendSignupOtp,resendSignupOtp,verifySignupOtp,sendPasswordResetOtp,resetPasswordWithOtp,changePassword,logout}}>{children}</AuthContext.Provider>;
+  return <AuthContext.Provider value={{user,initializing,login,signup,checkAdminSignupApproval,sendSignupOtp,resendSignupOtp,verifySignupOtp,sendPasswordResetOtp,resetPasswordWithOtp,changePassword,updateProfile,logout}}>{children}</AuthContext.Provider>;
 }
 export function useAuth(){ const ctx=useContext(AuthContext); if(!ctx) throw new Error("useAuth must be used within AuthProvider"); return ctx; }

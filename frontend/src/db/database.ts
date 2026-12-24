@@ -278,6 +278,10 @@ export function initializeDatabase(options?: { skipInventoryReset?: boolean }) {
     addColumn("users", "role", "TEXT NOT NULL DEFAULT 'doctor'");
     addColumn("users", "can_edit_patients", "INTEGER NOT NULL DEFAULT 1");
     addColumn("users", "disabled", "INTEGER NOT NULL DEFAULT 0");
+    addColumn("users", "phone", "TEXT");
+    addColumn("users", "designation", "TEXT");
+    addColumn("users", "qualification", "TEXT");
+    addColumn("users", "profile_updated_at", "TEXT");
     // Added-by name backfill: the patient card resolves the creator's name
     // from the local users table, but a staff member's account row does not
     // exist on the admin's phone (users never sync through Supabase), so a

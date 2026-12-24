@@ -1329,7 +1329,7 @@ export const api = {
       await requireAdmin();
       return db
         .getAllSync<any>(
-          "SELECT id,email,name,role,can_edit_patients,disabled,recovery_code,created_at FROM users ORDER BY name COLLATE NOCASE",
+          "SELECT id,email,name,phone,designation,qualification,role,can_edit_patients,disabled,recovery_code,created_at FROM users ORDER BY name COLLATE NOCASE",
         )
         .map((u) => ({
           ...u,

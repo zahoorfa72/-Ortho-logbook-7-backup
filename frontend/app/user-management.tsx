@@ -575,6 +575,7 @@ export default function UserManagement() {
               <View style={{ flex: 1 }}>
                 <Text style={styles.name} numberOfLines={1}>{(() => { const cloudName = cloudMembersQuery.data?.find((member) => member.email.toLowerCase() === u.email.toLowerCase())?.display_name; return cloudName && cloudName.toLowerCase() !== u.email.toLowerCase() ? cloudName : (u.name && u.name.toLowerCase() !== u.email.toLowerCase() ? u.name : u.email); })()}</Text>
                 <Text style={styles.meta} numberOfLines={1}>{u.email}</Text>
+                {((u as any).designation || (u as any).qualification || (u as any).phone) ? <Text style={styles.meta} numberOfLines={1}>{[(u as any).designation, (u as any).qualification, (u as any).phone].filter(Boolean).join(" · ")}</Text> : null}
                 <View style={styles.badges}>
                   <View style={[styles.badge, { backgroundColor: colors.brandTertiary }]}>
                     <Text style={[styles.badgeText, { color: colors.onBrandTertiary }]}>{u.role}</Text>

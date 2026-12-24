@@ -35,7 +35,7 @@ export default function SettingsScreen() {
   const styles = useStyles();
   const { colors, branding, scheme, themePreference, setThemePreference } = useTheme();
   const insets = useSafeAreaInsets();
-  const { user, changePassword } = useAuth();
+  const { user, changePassword, updateProfile } = useAuth();
   const toast = useToast();
   const [pinSet, setPinSet] = useState(false);
   const [labOcrEnabled, setLabOcrEnabled] = useState(false);
@@ -49,6 +49,47 @@ export default function SettingsScreen() {
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [passwordBusy, setPasswordBusy] = useState(false);
+  const [profileName, setProfileName] = useState("");
+  const [profilePhone, setProfilePhone] = useState("");
+  const [profileDesignation, setProfileDesignation] = useState("");
+  const [profileQualification, setProfileQualification] = useState("");
+  const [profileBusy, setProfileBusy] = useState(false);
+  useEffect(() => {
+    setProfileName(user?.name || "");
+    setProfilePhone(user?.phone || "");
+    setProfileDesignation(user?.designation || "");
+    setProfileQualification(user?.qualification || "");
+  }, [user?.id, user?.name, user?.phone, user?.designation, user?.qualification]);
+  const onSaveProfile = async () => {
+    if (profileBusy) return;
+    setProfileBusy(true);
+    try {
+      const saved = await updateProfile({
+        name: profileName, phone: profilePhone,
+        designation: profileDesignation, qualification: profileQualification,
+      });
+      setProfileName(saved.name); setProfilePhone(saved.phone);
+      setProfileDesignation(saved.designation); setProfileQualification(saved.qualification);
+      toast("Profile saved. Same profile on web and Android after sync.", "success");
+    } catch (e: any) {
+      toast(e?.message || "Profile save failed.", "error");
+    } finally { setProfileBusy(false); }
+  };
+  const profileCard = (
+    <View style={[styles.row, { marginBottom: spacing.md, alignItems: "stretch" }]} testID="settings-profile">
+      <View style={{ flex: 1 }}>
+        <Text style={styles.rowLabel}>Profile setup</Text>
+        <Text style={[styles.rowSub, { marginBottom: spacing.md }]}>
+          {user?.email || ""} · {user?.role === "admin" ? "Admin" : user?.role === "doctor" ? "Doctor" : "Staff"} · Email and role cannot be changed here.
+        </Text>
+        <Field label="Full name" testID="settings-profile-name" value={profileName} onChangeText={setProfileName} placeholder="e.g. Dr. Rizwan" autoCapitalize="words" />
+        <Field label="Phone / WhatsApp" testID="settings-profile-phone" value={profilePhone} onChangeText={setProfilePhone} placeholder="e.g. 03xx-xxxxxxx" keyboardType="phone-pad" autoCapitalize="none" />
+        <Field label="Designation" testID="settings-profile-designation" value={profileDesignation} onChangeText={setProfileDesignation} placeholder="e.g. Consultant Orthopaedic Surgeon" autoCapitalize="words" />
+        <Field label="Qualification" testID="settings-profile-qualification" value={profileQualification} onChangeText={setProfileQualification} placeholder="e.g. MBBS, MS Orthopaedics" autoCapitalize="words" />
+        <PrimaryButton title="Save profile" testID="settings-profile-save" onPress={() => void onSaveProfile()} loading={profileBusy} />
+      </View>
+    </View>
+  );
   const onChangePassword = async () => {
     if (passwordBusy) return;
     if (!currentPassword || !newPassword) { toast("Enter existing password and new password.", "error"); return; }
@@ -275,6 +316,7 @@ export default function SettingsScreen() {
           <Text style={[styles.rowSub, { marginBottom: spacing.md }]}>
             {user?.name || "User"} · {user?.role === "doctor" ? "Doctor" : "Staff"} settings for this phone
           </Text>
+          {profileCard}
           {appearanceCard}
           {automaticUpdatesRow}
           {updateRow}
@@ -318,6 +360,7 @@ export default function SettingsScreen() {
         <View style={styles.headerBtn} />
       </View>
       <ScrollView contentContainerStyle={{ padding: spacing.lg, paddingBottom: insets.bottom + spacing.xxl }}>
+        {profileCard}
         {appearanceCard}
         <View style={[styles.row, { marginBottom: spacing.md }]}>
           <View style={{ flex: 1 }}>
