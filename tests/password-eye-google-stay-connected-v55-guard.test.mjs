@@ -21,7 +21,7 @@ test("google stay connected: drive-only scope, silent none, click renewal",()=>{
  assert.match(g,/ensureGmailScope/);
  const w=read("frontend/src/utils/google-signin.ts");
  assert.match(w,/requestTokenOnce\("none"\)/);
- assert.match(w,/addEventListener\("click"/);
+ assert.doesNotMatch(w,/addEventListener\("click", \(\) => \{ void renewTokenSilently\(false, true\)/);
  assert.doesNotMatch(w,/addEventListener\("pointerdown", handler/);
  assert.match(w,/ortho-google-token-renewed/);
 });

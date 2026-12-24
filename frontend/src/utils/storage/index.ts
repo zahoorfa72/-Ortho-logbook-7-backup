@@ -108,7 +108,9 @@ export class Storage extends StorageBase {
     fallback: Fallback,
   ): Promise<Fallback | null> {
     try {
-      const raw = await SecureStore.getItemAsync(key);
+      // SecureStore rejects keys outside [\w.-] (e.g. scoped keys with
+      // ":"); sanitize instead of silently losing the saved value.
+      const raw = await SecureStore.getItemAsync(key.replace(/[^\w.-]/g, "_"));
       return this.retrieve(raw, fallback);
     } catch (e) {
       this.warn("secureGet", key, e);
@@ -122,9 +124,10 @@ export class Storage extends StorageBase {
   ): Promise<boolean> {
     try {
       const serialized = JSON.stringify(value);
-      const previous = await SecureStore.getItemAsync(key);
+      const safeKey = key.replace(/[^\w.-]/g, "_");
+      const previous = await SecureStore.getItemAsync(safeKey);
       if (previous === serialized) return true;
-      await SecureStore.setItemAsync(key, serialized);
+      await SecureStore.setItemAsync(safeKey, serialized);
       if (shouldBackupSecureSettingChange(key)) {
         void import("./drive-auto-backup").then((m) => m.triggerAutomaticDriveBackup("appSettings")).catch(() => undefined);
       }
@@ -137,9 +140,10 @@ export class Storage extends StorageBase {
 
   async secureRemove(key: string): Promise<boolean> {
     try {
-      const previous = await SecureStore.getItemAsync(key);
+      const safeKey = key.replace(/[^\w.-]/g, "_");
+      const previous = await SecureStore.getItemAsync(safeKey);
       if (previous === null) return true;
-      await SecureStore.deleteItemAsync(key);
+      await SecureStore.deleteItemAsync(safeKey);
       if (shouldBackupSecureSettingChange(key)) {
         void import("./drive-auto-backup").then((m) => m.triggerAutomaticDriveBackup("appSettings")).catch(() => undefined);
       }
