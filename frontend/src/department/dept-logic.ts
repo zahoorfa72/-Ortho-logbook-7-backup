@@ -1309,6 +1309,16 @@ export type PendingNoteSettings = {
   emailHourPkt: number;
   emailMinAgeDays: number;
   emailPatientLimit: number;
+  /** Mobile notification bar (1.6.84): automatic undone operation
+   * note alerts twice daily at admin hours (Pakistan time, default
+   * 1pm + 8pm), admin-editable caption with {doctor} {count}
+   * {patients} placeholders. Admin manual send anytime uses the
+   * same caption unless changed for that send. */
+  mobileBarEnabled: boolean;
+  mobileBarHour1: number;
+  mobileBarHour2: number;
+  mobileBarTitle: string;
+  mobileBarCaption: string;
   /** MULTIPLE specialties per note type (1.6.82): admin ticks several,
    * e.g. Operation Note -> Orthopaedic + General Physician; pending
    * notes reach doctors of ANY ticked specialty. */
@@ -1332,6 +1342,11 @@ export const DEFAULT_PENDING_NOTE_SETTINGS: PendingNoteSettings = {
   emailHourPkt: 21,
   emailMinAgeDays: 2,
   emailPatientLimit: 0,
+  mobileBarEnabled: true,
+  mobileBarHour1: 13,
+  mobileBarHour2: 20,
+  mobileBarTitle: "Operation notes pending",
+  mobileBarCaption: "Dr {doctor}, {count} operation note(s) are undone: {patients}. Tap to complete.",
   mapping: {
     operation: ["orthopaedic"],
     preop: ["orthopaedic"],
@@ -1380,8 +1395,58 @@ export function normalizePendingNoteSettings(raw: any): PendingNoteSettings {
     allowShift: bool(r.allowShift, d.allowShift),
     snoozeHours: clamp(r.snoozeHours, d.snoozeHours, 1, 72),
     ...normalizeUndoneEmailSettings(r),
+    mobileBarEnabled: bool(r.mobileBarEnabled, d.mobileBarEnabled),
+    mobileBarHour1: clamp(r.mobileBarHour1, d.mobileBarHour1, 0, 23),
+    mobileBarHour2: clamp(r.mobileBarHour2, d.mobileBarHour2, 0, 23),
+    mobileBarTitle: String(r.mobileBarTitle || "").trim().slice(0, 80) || d.mobileBarTitle,
+    mobileBarCaption: String(r.mobileBarCaption || "").trim().slice(0, 300) || d.mobileBarCaption,
     mapping,
   };
+}
+
+/** Render admin caption placeholders for one doctor. */
+export function renderMobileBarCaption(
+  template: string,
+  input: { doctor: string; count: number; patients: string[] },
+): string {
+  const patients = input.patients.filter(Boolean).slice(0, 5).join(", ")
+    + (input.patients.length > 5 ? ` +${input.patients.length - 5} more` : "");
+  return String(template || "")
+    .replace(/\{doctor\}/gi, input.doctor || "Doctor")
+    .replace(/\{count\}/gi, String(input.count))
+    .replace(/\{patients\}/gi, patients || "—")
+    .trim();
+}
+
+/** Pakistan-time (UTC+5) parts for mobile-bar scheduling. */
+export function pktParts(now: Date): { day: string; hour: number; minute: number } {
+  const pkt = new Date(now.getTime() + 5 * 3600_000);
+  return {
+    day: pkt.toISOString().slice(0, 10),
+    hour: pkt.getUTCHours(),
+    minute: pkt.getUTCMinutes(),
+  };
+}
+
+/** Which automatic slot (if any) is due in this PKT hour. Twice daily
+ * only: the two admin hours; every other hour = no alert. */
+export function mobileBarSlotDue(
+  settings: Pick<PendingNoteSettings, "mobileBarEnabled" | "mobileBarHour1" | "mobileBarHour2">,
+  now: Date,
+): string | null {
+  if (!settings.mobileBarEnabled) return null;
+  const { day, hour } = pktParts(now);
+  if (hour === settings.mobileBarHour1) return `${day}@${settings.mobileBarHour1}`;
+  if (hour === settings.mobileBarHour2) return `${day}@${settings.mobileBarHour2}`;
+  return null;
+}
+
+/** Next UTC instant for a PKT hour (today if still ahead, else tomorrow). */
+export function nextPktHourInstant(hourPkt: number, now: Date): Date {
+  const pkt = new Date(now.getTime() + 5 * 3600_000);
+  const target = Date.UTC(pkt.getUTCFullYear(), pkt.getUTCMonth(), pkt.getUTCDate(), hourPkt, 0, 0)
+    - 5 * 3600_000;
+  return new Date(target > now.getTime() + 60_000 ? target : target + 24 * 3600_000);
 }
 
 export type PendingNoteItem = {
