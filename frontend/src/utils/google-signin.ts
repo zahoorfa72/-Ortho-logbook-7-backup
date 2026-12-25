@@ -300,6 +300,15 @@ function armRenewalListeners() {
   });
 }
 let autoRetryAttempt = 0;
+let autoRetryTimer: any = null;
+/** Sign-out / app-user switch must kill pending Google timers, or a
+ * retry armed for the previous user fires under the new scope. */
+function cancelGoogleTimers() {
+  if (renewalTimer) { clearTimeout(renewalTimer); renewalTimer = null; }
+  if (autoRetryTimer) { clearTimeout(autoRetryTimer); autoRetryTimer = null; }
+  gestureRenewalArmed = false;
+  autoRetryAttempt = 0;
+}
 function armGestureRenewal() {
   // AUTO RETRY, NO TAP (user 2026-12-26): identity stays connected;
   // only the ~1h token expired. Keep retrying silent prompt:"none"
@@ -310,8 +319,11 @@ function armGestureRenewal() {
   gestureRenewalArmed = true;
   const delay = Math.min(15_000 * 2 ** autoRetryAttempt, 5 * 60_000);
   autoRetryAttempt += 1;
-  setTimeout(() => {
+  const armedScope = accountScope;
+  autoRetryTimer = setTimeout(() => {
+    autoRetryTimer = null;
     gestureRenewalArmed = false;
+    if (accountScope !== armedScope) return;
     void renewTokenSilently(true);
   }, delay);
 }
@@ -333,6 +345,7 @@ const webGoogleSignin = {
   setAccountScope(scope: string) {
     const next = String(scope || "device").trim() || "device";
     if (next === accountScope && webEmail) return;
+    cancelGoogleTimers();
     accountScope = next;
     loadScopedSession();
     if (webEmail && !tokenStillValid()) armGestureRenewal();
@@ -371,6 +384,7 @@ const webGoogleSignin = {
     return { data: { user: { email: webEmail } }, user: { email: webEmail } };
   },
   async signOut() {
+    cancelGoogleTimers();
     webAccessToken = ""; webEmail = ""; webTokenExpiresAt = 0; webTokenScopes = "";
     persistWebSession();
   },
