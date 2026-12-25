@@ -160,7 +160,34 @@ export type MobileBarQueueInfo = {
  * off, never duplicate (fixed identifiers). Web fires immediately
  * when a slot hour is current and not yet shown today.
  */
-export async function syncMobileBarAlerts(
+let syncChain: Promise<void> = Promise.resolve();
+let lastSyncSignature = "";
+export function syncMobileBarAlerts(
+  settings: PendingNoteSettings,
+  info: MobileBarQueueInfo,
+  now = new Date(),
+): Promise<void> {
+  // Popup refresh calls this every 20s. Serialize runs (concurrent
+  // cancel/schedule interleaving could drop or duplicate alerts) and
+  // skip entirely when nothing changed today: rescheduling 28 alerts
+  // every 20s wasted battery and raced itself. Signature includes
+  // the PKT day so the 7-day window still rolls forward daily, and
+  // count/caption/hours/enabled so any real change reschedules.
+  const signature = [
+    now.toISOString().slice(0, 10), settings.mobileBarEnabled,
+    settings.mobileBarHour1, settings.mobileBarHour2,
+    settings.mobileBarTitle, settings.mobileBarCaption,
+    info.doctorName, info.count, info.patients.join("|"),
+  ].join("::");
+  if (signature === lastSyncSignature) return syncChain;
+  lastSyncSignature = signature;
+  syncChain = syncChain
+    .then(() => syncMobileBarAlertsInner(settings, info, now))
+    .catch(() => { lastSyncSignature = ""; });
+  return syncChain;
+}
+
+async function syncMobileBarAlertsInner(
   settings: PendingNoteSettings,
   info: MobileBarQueueInfo,
   now = new Date(),
@@ -184,6 +211,13 @@ export async function syncMobileBarAlerts(
   const N = nativeNotifications();
   if (!N) return; // old APK: popup/in-app only until new APK installed
   try {
+    // No permission = scheduling only fails silently; skip and clear
+    // the signature so granting permission reschedules on next refresh.
+    const perm = await N.getPermissionsAsync().catch(() => null);
+    if (perm && !perm.granted && settings.mobileBarEnabled && info.count > 0) {
+      lastSyncSignature = "";
+      return;
+    }
     await ensureChannel(N);
     // Schedule 7 days ahead per slot: alerts keep firing at 1pm/8pm
     // PKT even if the app stays closed; every open refreshes count.

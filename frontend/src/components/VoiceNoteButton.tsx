@@ -72,8 +72,8 @@ function loadSpeechModule(): any | null {
     };
   }
   try {
-    const { requireNativeModule } = require("expo-modules-core");
-    return requireNativeModule("OrthoVoice") || null;
+    const { requireOptionalNativeModule } = require("expo-modules-core");
+    return requireOptionalNativeModule("OrthoVoice") || null;
   } catch {
     return null;
   }
