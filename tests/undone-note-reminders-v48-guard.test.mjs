@@ -52,7 +52,7 @@ test("admin bulk done counts done; digest deterministic; old clears", () => {
   assert.match(store, /deterministicId: `opnote-reminder-\$\{day\}`/);
   assert.match(store, /export function markAllOperationNotesDone/);
   assert.match(store, /export function clearOldNotifications/);
-  assert.match(store, /reminderDay.*!== today\(\)/);
+  assert.match(store, /reminderDay.*!== pktDayKey\(\)/);
   // v58: system digest email drains on admin device only (clinic Gmail there)
   assert.match(email, /systemReminder === true/);
   assert.match(email, /isAdmin/);

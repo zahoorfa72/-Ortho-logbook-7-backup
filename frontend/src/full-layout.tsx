@@ -116,6 +116,33 @@ function LowStockAlertBootstrap() {
   return null;
 }
 
+/** Undone-note email clock: while the app/web tab is open, check
+ * every minute so Mon/Wed/Fri/Sun 21:00 PKT sends without reopening.
+ * The 9pm gate itself lives in dept-logic/dept-email. */
+function UndoneEmailBootstrap() {
+  const { user } = useAuth();
+  useEffect(() => {
+    if (!user?.id || !user?.email || (user.role !== "doctor" && user.role !== "admin")) return;
+    let running = false;
+    const run = async () => {
+      if (running || AppState.currentState !== "active") return;
+      running = true;
+      try {
+        const deptUser = { id: user.id, email: user.email, name: user.name || "User", role: user.role };
+        const store = await import("@/src/department/dept-store");
+        store.ensureOperationNoteReminders(deptUser);
+        const email = await import("@/src/department/dept-email");
+        await email.processEmailQueue(deptUser);
+      } catch {} finally { running = false; }
+    };
+    void run();
+    const timer = setInterval(() => { void run(); }, 60_000);
+    const sub = AppState.addEventListener("change", (st) => { if (st === "active") void run(); });
+    return () => { clearInterval(timer); sub.remove(); };
+  }, [user?.id, user?.email, user?.name, user?.role]);
+  return null;
+}
+
 function DeferredSupabaseSyncStatus() {
   const [Comp, setComp] = useState<any>(null);
   useEffect(() => {
@@ -341,6 +368,7 @@ export default function RootLayout({ onBootStage, progressive }: { onBootStage?:
   const screens = (
     <>
       {deferredReady ? <LowStockAlertBootstrap /> : null}
+      {deferredReady ? <UndoneEmailBootstrap /> : null}
       <ThemedStatusBar />
       {deferredReady ? <DeferredApprovalAlert /> : null}
       {/* Update notification front on open: not deferred 12s. Dynamic import keeps it off bundle load. */}
