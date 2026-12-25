@@ -80,7 +80,7 @@ function loadScopedSession() {
 }
 const tokenInFlight = new Map<string, Promise<void>>();
 let lastRenewalFailureAt = 0;
-const RENEWAL_COOLDOWN_MS = 5 * 60_000;
+const RENEWAL_COOLDOWN_MS = 60_000;
 /** One shared silent-failure cooldown: when prompt:"none" renewal
  * fails (Google session lapsed / popup blocked), EVERY Drive call
  * used to retry GIS again — popup storm, slow failures, "Google
@@ -263,6 +263,7 @@ async function renewTokenSilently(force = false, gesture = false): Promise<void>
     // a lapsed Google session, so it is only for non-gesture tries.
     await requestTokenOnce(gesture ? "" : "none");
     lastRenewalFailureAt = 0;
+    autoRetryAttempt = 0;
     try { window.dispatchEvent(new CustomEvent("ortho-google-token-renewed")); } catch {}
   } catch {
     lastRenewalFailureAt = Date.now();
@@ -298,17 +299,21 @@ function armRenewalListeners() {
     scheduleTokenRenewal();
   });
 }
+let autoRetryAttempt = 0;
 function armGestureRenewal() {
-  // Identity stays connected; only the ~1h token expired. Retry the
-  // silent prompt:"none" renewal after the cooldown instead of
-  // ambushing the next ordinary click with a Google popup. The
-  // explicit "Renew Drive access" tap still renews in-gesture.
-  if (gestureRenewalArmed) return;
+  // AUTO RETRY, NO TAP (user 2026-12-26): identity stays connected;
+  // only the ~1h token expired. Keep retrying silent prompt:"none"
+  // renewal automatically with backoff 15s,30s,60s,2m,5m cap until
+  // it succeeds — no tap, no popup ambush, single-flight so Drive
+  // calls never storm GIS. Success resets the backoff.
+  if (gestureRenewalArmed || !webEmail || tokenStillValid()) return;
   gestureRenewalArmed = true;
+  const delay = Math.min(15_000 * 2 ** autoRetryAttempt, 5 * 60_000);
+  autoRetryAttempt += 1;
   setTimeout(() => {
     gestureRenewalArmed = false;
-    void renewTokenSilently();
-  }, RENEWAL_COOLDOWN_MS);
+    void renewTokenSilently(true);
+  }, delay);
 }
 
 function requestTokenOnce(prompt: string, scopesOverride?: string): Promise<void> {
