@@ -169,6 +169,18 @@ function DeferredAppUpdatePrompt() {
   return Comp ? <Comp /> : null;
 }
 
+function DeferredPendingNotesPopup() {
+  const [Comp, setComp] = useState<any>(null);
+  useEffect(() => {
+    let live = true;
+    import("@/src/components/pending-notes-popup")
+      .then(m => { if (live) setComp(() => m.PendingNotesPopup); })
+      .catch(() => {});
+    return () => { live = false; };
+  }, []);
+  return Comp ? <Comp /> : null;
+}
+
 function DeferredApprovalAlert() {
   const [Comp, setComp] = useState<any>(null);
   useEffect(() => {
@@ -373,6 +385,7 @@ export default function RootLayout({ onBootStage, progressive }: { onBootStage?:
       {deferredReady ? <DeferredApprovalAlert /> : null}
       {/* Update notification front on open: not deferred 12s. Dynamic import keeps it off bundle load. */}
       <DeferredAppUpdatePrompt />
+      <DeferredPendingNotesPopup />
       {deferredReady ? <PwaInstallBanner /> : null}
       <KeyboardAvoidingView
         style={{ flex: 1 }}

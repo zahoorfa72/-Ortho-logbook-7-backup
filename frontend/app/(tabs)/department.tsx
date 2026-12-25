@@ -23,7 +23,7 @@ import { EmptyState } from "@/src/components/EmptyState";
 import { useToast } from "@/src/components/toast";
 import { fontFamily, fontSize, makeStyles, radius, spacing, THEME_PREFERENCES, useTheme } from "@/src/theme";
 import { dailySummary, patientQrCardHtml, REVIEW_QUICK_REPLIES, reviewQuickReplyText, searchEverything, todayList } from "@/src/department/doctor-tools";
-import { parseQrPayload, qrPayload, isToday, qrScanAction, validateFormDate, todayIso, canDeleteHistoryRecord, sortUndoneOperationNotes, type NotificationCategory } from "@/src/department/dept-logic";
+import { parseQrPayload, qrPayload, isToday, qrScanAction, validateFormDate, todayIso, canDeleteHistoryRecord, sortUndoneOperationNotes, DOCTOR_SPECIALTIES, PENDING_NOTE_TYPES, normalizeSpecialty, specialtyLabel, type NotificationCategory, type PendingNoteSettings } from "@/src/department/dept-logic";
 import {
   admitPatient, ensureQrPool, findDcByCode, findQrByCode, getNotificationPrefs, getEmailPrefs,
   listAdmissions, listDeptRecords, listNotificationsFor, listPatientsForSearch,
@@ -31,6 +31,7 @@ import {
   completeDeptEntry, createOutdoorPatient, deleteApprovedEmails, listDepartmentUsers, replyReview,
   setDeletePermission, deleteAdmission, deleteDischarge, userCanDelete, operationNoteUndonePatientIds, deletePatientHistory,
   ensureOperationNoteReminders, createManualUndoneOperationNoteEmail, markSelectedOperationNotesDone, listUndoneOperationNotes, clearOldNotifications,
+  getPendingNoteSettings, setPendingNoteSettings, listDoctorSpecialties, setDoctorSpecialty, getPendingNotesForUser,
   type DeptPatient, type DeptUser, type QrPoolItem,
 } from "@/src/department/dept-store";
 import { QrView, qrHtmlTable, escapeHtmlText } from "@/src/department/qr-view";
@@ -502,6 +503,7 @@ export default function DepartmentScreen() {
                 <AdmissionCard key={a.id} admission={a} operationNoteUndone={data.operationNoteUndoneIds.has(a.patientId)} user={deptUser} onChanged={reload} onPrintQr={() => printPatientQrCard(a)} onPress={() => openPatientFile(a.patientId)} />
               ))}
             {deptUser.role === "admin" && <DeletePermissionPanel user={deptUser} onChanged={reload} />}
+            <PendingNotesSetup user={deptUser} onChanged={reload} openPatientFile={openPatientFile} />
             <NotificationToggles user={deptUser} onChanged={reload} />
           </>
         )}
@@ -654,6 +656,7 @@ export default function DepartmentScreen() {
                   <Text style={styles.cardMeta}>{n.createdByName} · {formatWhen(n.createdAt)}</Text>
                 </Pressable>
               ))}
+            <PendingNotesSetup user={deptUser} onChanged={reload} openPatientFile={openPatientFile} />
             <NotificationToggles user={deptUser} onChanged={reload} />
           </>
         )}
@@ -941,6 +944,159 @@ function AdmissionCard({ admission, onPress, user, onChanged, operationNoteUndon
             } }])} />
       ) : (
         <Text style={styles.cardMeta}>Delete: admin only</Text>
+      )}
+    </View>
+  );
+}
+
+function PendingNotesSetup({ user, onChanged, openPatientFile }: {
+  user: DeptUser; onChanged: () => void; openPatientFile: (patientId: string) => void;
+}) {
+  const styles = useStyles();
+  const { colors } = useTheme();
+  const toast = useToast();
+  const [settings, setSettings] = useState<PendingNoteSettings>(() => getPendingNoteSettings());
+  const [specialties, setSpecialties] = useState(() => listDoctorSpecialties());
+  if (user.role !== "doctor" && user.role !== "admin") return null;
+
+  const mine = (() => {
+    try { return getPendingNotesForUser(user); } catch { return null; }
+  })();
+
+  const save = (next: PendingNoteSettings) => {
+    setSettings(next);
+    try {
+      const record = setPendingNoteSettings(user, next);
+      queueDriveBackupForTable("dept_records");
+      if (record?.id) { try { refreshOrthoCloudSync(); } catch {} }
+      onChanged();
+    } catch (e: any) {
+      toast(String(e?.message || "Setup save failed."), "error");
+    }
+  };
+  const toggle = (key: keyof PendingNoteSettings, label: string, sub: string) => (
+    <View key={key} style={styles.toggleRow}>
+      <View style={{ flex: 1 }}>
+        <Text style={styles.cardTitle}>{label}</Text>
+        <Text style={styles.cardMeta}>{sub}</Text>
+      </View>
+      <Switch
+        testID={`pending-notes-${key}`}
+        value={Boolean(settings[key])}
+        trackColor={{ false: colors.border, true: colors.brandPrimary }}
+        onValueChange={(value) => save({ ...settings, [key]: value })}
+      />
+    </View>
+  );
+  const chips = <T extends string | number>(
+    testID: string, options: { value: T; label: string }[], value: T,
+    onPick: (v: T) => void,
+  ) => (
+    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginVertical: 4 }}>
+      {options.map((o) => (
+        <Pressable key={String(o.value)} testID={`${testID}-${o.value}`}
+          onPress={() => onPick(o.value)}
+          style={{
+            paddingVertical: 6, paddingHorizontal: 10, borderRadius: 999,
+            backgroundColor: value === o.value ? colors.brandPrimary : colors.surfaceSecondary,
+          }}>
+          <Text style={{
+            color: value === o.value ? colors.onBrandPrimary : colors.brandPrimary,
+            fontWeight: "700", fontSize: 12,
+          }}>{o.label}</Text>
+        </Pressable>
+      ))}
+    </View>
+  );
+
+  return (
+    <View testID="pending-notes-setup">
+      <Text style={styles.sectionTitle}>My pending notes{mine ? ` (${mine.queue.length})` : ""}</Text>
+      <Text style={styles.help}>
+        Your specialty: {mine ? specialtyLabel(mine.specialty) : "—"}. Pending notes for
+        your specialty come as a popup when you open the app — 1/{settings.sessionLimit},
+        2/{settings.sessionLimit}… Do note now, Skip, Do later, or Shift to another doctor.
+      </Text>
+      {mine?.queue.slice(0, 5).map((item) => (
+        <Pressable key={item.key} testID={`pending-notes-mine-${item.key}`}
+          style={styles.card} onPress={() => openPatientFile(item.patientId)}>
+          <Text style={styles.cardTitle}>{item.title} — {item.patientName} (MR {item.mrNo})</Text>
+          <Text style={styles.cardMeta}>{item.detail}</Text>
+        </Pressable>
+      ))}
+      {user.role === "admin" && (
+        <>
+          <Text style={styles.sectionTitle}>Pending notes setup (admin)</Text>
+          <Text style={styles.help}>
+            Admin sets everything here. Every change saves and syncs to all doctors
+            on Android and web.
+          </Text>
+          {toggle("enabled", "Pending notes feature", "Doctor specialty pending-notes queue on/off")}
+          {toggle("popupOnOpen", "Popup on app open", "Doctor sees pending notes front, in sequence")}
+          {toggle("includeOperation", "Operation notes undone", "Procedure done, operation note pending")}
+          {toggle("includeReviews", "Reviews pending", "Cardiac / physician / anaesthesia / other reviews")}
+          {toggle("includeMissingNotes", "Missing admitted notes", "Admitted patient with no pre-op / post-op / follow-up / general note")}
+          {toggle("includeTasks", "Assigned tasks", "Pending tasks assigned to the doctor")}
+          {toggle("allowSkip", "Allow Skip", "Doctor can skip to the next patient")}
+          {toggle("allowLater", "Allow Do later", "Doctor can snooze a pending note")}
+          {toggle("allowShift", "Allow Shift to doctor", "Same specialty first, any doctor allowed")}
+          <Text style={styles.cardTitle}>Patients in one round</Text>
+          {chips("pending-notes-limit",
+            [3, 5, 10].map((n) => ({ value: n, label: String(n) })),
+            settings.sessionLimit,
+            (n) => save({ ...settings, sessionLimit: n }))}
+          <Text style={styles.cardTitle}>Order</Text>
+          {chips("pending-notes-sort",
+            [{ value: "newest" as const, label: "Newest first" }, { value: "oldest" as const, label: "Oldest first" }],
+            settings.sort,
+            (v) => save({ ...settings, sort: v }))}
+          <Text style={styles.cardTitle}>Do later snooze</Text>
+          {chips("pending-notes-snooze",
+            [1, 4, 12, 24].map((n) => ({ value: n, label: `${n}h` })),
+            settings.snoozeHours,
+            (n) => save({ ...settings, snoozeHours: n }))}
+          <Text style={styles.sectionTitle}>Which specialty does which note</Text>
+          {PENDING_NOTE_TYPES.map((t) => (
+            <View key={t.key}>
+              <Text style={styles.cardTitle}>{t.label}</Text>
+              {chips(`pending-notes-map-${t.key}`,
+                DOCTOR_SPECIALTIES.map((sp) => ({ value: sp.key, label: sp.label })),
+                settings.mapping[t.key],
+                (v) => save({ ...settings, mapping: { ...settings.mapping, [t.key]: v } }))}
+            </View>
+          ))}
+          <Text style={styles.sectionTitle}>Doctor specialty</Text>
+          <Text style={styles.help}>
+            Choose each doctor's specialty. It works from here — no need to remake the ID.
+          </Text>
+          {listDepartmentUsers()
+            .filter((u) => (u.role === "doctor" || u.role === "admin") && u.email)
+            .map((u) => {
+              const current = normalizeSpecialty(
+                specialties[u.email.toLowerCase()], u.designation, u.role);
+              return (
+                <View key={u.email} testID={`pending-notes-doctor-${u.email}`}>
+                  <Text style={styles.cardTitle}>{u.name} · {u.role}</Text>
+                  <Text style={styles.cardMeta}>{u.email}{u.designation ? ` · ${u.designation}` : ""}</Text>
+                  {chips(`pending-notes-specialty-${u.email}`,
+                    DOCTOR_SPECIALTIES.map((sp) => ({ value: sp.key, label: sp.label })),
+                    current,
+                    (v) => {
+                      try {
+                        const record = setDoctorSpecialty(user, { email: u.email, name: u.name }, v);
+                        queueDriveBackupForTable("dept_records");
+                        if (record?.id) { try { refreshOrthoCloudSync(); } catch {} }
+                        setSpecialties(listDoctorSpecialties());
+                        toast(`${u.name}: ${specialtyLabel(v)}`, "success");
+                        onChanged();
+                      } catch (e: any) {
+                        toast(String(e?.message || "Specialty save failed."), "error");
+                      }
+                    })}
+                </View>
+              );
+            })}
+        </>
       )}
     </View>
   );
