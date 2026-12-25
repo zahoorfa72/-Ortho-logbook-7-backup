@@ -514,6 +514,10 @@ async function driveRequest(url: string, init: RequestInit = {}, authRetried = f
       const body = await response.json();
       message = body?.error?.message || message;
     } catch {}
+    if (response.status === 403) {
+      message += " Connected Google: " + (getConnectedGoogleAccount() || "unknown") +
+        ". If this is not the clinic account, Settings -> Google Drive -> Change account to the clinic Google; if it is, admin must share Ortho Logbook Backups + Patient Image PDFs (Editor) with this exact account.";
+    }
     throw new Error(message);
   }
   return response;
@@ -565,10 +569,27 @@ function driveBackupName(filter: BackupFilter): string {
 }
 
 async function findBackupByName(name: string) {
-  const q = encodeURIComponent("name = '" + name.replace(/'/g, "\\\\'") + "' and trashed = false");
-  const response = await driveRequest(`${DRIVE_API}?q=${q}&spaces=drive&pageSize=10&orderBy=modifiedTime%20desc&fields=files(id,name,modifiedTime,size,mimeType)`);
+  const q = encodeURIComponent("name = '" + name.replace(/'/g, "\'") + "' and trashed = false");
+  const response = await driveRequest(`${DRIVE_API}?q=${q}&spaces=drive&pageSize=50&orderBy=modifiedTime%20desc&includeItemsFromAllDrives=true&supportsAllDrives=true&fields=files(id,name,modifiedTime,size,mimeType,parents,owners(emailAddress),capabilities(canEdit,canAddChildren))`);
   const data = await response.json();
-  return Array.isArray(data.files) ? data.files.find((item: any) => item?.id && item.mimeType !== "application/vnd.google-apps.folder") || null : null;
+  const files = (Array.isArray(data.files) ? data.files : [])
+    .filter((item: any) => item?.id && item.mimeType !== "application/vnd.google-apps.folder");
+  if (!files.length) return null;
+  // Duplicates with same name exist when several phones/accounts created
+  // journal/master. Picking merely NEWEST stranded Dr Rizwan: newest copy
+  // could be view-only for his connected Google, so every PATCH failed
+  // forever while writable clinic copy sat beside it. Rank writable,
+  // then owned by connected account, then newest.
+  const connected = String(getConnectedGoogleAccount() || "").toLowerCase();
+  const rank = (f: any) => {
+    const writable = f.capabilities?.canEdit !== false;
+    const owners = (Array.isArray(f.owners) ? f.owners : []).map((o: any) => String(o?.emailAddress || "").toLowerCase());
+    const own = !!connected && owners.includes(connected);
+    return (writable ? 0 : 4) + (own ? 0 : 2);
+  };
+  return files.slice().sort((a: any, b: any) =>
+    rank(a) - rank(b) ||
+    Date.parse(String(b.modifiedTime || "")) - Date.parse(String(a.modifiedTime || "")))[0] || null;
 }
 
 async function writeHalfYearArchiveUnlocked(year: number, half: "H1" | "H2", onProgress?: (stage: string) => void, overwrite = false) {
@@ -3264,8 +3285,40 @@ async function uploadContent(backupText: string, existingId?: string, onProgress
       // The Android foreground service owns the file transfer. It continues
       // sending 512 KiB Drive chunks while the app is backgrounded or the
       // screen is locked, and reconciles progress with Drive after interruptions.
-      const nativeResult = await uploadNativeBackground(sessionUrl, token, stagedFileUri, totalBytes, onProgress, 0, fileName);
-      return await verifyUploadedFile(nativeResult, fileName, totalBytes, existingId);
+      try {
+        const nativeResult = await uploadNativeBackground(sessionUrl, token, stagedFileUri, totalBytes, onProgress, 0, fileName);
+        return await verifyUploadedFile(nativeResult, fileName, totalBytes, existingId);
+      } catch (nativeError: any) {
+        // Self-heal (Dr Rizwan): broken/stopped background service on one
+        // phone must not fail Drive backup forever. Check Drive did not
+        // already commit it, then send same backup in-app, fresh session.
+        try {
+          const confirmed = await verifyUploadedFile({}, fileName, totalBytes, existingId);
+          if (confirmed?.id) return confirmed;
+        } catch {}
+        onProgress?.("Background upload stopped on this phone; sending backup in-app instead…");
+        const fallbackBytes = new TextEncoder().encode(backupText);
+        token = await freshAccessToken(token, true).catch(() => token);
+        const retryInit = await fetchWithTimeout(target, {
+          method: existingId ? "PATCH" : "POST",
+          headers: {
+            Authorization: "Bearer " + token,
+            "Content-Type": "application/json; charset=UTF-8",
+            "X-Upload-Content-Type": "application/json",
+            "X-Upload-Content-Length": String(fallbackBytes.length),
+          },
+          body: JSON.stringify({ name: fileName, mimeType: "application/json", ...(extraMetadata || {}) }),
+        }, 30000);
+        if (!retryInit.ok) {
+          let message = "Google Drive could not start upload (HTTP " + retryInit.status + ").";
+          try { const result = await retryInit.json(); message = result?.error?.message || message; } catch {}
+          throw new Error(message + " Connected Google: " + (getConnectedGoogleAccount() || "unknown") + ".");
+        }
+        const retrySession = retryInit.headers.get("Location");
+        if (!retrySession) throw nativeError;
+        const uploaded = await uploadResumable(retrySession, token, fallbackBytes, onProgress);
+        return await verifyUploadedFile(uploaded, fileName, fallbackBytes.length, existingId);
+      }
     }
 
     try {
