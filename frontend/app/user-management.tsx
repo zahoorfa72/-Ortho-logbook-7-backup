@@ -20,6 +20,10 @@ import {
 import { approveOrthoWorkspaceInvitation, listOrthoDeviceStatus, listOrthoPendingInvitations, listOrthoWorkspaceMembers } from "@/src/utils/sync/supabase-sync";
 import { api } from "@/src/api/client";
 import { presenceLabel } from "@/src/utils/presence-logic";
+import { DOCTOR_SPECIALTIES, normalizeSpecialties, specialtyLabel } from "@/src/department/dept-logic";
+import { listDoctorSpecialties, setDoctorSpecialties } from "@/src/department/dept-store";
+import { queueDriveBackupForTable } from "@/src/utils/storage/drive-auto-backup";
+import { refreshOrthoCloudSync } from "@/src/utils/sync/supabase-local-sync";
 import { fontFamily, fontSize, makeStyles, radius, spacing, useTheme } from "@/src/theme";
 
 type User = {
@@ -51,6 +55,7 @@ export default function UserManagement() {
   const [resetPwd2, setResetPwd2] = useState("");
   const [cloudWorkspaceId, setCloudWorkspaceId] = useState("");
   const [presenceNow, setPresenceNow] = useState(() => Date.now());
+  const [specialties, setSpecialties] = useState(() => listDoctorSpecialties());
   useEffect(() => {
     const timer = setInterval(() => setPresenceNow(Date.now()), 30_000);
     return () => clearInterval(timer);
@@ -575,7 +580,34 @@ export default function UserManagement() {
               <View style={{ flex: 1 }}>
                 <Text style={styles.name} numberOfLines={1}>{(() => { const cloudName = cloudMembersQuery.data?.find((member) => member.email.toLowerCase() === u.email.toLowerCase())?.display_name; return cloudName && cloudName.toLowerCase() !== u.email.toLowerCase() ? cloudName : (u.name && u.name.toLowerCase() !== u.email.toLowerCase() ? u.name : u.email); })()}</Text>
                 <Text style={styles.meta} numberOfLines={1}>{u.email}</Text>
-                {((u as any).designation || (u as any).qualification || (u as any).phone) ? <Text style={styles.meta} numberOfLines={1}>{[(u as any).designation, (u as any).qualification, (u as any).phone].filter(Boolean).join(" · ")}</Text> : null}
+                <Text style={styles.meta} numberOfLines={2}>Designation: {(u as any).designation || "Not set"}{(u as any).qualification ? ` · ${(u as any).qualification}` : ""}{(u as any).phone ? ` · ${(u as any).phone}` : ""}</Text>
+                {(u.role === "doctor" || u.role === "admin") ? (
+                  <View testID={`user-specialty-${u.email}`} style={{ gap: 4, marginTop: 4 }}>
+                    <Text style={styles.meta}>Specialty (tap to select multiple): {normalizeSpecialties(specialties[u.email.toLowerCase()], (u as any).designation, u.role).map(specialtyLabel).join(", ")}</Text>
+                    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                      {DOCTOR_SPECIALTIES.map((sp) => {
+                        const current = normalizeSpecialties(specialties[u.email.toLowerCase()], (u as any).designation, u.role); const active = current.includes(sp.key);
+                        return (
+                          <Pressable key={sp.key} testID={`user-specialty-${u.email}-${sp.key}`}
+                            onPress={() => {
+                              try {
+                                const next = active ? current.filter((k) => k !== sp.key) : [...current, sp.key];
+                                if (!next.length) { toast("Keep at least one specialty.", "error"); return; }
+                                setDoctorSpecialties(user as any, { email: u.email, name: u.name }, next);
+                                queueDriveBackupForTable("dept_records");
+                                try { refreshOrthoCloudSync(); } catch {}
+                                setSpecialties(listDoctorSpecialties());
+                                toast(`${u.name || u.email}: ${next.map(specialtyLabel).join(", ")}`, "success");
+                              } catch (e: any) { toast(String(e?.message || "Specialty save failed."), "error"); }
+                            }}
+                            style={{ paddingHorizontal: 10, paddingVertical: 5, minHeight: 32, borderRadius: 999, justifyContent: "center", borderWidth: 1, borderColor: active ? colors.brandPrimary : colors.divider, backgroundColor: active ? colors.brandPrimary : "transparent" }}>
+                            <Text style={{ color: active ? "#fff" : colors.brandPrimary, fontSize: 12, fontWeight: "600" }}>{sp.label}</Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                  </View>
+                ) : null}
                 <View style={styles.badges}>
                   <View style={[styles.badge, { backgroundColor: colors.brandTertiary }]}>
                     <Text style={[styles.badgeText, { color: colors.onBrandTertiary }]}>{u.role}</Text>

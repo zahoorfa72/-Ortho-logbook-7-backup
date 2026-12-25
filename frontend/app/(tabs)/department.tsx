@@ -23,7 +23,7 @@ import { EmptyState } from "@/src/components/EmptyState";
 import { useToast } from "@/src/components/toast";
 import { fontFamily, fontSize, makeStyles, radius, spacing, THEME_PREFERENCES, useTheme } from "@/src/theme";
 import { dailySummary, patientQrCardHtml, REVIEW_QUICK_REPLIES, reviewQuickReplyText, searchEverything, todayList } from "@/src/department/doctor-tools";
-import { parseQrPayload, qrPayload, isToday, qrScanAction, validateFormDate, todayIso, canDeleteHistoryRecord, sortUndoneOperationNotes, DOCTOR_SPECIALTIES, PENDING_NOTE_TYPES, normalizeSpecialty, specialtyLabel, type NotificationCategory, type PendingNoteSettings } from "@/src/department/dept-logic";
+import { parseQrPayload, qrPayload, isToday, qrScanAction, validateFormDate, todayIso, canDeleteHistoryRecord, sortUndoneOperationNotes, DOCTOR_SPECIALTIES, PENDING_NOTE_TYPES, normalizeSpecialties, specialtyLabel, type NotificationCategory, type PendingNoteSettings } from "@/src/department/dept-logic";
 import {
   admitPatient, ensureQrPool, findDcByCode, findQrByCode, getNotificationPrefs, getEmailPrefs,
   listAdmissions, listDeptRecords, listNotificationsFor, listPatientsForSearch,
@@ -31,7 +31,7 @@ import {
   completeDeptEntry, createOutdoorPatient, deleteApprovedEmails, listDepartmentUsers, replyReview,
   setDeletePermission, deleteAdmission, deleteDischarge, userCanDelete, operationNoteUndonePatientIds, deletePatientHistory,
   ensureOperationNoteReminders, createManualUndoneOperationNoteEmail, markSelectedOperationNotesDone, listUndoneOperationNotes, clearOldNotifications,
-  getPendingNoteSettings, setPendingNoteSettings, listDoctorSpecialties, setDoctorSpecialty, getPendingNotesForUser,
+  getPendingNoteSettings, setPendingNoteSettings, listDoctorSpecialties, setDoctorSpecialties, getPendingNotesForUser,
   type DeptPatient, type DeptUser, type QrPoolItem,
 } from "@/src/department/dept-store";
 import { QrView, qrHtmlTable, escapeHtmlText } from "@/src/department/qr-view";
@@ -1067,32 +1067,44 @@ function PendingNotesSetup({ user, onChanged, openPatientFile }: {
           ))}
           <Text style={styles.sectionTitle}>Doctor specialty</Text>
           <Text style={styles.help}>
-            Choose each doctor's specialty. It works from here — no need to remake the ID.
+            Choose each doctor's specialty — tap to select MULTIPLE. It works from here — no need to remake the ID.
           </Text>
           {listDepartmentUsers()
             .filter((u) => (u.role === "doctor" || u.role === "admin") && u.email)
             .map((u) => {
-              const current = normalizeSpecialty(
+              const current = normalizeSpecialties(
                 specialties[u.email.toLowerCase()], u.designation, u.role);
               return (
                 <View key={u.email} testID={`pending-notes-doctor-${u.email}`}>
                   <Text style={styles.cardTitle}>{u.name} · {u.role}</Text>
-                  <Text style={styles.cardMeta}>{u.email}{u.designation ? ` · ${u.designation}` : ""}</Text>
-                  {chips(`pending-notes-specialty-${u.email}`,
-                    DOCTOR_SPECIALTIES.map((sp) => ({ value: sp.key, label: sp.label })),
-                    current,
-                    (v) => {
-                      try {
-                        const record = setDoctorSpecialty(user, { email: u.email, name: u.name }, v);
-                        queueDriveBackupForTable("dept_records");
-                        if (record?.id) { try { refreshOrthoCloudSync(); } catch {} }
-                        setSpecialties(listDoctorSpecialties());
-                        toast(`${u.name}: ${specialtyLabel(v)}`, "success");
-                        onChanged();
-                      } catch (e: any) {
-                        toast(String(e?.message || "Specialty save failed."), "error");
-                      }
+                  <Text style={styles.cardMeta}>{u.email}{u.designation ? ` · ${u.designation}` : ""} · {current.map(specialtyLabel).join(", ")}</Text>
+                  <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginVertical: 4 }}>
+                    {DOCTOR_SPECIALTIES.map((sp) => {
+                      const active = current.includes(sp.key);
+                      return (
+                        <Pressable key={sp.key} testID={`pending-notes-specialty-${u.email}-${sp.key}`}
+                          onPress={() => {
+                            const next = active ? current.filter((k) => k !== sp.key) : [...current, sp.key];
+                            if (!next.length) { toast("Keep at least one specialty.", "error"); return; }
+                            try {
+                              const record = setDoctorSpecialties(user, { email: u.email, name: u.name }, next);
+                              queueDriveBackupForTable("dept_records");
+                              if (record?.id) { try { refreshOrthoCloudSync(); } catch {} }
+                              setSpecialties(listDoctorSpecialties());
+                              toast(`${u.name}: ${next.map(specialtyLabel).join(", ")}`, "success");
+                              onChanged();
+                            } catch (e: any) {
+                              toast(String(e?.message || "Specialty save failed."), "error");
+                            }
+                          }}
+                          style={{ paddingVertical: 6, paddingHorizontal: 10, borderRadius: 999,
+                            backgroundColor: active ? colors.brandPrimary : colors.surfaceSecondary }}>
+                          <Text style={{ color: active ? colors.onBrandPrimary : colors.brandPrimary,
+                            fontWeight: "700", fontSize: 12 }}>{active ? "✓ " : ""}{sp.label}</Text>
+                        </Pressable>
+                      );
                     })}
+                  </View>
                 </View>
               );
             })}
