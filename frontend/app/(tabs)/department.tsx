@@ -32,6 +32,7 @@ import {
   setDeletePermission, deleteAdmission, deleteDischarge, userCanDelete, operationNoteUndonePatientIds, deletePatientHistory,
   ensureOperationNoteReminders, createManualUndoneOperationNoteEmail, markSelectedOperationNotesDone, listUndoneOperationNotes, clearOldNotifications,
   getPendingNoteSettings, setPendingNoteSettings, listDoctorSpecialties, setDoctorSpecialties, getPendingNotesForUser,
+  sendManualMobileBarNotifications,
   type DeptPatient, type DeptUser, type QrPoolItem,
 } from "@/src/department/dept-store";
 import { QrView, qrHtmlTable, escapeHtmlText } from "@/src/department/qr-view";
@@ -40,6 +41,9 @@ import { emailQueueStatus, processEmailQueue, sendTestDoctorEmail } from "@/src/
 import { PinPromptModal } from "@/src/components/PinPromptModal";
 import { hasAdminPin } from "@/src/utils/admin-pin";
 import { queueDriveBackupForTable } from "@/src/utils/storage/drive-auto-backup";
+import {
+  hasNativeMobileBar, mobileBarPermissionStatus, requestMobileBarPermission,
+} from "@/src/utils/operation-note-bar";
 import { refreshOrthoCloudSync } from "@/src/utils/sync/supabase-local-sync";
 
 const SECTIONS = ["Dashboard", "Admitted", "DC Patients", "Ward Board", "QR Codes", "Alerts", "Reviews", "Operations", "Tasks"] as const;
@@ -957,6 +961,14 @@ function PendingNotesSetup({ user, onChanged, openPatientFile }: {
   const toast = useToast();
   const [settings, setSettings] = useState<PendingNoteSettings>(() => getPendingNoteSettings());
   const [specialties, setSpecialties] = useState(() => listDoctorSpecialties());
+  const [barTitle, setBarTitle] = useState(() => getPendingNoteSettings().mobileBarTitle);
+  const [barCaption, setBarCaption] = useState(() => getPendingNoteSettings().mobileBarCaption);
+  const [manualMode, setManualMode] = useState<"all" | "specialty" | "specific">("all");
+  const [manualSpecialty, setManualSpecialty] = useState<string>("orthopaedic");
+  const [manualEmails, setManualEmails] = useState<string[]>([]);
+  const [manualCaption, setManualCaption] = useState("");
+  const [barPermission, setBarPermission] = useState("");
+  useEffect(() => { void mobileBarPermissionStatus().then(setBarPermission).catch(() => {}); }, []);
   if (user.role !== "doctor" && user.role !== "admin") return null;
 
   const mine = (() => {
@@ -1024,6 +1036,23 @@ function PendingNotesSetup({ user, onChanged, openPatientFile }: {
           <Text style={styles.cardMeta}>{item.detail}</Text>
         </Pressable>
       ))}
+      <Text style={styles.cardTitle}>Mobile notification bar</Text>
+      <Text style={styles.help}>
+        Undone operation note alert in phone notification bar at{" "}
+        {settings.mobileBarHour1 > 12 ? `${settings.mobileBarHour1 - 12}pm` : `${settings.mobileBarHour1}am`} and{" "}
+        {settings.mobileBarHour2 > 12 ? `${settings.mobileBarHour2 - 12}pm` : `${settings.mobileBarHour2}am`} Pakistan time.
+        Permission: {barPermission || "checking"}.
+        {Platform.OS !== "web" && !hasNativeMobileBar()
+          ? " This phone needs the new APK installed over the old app for notification-bar alerts."
+          : ""}
+        {Platform.OS === "web" ? " Web alert fires while tab/shortcut is open." : ""}
+      </Text>
+      <PrimaryButton testID="mobile-bar-permission" variant="secondary"
+        title="Allow notification bar alerts"
+        onPress={() => { void requestMobileBarPermission().then((s) => {
+          setBarPermission(s);
+          toast(s === "granted" ? "Notification bar allowed." : `Permission: ${s}`, s === "granted" ? "success" : "error");
+        }); }} />
       {user.role === "admin" && (
         <>
           <Text style={styles.sectionTitle}>Pending notes setup (admin)</Text>
@@ -1094,6 +1123,96 @@ function PendingNotesSetup({ user, onChanged, openPatientFile }: {
             [{value:0,label:"All"},{value:5,label:"5"},{value:10,label:"10"},{value:20,label:"20"},{value:50,label:"50"}],
             settings.emailPatientLimit,
             (n) => save({ ...settings, emailPatientLimit: n }))}
+          <Text style={styles.sectionTitle}>Mobile notification bar setup (admin)</Text>
+          <Text style={styles.help}>
+            Automatic undone operation note alert twice daily in doctor phone
+            notification bar + web. Admin can also send manually anytime below
+            with modified caption. Placeholders: {"{doctor}"} {"{count}"} {"{patients}"}.
+          </Text>
+          {toggle("mobileBarEnabled", "Mobile bar alerts", "Automatic twice-daily notification bar alert on/off")}
+          <Text style={styles.cardTitle}>First alert time (Pakistan)</Text>
+          {chips("mobile-bar-hour1",
+            [9, 11, 12, 13, 14, 15].map((n) => ({ value: n, label: n === 12 ? "12pm" : n > 12 ? `${n - 12}pm` : `${n}am` })),
+            settings.mobileBarHour1,
+            (n) => save({ ...settings, mobileBarHour1: n }))}
+          <Text style={styles.cardTitle}>Second alert time (Pakistan)</Text>
+          {chips("mobile-bar-hour2",
+            [17, 18, 19, 20, 21, 22].map((n) => ({ value: n, label: `${n - 12}pm` })),
+            settings.mobileBarHour2,
+            (n) => save({ ...settings, mobileBarHour2: n }))}
+          <Field testID="mobile-bar-title" label="Notification title"
+            value={barTitle} onChangeText={setBarTitle} maxLength={80} />
+          <Field testID="mobile-bar-caption" label="Notification caption"
+            value={barCaption} onChangeText={setBarCaption} maxLength={300} multiline />
+          <PrimaryButton testID="mobile-bar-save-caption" variant="secondary"
+            title="Save title + caption"
+            onPress={() => {
+              save({ ...settings, mobileBarTitle: barTitle, mobileBarCaption: barCaption });
+              toast("Notification caption saved for all doctors.", "success");
+            }} />
+          <Text style={styles.cardTitle}>Send notification now (manual, anytime)</Text>
+          {chips("mobile-bar-manual-mode",
+            [{ value: "all" as const, label: "All pending doctors" },
+             { value: "specialty" as const, label: "One specialty" },
+             { value: "specific" as const, label: "Specific doctors" }],
+            manualMode, (v) => setManualMode(v))}
+          {manualMode === "specialty" && (
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginVertical: 4 }}>
+              {DOCTOR_SPECIALTIES.map((sp) => (
+                <Pressable key={sp.key} testID={`mobile-bar-manual-specialty-${sp.key}`}
+                  onPress={() => setManualSpecialty(sp.key)}
+                  style={{ paddingVertical: 6, paddingHorizontal: 10, borderRadius: 999,
+                    backgroundColor: manualSpecialty === sp.key ? colors.brandPrimary : colors.surfaceSecondary }}>
+                  <Text style={{ color: manualSpecialty === sp.key ? colors.onBrandPrimary : colors.brandPrimary,
+                    fontWeight: "700", fontSize: 12 }}>{sp.label}</Text>
+                </Pressable>
+              ))}
+            </View>
+          )}
+          {manualMode === "specific" && (
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginVertical: 4 }}>
+              {listDepartmentUsers()
+                .filter((u) => (u.role === "doctor" || u.role === "admin") && u.email)
+                .map((u) => {
+                  const active = manualEmails.includes(u.email.toLowerCase());
+                  return (
+                    <Pressable key={u.email} testID={`mobile-bar-manual-doctor-${u.email}`}
+                      onPress={() => setManualEmails(active
+                        ? manualEmails.filter((e) => e !== u.email.toLowerCase())
+                        : [...manualEmails, u.email.toLowerCase()])}
+                      style={{ paddingVertical: 6, paddingHorizontal: 10, borderRadius: 999,
+                        backgroundColor: active ? colors.brandPrimary : colors.surfaceSecondary }}>
+                      <Text style={{ color: active ? colors.onBrandPrimary : colors.brandPrimary,
+                        fontWeight: "700", fontSize: 12 }}>{active ? "✓ " : ""}{u.name}</Text>
+                    </Pressable>
+                  );
+                })}
+            </View>
+          )}
+          <Field testID="mobile-bar-manual-caption"
+            label="Caption for this send only (empty = saved caption)"
+            value={manualCaption} onChangeText={setManualCaption} maxLength={300} multiline
+            placeholder={settings.mobileBarCaption} />
+          <PrimaryButton testID="mobile-bar-send-now" title="Send notification now"
+            onPress={() => {
+              try {
+                const result = sendManualMobileBarNotifications(user, {
+                  mode: manualMode,
+                  specialty: manualSpecialty as any,
+                  emails: manualEmails,
+                  title: barTitle,
+                  caption: manualCaption.trim() || barCaption,
+                });
+                queueDriveBackupForTable("dept_records");
+                try { refreshOrthoCloudSync(); } catch {}
+                toast(result.sent.length
+                  ? `Notification sent to ${result.sent.length} doctor(s): ${result.sent.map((s) => s.toName).join(", ")}`
+                  : "No doctor has undone operation notes now.", result.sent.length ? "success" : "error");
+                onChanged();
+              } catch (e: any) {
+                toast(String(e?.message || "Manual send failed."), "error");
+              }
+            }} />
           <Text style={styles.sectionTitle}>Which specialty does which note (select multiple)</Text>
           <Text style={styles.help}>
             Tick every specialty that should get this note — for example Operation Note:

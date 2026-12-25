@@ -36,6 +36,7 @@ import {
   type NotificationAudience,
   type NotificationCategory,
   buildPendingNoteQueue, normalizePendingNoteSettings, normalizeSpecialties, normalizeSpecialty,
+  renderMobileBarCaption,
   pendingNoteTypeLabel, pendingTypeForReview,
   type DoctorSpecialty, type PendingNoteItem, type PendingNoteSettings,
   type NotificationPrefs,
@@ -1251,6 +1252,7 @@ export const DEPT_KINDS = [
   "vitals", "order", "task", "transfer", "operation", "delete_permission", "note_page",
   "patient_visit_audit", "bug_report",
   "pending_note_settings", "doctor_specialty", "pending_note_shift", "pending_note_snooze", "note_comment",
+  "mobile_bar_notification",
 ] as const;
 
 export function addDeptEntry(input: {
@@ -2240,6 +2242,96 @@ export function getPendingNotesForUser(
     now,
   });
   return { settings, specialty, queue };
+}
+
+export type ManualMobileBarNotification = {
+  id: string; toEmail: string; toName: string; title: string; body: string;
+  count: number; sentAt: string; sentByName: string;
+};
+
+/**
+ * Admin manual mobile-bar send, anytime, with modified caption.
+ * Targets: all doctors/admins with undone operation notes, one
+ * specialty, or specific doctors. One synced dept_record per
+ * recipient; their device shows it in the notification bar on
+ * background sync / next open, exactly once (dedupe by record id).
+ * Caption placeholders {doctor} {count} {patients} render per doctor.
+ */
+export function sendManualMobileBarNotifications(
+  user: DeptUser,
+  input: {
+    mode: "all" | "specialty" | "specific";
+    specialty?: DoctorSpecialty;
+    emails?: string[];
+    title?: string;
+    caption?: string;
+  },
+): { sent: ManualMobileBarNotification[]; skippedZero: number } {
+  if (String(user.role || "").trim().toLowerCase() !== "admin") {
+    throw new Error("Only admin can send notification manually.");
+  }
+  const settings = getPendingNoteSettings();
+  const title = String(input.title || settings.mobileBarTitle).trim().slice(0, 80)
+    || settings.mobileBarTitle;
+  const caption = String(input.caption || settings.mobileBarCaption).trim().slice(0, 300)
+    || settings.mobileBarCaption;
+  const wanted = new Set((input.emails || []).map((e) => e.trim().toLowerCase()).filter(Boolean));
+  const sent: ManualMobileBarNotification[] = [];
+  let skippedZero = 0;
+  for (const target of listDepartmentUsers()) {
+    const role = String(target.role || "").trim().toLowerCase();
+    if ((role !== "doctor" && role !== "admin") || !target.email) continue;
+    const email = target.email.trim().toLowerCase();
+    if (input.mode === "specific" && !wanted.has(email)) continue;
+    if (input.mode === "specialty") {
+      const specs = getDoctorSpecialties(target);
+      if (!input.specialty || !specs.includes(input.specialty)) continue;
+    }
+    const queue = getPendingNotesForUser(target).queue
+      .filter((i) => i.noteType === "operation");
+    if (input.mode !== "specific" && queue.length === 0) { skippedZero += 1; continue; }
+    const body = renderMobileBarCaption(caption, {
+      doctor: target.name, count: queue.length,
+      patients: queue.map((i) => `${i.patientName} (MR ${i.mrNo})`),
+    });
+    const record = insertRecord({
+      kind: "mobile_bar_notification",
+      title,
+      summary: body,
+      payload: {
+        toEmail: email, toName: target.name, title, body,
+        count: queue.length, sentAt: nowIso(), sentByName: user.name, manual: true,
+      },
+      user,
+    });
+    sent.push({
+      id: record.id, toEmail: email, toName: target.name, title, body,
+      count: queue.length, sentAt: String(record.payload.sentAt || record.createdAt),
+      sentByName: user.name,
+    });
+  }
+  if (input.mode === "specific" && sent.length === 0) {
+    throw new Error("Select at least one doctor to send.");
+  }
+  return { sent, skippedZero };
+}
+
+/** Manual mobile-bar sends addressed to this user, newest first. */
+export function listManualMobileBarForUser(email: string): ManualMobileBarNotification[] {
+  const mine = String(email || "").trim().toLowerCase();
+  if (!mine) return [];
+  return listDeptRecords("mobile_bar_notification")
+    .filter((r) => String(r.payload.toEmail || "").trim().toLowerCase() === mine)
+    .map((r) => ({
+      id: r.id,
+      toEmail: mine,
+      toName: String(r.payload.toName || ""),
+      title: String(r.payload.title || r.title || "Operation notes pending"),
+      body: String(r.payload.body || r.summary || ""),
+      count: Number(r.payload.count || 0),
+      sentAt: String(r.payload.sentAt || r.createdAt),
+      sentByName: String(r.payload.sentByName || r.createdByName || ""),
+    }));
 }
 
 /** "Do later": hide this item for this doctor until the snooze ends. */

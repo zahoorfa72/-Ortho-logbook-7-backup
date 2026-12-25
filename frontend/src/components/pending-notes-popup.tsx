@@ -12,9 +12,14 @@ import { useAuth } from "@/src/auth/AuthContext";
 import { useTheme } from "@/src/theme";
 import {
   getPendingNotesForUser, listDepartmentUsers, listDoctorSpecialties,
+  listManualMobileBarForUser,
   shiftPendingNote, snoozePendingNote,
   type DeptUser,
 } from "@/src/department/dept-store";
+import {
+  markManualMobileBarShown, showMobileBarNotification,
+  syncMobileBarAlerts, unseenManualMobileBarIds,
+} from "@/src/utils/operation-note-bar";
 import {
   normalizeSpecialties, pendingSequenceLabel, specialtyLabel,
   type PendingNoteItem, type PendingNoteSettings,
@@ -62,6 +67,26 @@ export function PendingNotesPopup() {
       });
       setSettings(result.settings);
       setQueue(result.queue);
+      // Mobile notification bar: keep 1pm/8pm scheduled alerts equal
+      // to the live undone-operation count; show admin manual sends
+      // once each. Fire-and-forget, never blocks the popup.
+      const operationItems = result.queue.filter((i) => i.noteType === "operation");
+      void syncMobileBarAlerts(result.settings, {
+        doctorName: user.name || "Doctor",
+        count: operationItems.length,
+        patients: operationItems.map((i) => `${i.patientName} (MR ${i.mrNo})`),
+      }).catch(() => {});
+      void (async () => {
+        const manual = listManualMobileBarForUser(user.email).slice(0, 5);
+        const unseen = await unseenManualMobileBarIds(manual.map((m) => m.id));
+        const shown: string[] = [];
+        for (const m of manual.filter((x) => unseen.includes(x.id))) {
+          if (await showMobileBarNotification(m.title, m.body, `manual-${m.id}`)) {
+            shown.push(m.id);
+          }
+        }
+        if (shown.length) await markManualMobileBarShown(shown);
+      })().catch(() => {});
       // Web sync can arrive after first refresh: do not lock an empty
       // session (that hid the doctor popup on web). Start only when
       // queue exists; grow total if more arrive before handling any.
