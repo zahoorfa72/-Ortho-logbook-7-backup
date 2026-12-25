@@ -29,7 +29,7 @@ test("smart link page: app scheme first on phone, web fallback",()=>{
 });
 test("digest, manual and queued email all rebuild smart links for every patient",()=>{
   const store=read("frontend/src/department/dept-store.ts");
-  assert.equal((store.match(/links: patientSmartLinks\(patientLinks\)/g)||[]).length,2);
+  assert.equal((store.match(/links: patientSmartLinks\(patientLinks\)/g)||[]).length,3);
   assert.doesNotMatch(store,/\(MR \$\{l\.mrNo\}\) web/);
   const email=read("frontend/src/department/dept-email.ts");
   assert.match(email,/patientSmartLinks\(record\.payload\.patientLinks\)/);
@@ -44,7 +44,7 @@ test("admin select patients operation note done, others stay undone",()=>{
   assert.match(store,/adminSelectedDone: true/);
   const ui=read("frontend/app/(tabs)/department.tsx");
   assert.match(ui,/Select patients — operation note done/);
-  assert.match(ui,/Done selected operation notes/);
+  assert.match(ui,/Done selected \(/);
   assert.match(ui,/dept-opnote-select-all/);
-  assert.match(ui,/markSelectedOperationNotesDone\(deptUser, selectedUndone\)/);
+  assert.match(ui,/markSelectedOperationNotesDone\(deptUser, validSelectedUndone\)/);
 });

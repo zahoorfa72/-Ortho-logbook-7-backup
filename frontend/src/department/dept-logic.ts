@@ -433,22 +433,39 @@ export function undoneAgeDays(sinceIso: string | null | undefined, now: Date = n
   return Math.max(0, Math.floor((now.getTime() - since) / 86400000));
 }
 
-/** Undone-note email days (UTC weekday: 0 Sun .. 6 Sat): Monday,
- * Wednesday, Friday, Sunday -- email 4 times a week only
- * (user 2026-12-24), never daily. In-app stays daily. */
+/** Undone-note email days (weekday: 0 Sun .. 6 Sat): Monday,
+ * Wednesday, Friday, Sunday -- email 4 times a week only, at 9pm
+ * Pakistan time (user 2026-12-25), never daily, never on app open
+ * before 9pm. In-app stays daily. Pakistan is UTC+5, no DST. */
 export const UNDONE_EMAIL_WEEKDAYS = [1, 3, 5, 0];
+export const UNDONE_EMAIL_HOUR_PKT = 21;
+
+export function pktDayKey(now: Date = new Date()): string {
+  return new Date(now.getTime() + 5 * 3600000).toISOString().slice(0, 10);
+}
+
+/** Automatic undone email may send only Mon/Wed/Fri/Sun at/after
+ * 21:00 PKT, and only for that same PKT day's digest: a stale queued
+ * digest opened on a later day is held (a fresh digest goes on the
+ * next scheduled day), so queued mail can never leak out daily. */
+export function undoneEmailDueAt(now: Date = new Date(), reminderDay?: string): boolean {
+  const pkt = new Date(now.getTime() + 5 * 3600000);
+  if (!UNDONE_EMAIL_WEEKDAYS.includes(pkt.getUTCDay())) return false;
+  if (pkt.getUTCHours() < UNDONE_EMAIL_HOUR_PKT) return false;
+  if (reminderDay && reminderDay !== pktDayKey(now)) return false;
+  return true;
+}
 
 /** Repeated reminder plan: in-app every day until done; email only
- * 4 times a week (Mon/Wed/Fri/Sun) once the note is 2+ days undone.
- * One digest per day. */
+ * Mon/Wed/Fri/Sun 21:00 PKT once the note is 2+ days undone. */
 export function undoneReminderPlan(input: {
-  agesDays: number[]; lastReminderDay?: string; today: string;
+  agesDays: number[]; lastReminderDay?: string; today: string; now?: Date;
 }): { dueInApp: boolean; dueEmail: boolean; overdueCount: number } {
   const overdueCount = (input.agesDays || []).filter((d) => d >= 2).length;
   const dueInApp = (input.agesDays || []).length > 0 && input.lastReminderDay !== input.today;
-  const weekday = new Date(`${input.today}T00:00:00Z`).getUTCDay();
-  const emailDay = UNDONE_EMAIL_WEEKDAYS.includes(weekday);
-  return { dueInApp, dueEmail: dueInApp && overdueCount > 0 && emailDay, overdueCount };
+  const emailDue = input.now ? undoneEmailDueAt(input.now, input.today)
+    : UNDONE_EMAIL_WEEKDAYS.includes(new Date(`${input.today}T00:00:00Z`).getUTCDay());
+  return { dueInApp, dueEmail: overdueCount > 0 && emailDue, overdueCount };
 }
 
 const stripImageData = (value: string) =>

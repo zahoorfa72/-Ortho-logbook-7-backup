@@ -17,7 +17,7 @@
 // never pops a Google chooser/consent on app open: with no Google
 // connected, or consent cancelled in the last day, jobs stay pending
 // untouched until the clinic Google is connected / test email tapped.
-import { applyEmailAttempt, buildDoctorEmail, patientFileLinks, patientSmartLinks, type EmailJob } from "@/src/department/dept-logic";
+import { applyEmailAttempt, buildDoctorEmail, patientFileLinks, patientSmartLinks, undoneEmailDueAt, type EmailJob } from "@/src/department/dept-logic";
 import {
   listDeptRecords, updateDeptRecordPayload, type DeptUser,
 } from "@/src/department/dept-store";
@@ -93,6 +93,16 @@ export async function processEmailQueue(user: DeptUser, opts?: { manual?: boolea
           ? isAdmin
           : String(sender || record.createdByEmail || "").toLowerCase() === mine;
       if (!mineToSend) { pending += jobs.filter((j) => j.status !== "sent").length; continue; }
+      // Automatic undone-note email: Mon/Wed/Fri/Sun 21:00 PKT only,
+      // same PKT day only. A queued digest must never drain on app
+      // open on another day/time (that sent it daily). Admin manual
+      // send (opts.manual / manualUndoneEmail) is explicit, anytime.
+      if (!opts?.manual && record.payload.systemReminder === true
+        && record.payload.category === "operation_note"
+        && record.payload.manualUndoneEmail !== true
+        && !undoneEmailDueAt(new Date(), String(record.payload.reminderDay || ""))) {
+        pending += jobs.filter((j) => j.status !== "sent").length; continue;
+      }
       work.push({ record, jobs });
     }
     if (!work.length) return { sent, pending, failed };

@@ -28,7 +28,7 @@ import {
   normalizeEmailPrefs,
   patientFileLinks, patientSmartLinks,
   undoneAgeDays,
-  undoneReminderPlan,
+  undoneReminderPlan, pktDayKey, undoneEmailDueAt,
   emailJobsForNotification,
   notificationVisibleTo,
   poolNumbersToGenerate,
@@ -1092,22 +1092,26 @@ export function notify(input: {
     user: input.user,
   });
   if (input.email === false) return record;
+  return attachEmailJobs(record, input.user, input.category, input.audience, input.systemReminder === true);
+}
+
+/** Create email jobs on an existing notification (also used at 21:00
+ * PKT to upgrade today's in-app undone digest to email). */
+function attachEmailJobs(record: DeptRecord, user: DeptUser, category: NotificationCategory,
+  audience: NotificationAudience, systemReminder: boolean, extra: Record<string, any> = {}): DeptRecord {
   const prefsByEmail: Record<string, EmailPrefs> = {};
   for (const r of listDeptRecords("notification_pref")) {
     prefsByEmail[String(r.payload.email || "").toLowerCase()] = normalizeEmailPrefs(r.payload.emailPrefs);
   }
   const emailJobs = emailJobsForNotification({
     notificationId: record.id,
-    category: input.category,
-    audience: input.audience,
-    senderEmail: input.systemReminder ? "" : input.user.email,
+    category,
+    audience,
+    senderEmail: systemReminder ? "" : user.email,
     users: listDepartmentUsers(),
     emailPrefsByEmail: prefsByEmail,
   });
-  if (emailJobs.length) {
-    return updateRecord(record.id, { payload: { ...record.payload, emailJobs } }, input.user) || record;
-  }
-  return record;
+  return updateRecord(record.id, { payload: { ...record.payload, ...extra, emailJobs } }, user) || record;
 }
 
 /** Update a dept record payload (email queue status transitions). */
@@ -1187,7 +1191,7 @@ export function listNotificationsFor(user: DeptUser): (DeptRecord & { read: bool
     ? operationNoteUndonePatientIds(user.role) : new Set<string>();
   const fresh = notifications.filter((r) => {
     if (r.payload.category !== "operation_note") return true;
-    if (String(r.payload.reminderDay || "") !== today()) return false;
+    if (String(r.payload.reminderDay || "") !== pktDayKey()) return false;
     const links = Array.isArray(r.payload.patientLinks) ? r.payload.patientLinks : [];
     return !links.length || links.some((l: any) => undoneNow.has(String(l.patientId || "")));
   });
@@ -1651,14 +1655,37 @@ export function ensureOperationNoteReminders(user: DeptUser, now: Date = new Dat
   if (role !== "doctor" && role !== "admin") return null;
   const undone = listUndoneOperationNotes(role, now);
   if (!undone.length) return null;
-  const day = now.toISOString().slice(0, 10);
+  const day = pktDayKey(now);
   const existing = listDeptRecords("notification").find((n) =>
     n.payload.category === "operation_note" && String(n.payload.reminderDay || "") === day);
   const plan = undoneReminderPlan({
     agesDays: undone.map((u) => u.ageDays),
     lastReminderDay: existing ? day : "",
     today: day,
+    now,
   });
+  if (existing) {
+    // Today's in-app digest already exists. Only at Mon/Wed/Fri/Sun
+    // 21:00 PKT does it gain email jobs, exactly once.
+    const jobs = Array.isArray(existing.payload.emailJobs) ? existing.payload.emailJobs : [];
+    if (!plan.dueEmail || jobs.length || existing.payload.undoneEmailQueuedDay === day) return null;
+    const patientLinks = undone.map((u) => ({
+      patientId: u.patientId, name: u.name, mrNo: u.mrNo, ageDays: u.ageDays,
+      ...patientFileLinks(u.patientId),
+    }));
+    const overdue = patientLinks.filter((l) => l.ageDays >= 2);
+    return attachEmailJobs(existing, user, "operation_note", { type: "all_doctors" }, true, {
+      undoneEmailQueuedDay: day,
+      patientLinks,
+      emailContext: {
+        emailBody: `${undone.length} operation note(s) are undone. Every patient is listed below with a direct link — tap a name and it opens the Ortho Logbook app if installed, otherwise the web app.`,
+        patientName: overdue.length === 1 ? overdue[0].name : `${overdue.length} patients`,
+        mrNo: overdue.length === 1 ? overdue[0].mrNo : "",
+        requestText: `${patientLinks.length} patient(s) below — tap a name to open that patient file.`,
+        links: patientSmartLinks(patientLinks),
+      },
+    });
+  }
   if (!plan.dueInApp) return null;
   const patientLinks = undone.map((u) => ({
     patientId: u.patientId, name: u.name, mrNo: u.mrNo, ageDays: u.ageDays,
@@ -1677,7 +1704,7 @@ export function ensureOperationNoteReminders(user: DeptUser, now: Date = new Dat
     systemReminder: true,
     deterministicId: `opnote-reminder-${day}`,
     email: plan.dueEmail,
-    extraPayload: { reminderDay: day, patientLinks },
+    extraPayload: { reminderDay: day, patientLinks, ...(plan.dueEmail ? { undoneEmailQueuedDay: day } : {}) },
     emailContext: {
       emailBody: `${undone.length} operation note(s) are undone. Every patient is listed below with a direct link — tap a name and it opens the Ortho Logbook app if installed, otherwise the web app.`,
       patientName: overdue.length === 1 ? overdue[0].name : `${overdue.length} patients`,
