@@ -38,6 +38,16 @@ function nativeNotifications(): any | null {
   if (Platform.OS === "web") return null;
   if (nativeCache !== undefined) return nativeCache;
   try {
+    // CRASH FIX 1.6.85: on the old APK (OTA only) the native module is
+    // absent. Evaluating the expo-notifications JS graph there calls
+    // requireNativeModule at module top level for ~13 modules and the
+    // app closed immediately on open (user report 2026-12-26, 1.6.84).
+    // Probe with requireOptionalNativeModule FIRST: it returns null
+    // without evaluating the package, so old phones never load it.
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const core = require("expo-modules-core");
+    const probe = core?.requireOptionalNativeModule?.("ExpoNotificationScheduler");
+    if (!probe) { nativeCache = null; return nativeCache; }
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     nativeCache = require("expo-notifications");
     try {

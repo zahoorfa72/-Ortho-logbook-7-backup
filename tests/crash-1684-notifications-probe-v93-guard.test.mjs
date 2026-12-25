@@ -1,0 +1,16 @@
+import assert from "node:assert";
+import fs from "node:fs";
+const src = fs.readFileSync("frontend/src/utils/operation-note-bar.ts","utf8");
+const probe = src.indexOf("requireOptionalNativeModule");
+const load = src.indexOf('require("expo-notifications")');
+assert(probe > -1, "optional native probe present");
+assert(load > probe, "probe runs before loading expo-notifications package");
+assert(src.includes('if (!probe) { nativeCache = null; return nativeCache; }'), "old APK returns null without loading package");
+const app = JSON.parse(fs.readFileSync("frontend/app.json","utf8")).expo;
+assert.equal(app.version, "1.6.85");
+console.log("v93 crash probe guard pass");
+const g = fs.readFileSync("frontend/src/utils/google-signin.ts","utf8");
+assert(g.includes("AUTO RETRY, NO TAP"), "web google auto retry");
+assert(g.includes("Math.min(15_000 * 2 ** autoRetryAttempt, 5 * 60_000)"), "backoff capped 5m");
+assert(g.includes("void renewTokenSilently(true)"), "retry bypasses cooldown, no tap");
+console.log("v93 web google auto-retry guard pass");
