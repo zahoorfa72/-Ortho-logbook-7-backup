@@ -1094,16 +1094,43 @@ function PendingNotesSetup({ user, onChanged, openPatientFile }: {
             [{value:0,label:"All"},{value:5,label:"5"},{value:10,label:"10"},{value:20,label:"20"},{value:50,label:"50"}],
             settings.emailPatientLimit,
             (n) => save({ ...settings, emailPatientLimit: n }))}
-          <Text style={styles.sectionTitle}>Which specialty does which note</Text>
-          {PENDING_NOTE_TYPES.map((t) => (
-            <View key={t.key}>
-              <Text style={styles.cardTitle}>{t.label}</Text>
-              {chips(`pending-notes-map-${t.key}`,
-                DOCTOR_SPECIALTIES.map((sp) => ({ value: sp.key, label: sp.label })),
-                settings.mapping[t.key],
-                (v) => save({ ...settings, mapping: { ...settings.mapping, [t.key]: v } }))}
-            </View>
-          ))}
+          <Text style={styles.sectionTitle}>Which specialty does which note (select multiple)</Text>
+          <Text style={styles.help}>
+            Tick every specialty that should get this note — for example Operation Note:
+            Orthopaedic + General Physician. Pending note popup goes to doctors of ANY
+            ticked specialty. Keep at least one ticked.
+          </Text>
+          {PENDING_NOTE_TYPES.map((t) => {
+            const current = settings.mapping[t.key] || [];
+            return (
+              <View key={t.key}>
+                <Text style={styles.cardTitle}>{t.label} · {current.map(specialtyLabel).join(", ")}</Text>
+                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginVertical: 4 }}>
+                  {DOCTOR_SPECIALTIES.map((sp) => {
+                    const active = current.includes(sp.key);
+                    return (
+                      <Pressable key={sp.key} testID={`pending-notes-map-${t.key}-${sp.key}`}
+                        onPress={() => {
+                          const next = active
+                            ? current.filter((k) => k !== sp.key)
+                            : [...current, sp.key];
+                          if (!next.length) {
+                            toast("Keep at least one specialty for this note.", "error");
+                            return;
+                          }
+                          save({ ...settings, mapping: { ...settings.mapping, [t.key]: next } });
+                        }}
+                        style={{ paddingVertical: 6, paddingHorizontal: 10, borderRadius: 999,
+                          backgroundColor: active ? colors.brandPrimary : colors.surfaceSecondary }}>
+                        <Text style={{ color: active ? colors.onBrandPrimary : colors.brandPrimary,
+                          fontWeight: "700", fontSize: 12 }}>{active ? "✓ " : ""}{sp.label}</Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+            );
+          })}
           <Text style={styles.sectionTitle}>Doctor specialty</Text>
           <Text style={styles.help}>
             Choose each doctor's specialty — tap to select MULTIPLE. It works from here — no need to remake the ID.
