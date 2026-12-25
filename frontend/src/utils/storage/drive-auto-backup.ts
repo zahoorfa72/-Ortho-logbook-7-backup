@@ -5,6 +5,7 @@ import { AppState, InteractionManager, Platform } from "react-native";
 import {
   backupIncrementalToGoogleDrive,
   getConnectedGoogleAccount,
+  renewGoogleAccount,
   restoreGoogleAccountSilently,
   retryPendingPatientImagePdfUploads,
   retryPendingNoteImageUploads,
@@ -414,7 +415,9 @@ export function setAutomaticDriveBackupPaused(_paused: boolean) {
   if (pendingTables.size && !disposed && !uploading) scheduleBackup();
 }
 export function refreshAutomaticDriveBackup() {
-  void loadPendingTables().then(async () => {
+  // Tap-to-retry is a real gesture: renew Google token first (no chooser
+  // for saved account), then retry. Dead token was retried as-is forever.
+  void renewGoogleAccount().catch(() => {}).then(() => loadPendingTables()).then(async () => {
     if (!pendingTables.size) {
       // An empty queue only proves nothing is queued — not that Drive ever
       // confirmed a backup. The old code claimed "up to date" even when

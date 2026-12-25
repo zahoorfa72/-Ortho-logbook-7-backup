@@ -159,17 +159,17 @@ export function DriveSyncIndicator() {
     ? "Backup waiting"
     : state.phase === "uploading"
       ? `Uploading backup${pct ? ` ${Math.round(Number(pct))}%` : "…"}`
-      : state.phase === "watching" ? "Drive backup watching" : state.phase === "success" ? "Backup uploaded" : state.phase === "error" ? "Drive backup failed · tap to retry" : "Uploading backup…";
+      : state.phase === "watching" ? "Drive backup watching" : state.phase === "success" ? "Backup uploaded" : state.phase === "error" ? ("Drive backup failed · tap to retry · " + String(state.message || "").replace(/^Drive backup failed:\s*/i, "").slice(0, 90)) : "Uploading backup…";
 
   return (
     <MovableOverlayPill
       storageKey="ortho_drive_pill_position_v4"
       defaultPosition={safePillDefaults({ width, height, topInset: insets.top, bottomInset: insets.bottom }).backup}
       onTap={() => refreshHandler?.()}
-      style={{ maxWidth: 260, flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 7, paddingVertical: 4, borderRadius: 14, backgroundColor, opacity: 0.94 }}
+      style={{ maxWidth: 330, flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 7, paddingVertical: 4, borderRadius: 14, backgroundColor, opacity: 0.94 }}
     >
       {active ? <ActivityIndicator size="small" color={color} /> : null}
-      <Text numberOfLines={1} style={{ color, fontSize: 10, fontWeight: "700", flexShrink: 1 }}>{label}</Text>
+      <Text numberOfLines={2} style={{ color, fontSize: 10, fontWeight: "700", flexShrink: 1 }}>{label}</Text>
     </MovableOverlayPill>
   );
 }
