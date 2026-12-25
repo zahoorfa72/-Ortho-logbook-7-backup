@@ -1227,6 +1227,24 @@ export function normalizeSpecialty(
   return String(role || "").trim().toLowerCase() === "admin" ? "orthopaedic" : "other";
 }
 
+/** Multiple specialties per doctor: admin can tick several (e.g.
+ * Orthopaedic + General Physician); pending notes for ANY of them
+ * reach that doctor. Empty/invalid falls back to designation guess. */
+export function normalizeSpecialties(
+  values: readonly (string | null | undefined)[] | string | null | undefined,
+  designation?: string | null,
+  role?: string | null,
+): DoctorSpecialty[] {
+  const list = Array.isArray(values) ? values : [values];
+  const out: DoctorSpecialty[] = [];
+  for (const v of list) {
+    const key = String(v || "").trim().toLowerCase().replace(/[\s-]+/g, "_");
+    if ((DOCTOR_SPECIALTIES as readonly { key: string }[]).some((s) => s.key === key)
+      && !out.includes(key as DoctorSpecialty)) out.push(key as DoctorSpecialty);
+  }
+  return out.length ? out : [normalizeSpecialty(null, designation, role)];
+}
+
 export const PENDING_NOTE_TYPES = [
   { key: "operation", label: "Operation Note" },
   { key: "preop", label: "Pre-op Note" },
@@ -1357,7 +1375,7 @@ export type PendingNoteSnooze = { key: string; email: string; untilIso: string }
  */
 export function buildPendingNoteQueue(input: {
   settings: PendingNoteSettings;
-  viewer: { email: string; role: string; specialty: DoctorSpecialty };
+  viewer: { email: string; role: string; specialty?: DoctorSpecialty; specialties?: DoctorSpecialty[] };
   items: PendingNoteItem[];
   shifts?: PendingNoteShift[];
   snoozes?: PendingNoteSnooze[];
@@ -1388,7 +1406,7 @@ export function buildPendingNoteQueue(input: {
     } else if (item.noteType === "task") {
       mine = false; // tasks enter only when assigned/shifted to the doctor
     } else {
-      mine = settings.mapping[item.noteType as PendingNoteType] === viewer.specialty;
+      mine = (viewer.specialties?.length ? viewer.specialties : [viewer.specialty]).includes(settings.mapping[item.noteType as PendingNoteType]);
     }
     if (!mine) continue;
     seen.add(item.key);

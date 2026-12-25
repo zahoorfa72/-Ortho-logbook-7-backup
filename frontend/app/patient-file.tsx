@@ -1380,7 +1380,15 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
             <Ionicons name="close" size={26} color="#1E2A22" />
           </Pressable>
           <Text style={{ flex: 1, textAlign: "center", fontSize: 22, fontWeight: "800", color: "#1E2A22" }}>{noteCategoryLabel(noteCategory)}</Text>
-          <View style={{ width: 36 }} />
+          {/* Small Save at TOP: always visible while typing, never
+              hidden under the keyboard like the old bottom button. */}
+          {editable ? (
+            <Pressable testID="note-fullscreen-save" accessibilityLabel="Save note page" onPress={save} disabled={!dirty}
+              style={{ minHeight: 32, paddingHorizontal: 10, borderRadius: 8, backgroundColor: "#2F5D46", opacity: dirty ? 1 : 0.45, flexDirection: "row", alignItems: "center", gap: 4, justifyContent: "center" }}>
+              <Text style={{ color: "#fff", fontWeight: "700", fontSize: 12 }}>Save</Text>
+              <Ionicons name="checkmark" size={14} color="#fff" />
+            </Pressable>
+          ) : <View style={{ width: 36 }} />}
         </View>
       )}
       {/* Editor name/date in a reserved row ABOVE the paper — never
@@ -1462,7 +1470,7 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
                 below is the only copy (no duplicate box under the page);
                 when not typing, this paper text is the only copy. */}
             {typeStyle === "letters" && !!draft && mode !== "type" && (
-              <Text pointerEvents="none" testID="note-page-typed-letters" style={{ position: "absolute", left: 42, top: startLine * lineH + 3, right: 10, fontSize: 15, lineHeight: lineH, color: "#1E2A22" }}>{draft}</Text>
+              <Text pointerEvents="none" testID="note-page-typed-letters" style={{ position: "absolute", left: 42, top: startLine * lineH + 3, right: 10, fontSize: 17, lineHeight: lineH, fontWeight: "500", letterSpacing: 0.2, color: "#12241A" }}>{draft}</Text>
             )}
             {editable && mode === "type" && (
               <TextInput ref={typeInputRef} value={draft} onChangeText={onDraftChange} autoFocus={fullOpen} multiline
@@ -1472,8 +1480,8 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
                 textAlignVertical="top" underlineColorAndroid="transparent"
                 style={{ position: "absolute", left: 42, top: startLine * lineH + 3, width: Math.max(120, pageW - 52),
                   height: Math.max(lineH, (contentLines - startLine) * lineH), padding: 0, margin: 0,
-                  fontSize: 15, lineHeight: lineH, includeFontPadding: false,
-                  color: typeStyle === "hand" ? "transparent" : "#1E2A22",
+                  fontSize: 17, lineHeight: lineH, fontWeight: "500", letterSpacing: 0.2, includeFontPadding: false,
+                  color: typeStyle === "hand" ? "transparent" : "#12241A",
                   backgroundColor: "transparent", borderWidth: 0,
                   // Web textarea defaults (dark box, huge text, no wrap on
                   // the ruled line) must never show: small letters on the
@@ -1624,7 +1632,7 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
               <PenColorDots testIDPrefix="note" value={penColor} onChange={(c) => { setPenColor(c); if (mode !== "type") setMode("pen"); }} />
             </View>
           )}
-          {/* Mockup row 3: words / saved state + Save Note */}
+          {/* Row 3: words / saved state (Save is small at top, above keyboard) */}
           <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
             <Text testID="note-current-line" style={{ fontSize: 12, color: "#5B6B5E", flex: 1 }}>
               {draft.trim() ? draft.trim().split(/\s+/).length : 0} words · Line {currentTypingLine + 1} · {dirty ? "Not saved" : "Saved ✓"}
@@ -1642,11 +1650,6 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
                 <Ionicons name="trash-outline" size={18} color="#B3261E" />
               </Pressable>
             )}
-            <Pressable testID="note-fullscreen-save" accessibilityLabel="Save note page" onPress={save} disabled={!dirty}
-              style={{ minHeight: 44, paddingHorizontal: 18, borderRadius: 10, backgroundColor: "#2F5D46", opacity: dirty ? 1 : 0.45, flexDirection: "row", alignItems: "center", gap: 6, justifyContent: "center" }}>
-              <Text style={{ color: "#fff", fontWeight: "700", fontSize: 14 }}>Save Note</Text>
-              <Ionicons name="checkmark" size={17} color="#fff" />
-            </Pressable>
           </View>
         </View>
       )}

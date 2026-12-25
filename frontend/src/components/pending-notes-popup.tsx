@@ -16,7 +16,7 @@ import {
   type DeptUser,
 } from "@/src/department/dept-store";
 import {
-  normalizeSpecialty, pendingSequenceLabel, specialtyLabel,
+  normalizeSpecialties, pendingSequenceLabel, specialtyLabel,
   type PendingNoteItem, type PendingNoteSettings,
 } from "@/src/department/dept-logic";
 import { queueDriveBackupForTable } from "@/src/utils/storage/drive-auto-backup";
@@ -149,11 +149,11 @@ export function PendingNotesPopup() {
       && u.email.toLowerCase() !== deptUser.email.toLowerCase())
     .map((u) => ({
       ...u,
-      specialty: normalizeSpecialty(specialties[u.email.toLowerCase()], u.designation, u.role),
+      specialties: normalizeSpecialties(specialties[u.email.toLowerCase()], u.designation, u.role),
     }))
     .sort((a, b) => {
-      const mine = getPendingNotesSpecialtyRank(a.specialty, settings, current);
-      const other = getPendingNotesSpecialtyRank(b.specialty, settings, current);
+      const mine = getPendingNotesSpecialtyRank(a.specialties, settings, current);
+      const other = getPendingNotesSpecialtyRank(b.specialties, settings, current);
       return mine - other || a.name.localeCompare(b.name);
     });
 
@@ -216,7 +216,7 @@ export function PendingNotesPopup() {
                   }}>
                   <Text style={{ fontWeight: "700", color: colors.onSurface }}>{u.name}</Text>
                   <Text style={{ color: colors.muted, fontSize: 12 }}>
-                    {specialtyLabel(u.specialty)} · {u.role}
+                    {u.specialties.map(specialtyLabel).join(", ")} · {u.role}
                   </Text>
                 </Pressable>
               ))}
@@ -255,10 +255,10 @@ export function PendingNotesPopup() {
 
 /** Same-specialty doctors first in the shift list. */
 function getPendingNotesSpecialtyRank(
-  specialty: string,
+  specialties: string[],
   settings: PendingNoteSettings,
   item: PendingNoteItem,
 ): number {
   if (item.noteType === "task") return 1;
-  return settings.mapping[item.noteType] === specialty ? 0 : 1;
+  return specialties.includes(settings.mapping[item.noteType]) ? 0 : 1;
 }

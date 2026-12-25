@@ -35,7 +35,7 @@ import {
   QR_POOL_SIZE,
   type NotificationAudience,
   type NotificationCategory,
-  buildPendingNoteQueue, normalizePendingNoteSettings, normalizeSpecialty,
+  buildPendingNoteQueue, normalizePendingNoteSettings, normalizeSpecialties, normalizeSpecialty,
   pendingNoteTypeLabel, pendingTypeForReview,
   type DoctorSpecialty, type PendingNoteItem, type PendingNoteSettings,
   type NotificationPrefs,
@@ -2073,20 +2073,53 @@ export function setPendingNoteSettings(user: DeptUser, settings: PendingNoteSett
 }
 
 /** email (lowercase) -> admin-set specialty. */
-export function listDoctorSpecialties(): Record<string, DoctorSpecialty> {
-  const out: Record<string, DoctorSpecialty> = {};
+/** email (lowercase) -> admin-set specialties (MULTIPLE allowed).
+ * Old single-specialty records still read correctly. */
+export function listDoctorSpecialties(): Record<string, DoctorSpecialty[]> {
+  const out: Record<string, DoctorSpecialty[]> = {};
   for (const r of listDeptRecords("doctor_specialty")) {
     const email = String(r.payload.email || "").trim().toLowerCase();
-    if (email) out[email] = normalizeSpecialty(String(r.payload.specialty || ""));
+    if (!email) continue;
+    const raw = Array.isArray(r.payload.specialties) && r.payload.specialties.length
+      ? r.payload.specialties : [r.payload.specialty];
+    out[email] = normalizeSpecialties(raw.map((v: any) => String(v || "")));
   }
   return out;
+}
+
+export function getDoctorSpecialties(input: {
+  email: string; role: string; designation?: string;
+}): DoctorSpecialty[] {
+  const set = listDoctorSpecialties()[String(input.email || "").trim().toLowerCase()];
+  return normalizeSpecialties(set, input.designation, input.role);
 }
 
 export function getDoctorSpecialty(input: {
   email: string; role: string; designation?: string;
 }): DoctorSpecialty {
-  const set = listDoctorSpecialties()[String(input.email || "").trim().toLowerCase()];
-  return normalizeSpecialty(set, input.designation, input.role);
+  return getDoctorSpecialties(input)[0];
+}
+
+export function setDoctorSpecialties(
+  user: DeptUser,
+  target: { email: string; name: string },
+  specialties: DoctorSpecialty[],
+) {
+  if (String(user.role || "").trim().toLowerCase() !== "admin") {
+    throw new Error("Only admin can set a doctor specialty.");
+  }
+  const email = String(target.email || "").trim().toLowerCase();
+  if (!email) throw new Error("Doctor email is missing.");
+  const clean = normalizeSpecialties(specialties);
+  const id = `doctor-specialty-${email.replace(/[^a-z0-9]+/g, "-")}`;
+  // specialty (first) kept for older app versions reading this record.
+  const payload = { email, name: target.name, specialties: clean, specialty: clean[0] };
+  const existing = getDeptRecord(id);
+  if (existing) return updateRecord(id, { payload }, user);
+  return insertRecord({
+    id, kind: "doctor_specialty",
+    title: `Specialty — ${target.name}`, payload, user,
+  });
 }
 
 export function setDoctorSpecialty(
@@ -2094,19 +2127,7 @@ export function setDoctorSpecialty(
   target: { email: string; name: string },
   specialty: DoctorSpecialty,
 ) {
-  if (String(user.role || "").trim().toLowerCase() !== "admin") {
-    throw new Error("Only admin can set a doctor specialty.");
-  }
-  const email = String(target.email || "").trim().toLowerCase();
-  if (!email) throw new Error("Doctor email is missing.");
-  const id = `doctor-specialty-${email.replace(/[^a-z0-9]+/g, "-")}`;
-  const payload = { email, name: target.name, specialty: normalizeSpecialty(specialty) };
-  const existing = getDeptRecord(id);
-  if (existing) return updateRecord(id, { payload }, user);
-  return insertRecord({
-    id, kind: "doctor_specialty",
-    title: `Specialty — ${target.name}`, payload, user,
-  });
+  return setDoctorSpecialties(user, target, [specialty]);
 }
 
 function pendingShiftRecords() {
@@ -2208,10 +2229,11 @@ export function getPendingNotesForUser(
   now: Date = new Date(),
 ): { settings: PendingNoteSettings; specialty: DoctorSpecialty; queue: PendingNoteItem[] } {
   const settings = getPendingNoteSettings();
-  const specialty = getDoctorSpecialty(user);
+  const specialties = getDoctorSpecialties(user);
+  const specialty = specialties[0];
   const queue = buildPendingNoteQueue({
     settings,
-    viewer: { email: user.email, role: user.role, specialty },
+    viewer: { email: user.email, role: user.role, specialty, specialties },
     items: settings.enabled ? collectPendingNoteItems(settings) : [],
     shifts: pendingShiftRecords(),
     snoozes: pendingSnoozeRecords(),
