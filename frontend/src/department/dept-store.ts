@@ -1665,6 +1665,13 @@ export function listUndoneOperationNotes(
  * the email (idempotency key is per notification+recipient).
  * Returns the digest created today, or null when none due/already done.
  */
+function limitedUndoneLinks(undone: UndoneOperationNote[]) {
+  const limit = getPendingNoteSettings().emailPatientLimit;
+  const shown = limit > 0 ? undone.slice(0, limit) : undone;
+  return { shown, hidden: undone.length - shown.length,
+    links: shown.map((u) => ({ patientId: u.patientId, name: u.name, mrNo: u.mrNo,
+      ageDays: u.ageDays, ...patientFileLinks(u.patientId) })) };
+}
 export function ensureOperationNoteReminders(user: DeptUser, now: Date = new Date()): DeptRecord | null {
   const role = String(user.role || "").trim().toLowerCase();
   if (role !== "doctor" && role !== "admin") return null;
@@ -1673,27 +1680,26 @@ export function ensureOperationNoteReminders(user: DeptUser, now: Date = new Dat
   const day = pktDayKey(now);
   const existing = listDeptRecords("notification").find((n) =>
     n.payload.category === "operation_note" && String(n.payload.reminderDay || "") === day);
+  const emailSettings = getPendingNoteSettings();
   const plan = undoneReminderPlan({
     agesDays: undone.map((u) => u.ageDays),
     lastReminderDay: existing ? day : "",
     today: day,
     now,
+    emailSettings,
   });
   if (existing) {
     // Today's in-app digest already exists. Only at Mon/Wed/Fri/Sun
     // 21:00 PKT does it gain email jobs, exactly once.
     const jobs = Array.isArray(existing.payload.emailJobs) ? existing.payload.emailJobs : [];
     if (!plan.dueEmail || jobs.length || existing.payload.undoneEmailQueuedDay === day) return null;
-    const patientLinks = undone.map((u) => ({
-      patientId: u.patientId, name: u.name, mrNo: u.mrNo, ageDays: u.ageDays,
-      ...patientFileLinks(u.patientId),
-    }));
-    const overdue = patientLinks.filter((l) => l.ageDays >= 2);
+    const { links: patientLinks, hidden: hiddenCount } = limitedUndoneLinks(undone);
+    const overdue = patientLinks.filter((l) => l.ageDays >= emailSettings.emailMinAgeDays);
     return attachEmailJobs(existing, user, "operation_note", { type: "all_doctors" }, true, {
       undoneEmailQueuedDay: day,
       patientLinks,
       emailContext: {
-        emailBody: `${undone.length} operation note(s) are undone. Every patient is listed below with a direct link — tap a name and it opens the Ortho Logbook app if installed, otherwise the web app.`,
+        emailBody: `${undone.length} operation note(s) are undone. Every patient is listed below with a direct link — tap a name and it opens the Ortho Logbook app if installed, otherwise the web app.${hiddenCount ? ` ${hiddenCount} more patient(s) are in Dept -> Alerts (admin email limit).` : ""}`,
         patientName: overdue.length === 1 ? overdue[0].name : `${overdue.length} patients`,
         mrNo: overdue.length === 1 ? overdue[0].mrNo : "",
         requestText: `${patientLinks.length} patient(s) below — tap a name to open that patient file.`,
@@ -1702,11 +1708,8 @@ export function ensureOperationNoteReminders(user: DeptUser, now: Date = new Dat
     });
   }
   if (!plan.dueInApp) return null;
-  const patientLinks = undone.map((u) => ({
-    patientId: u.patientId, name: u.name, mrNo: u.mrNo, ageDays: u.ageDays,
-    ...patientFileLinks(u.patientId),
-  }));
-  const overdue = patientLinks.filter((l) => l.ageDays >= 2);
+  const { links: patientLinks, hidden: hiddenCount } = limitedUndoneLinks(undone);
+  const overdue = patientLinks.filter((l) => l.ageDays >= emailSettings.emailMinAgeDays);
   const body = undone.map((u) =>
     `${u.name} (MR ${u.mrNo}) — operation note undone ${u.ageDays} day(s)`).join("\n");
   return notify({
@@ -1721,7 +1724,7 @@ export function ensureOperationNoteReminders(user: DeptUser, now: Date = new Dat
     email: plan.dueEmail,
     extraPayload: { reminderDay: day, patientLinks, ...(plan.dueEmail ? { undoneEmailQueuedDay: day } : {}) },
     emailContext: {
-      emailBody: `${undone.length} operation note(s) are undone. Every patient is listed below with a direct link — tap a name and it opens the Ortho Logbook app if installed, otherwise the web app.`,
+      emailBody: `${undone.length} operation note(s) are undone. Every patient is listed below with a direct link — tap a name and it opens the Ortho Logbook app if installed, otherwise the web app.${hiddenCount ? ` ${hiddenCount} more patient(s) are in Dept -> Alerts (admin email limit).` : ""}`,
       patientName: overdue.length === 1 ? overdue[0].name : `${overdue.length} patients`,
       mrNo: overdue.length === 1 ? overdue[0].mrNo : "",
       requestText: `${patientLinks.length} patient(s) below — tap a name to open that patient file.`,
@@ -1740,10 +1743,7 @@ export function createManualUndoneOperationNoteEmail(user: DeptUser, now: Date =
   }
   const undone = listUndoneOperationNotes("admin", now);
   if (!undone.length) return null;
-  const patientLinks = undone.map((u) => ({
-    patientId: u.patientId, name: u.name, mrNo: u.mrNo, ageDays: u.ageDays,
-    ...patientFileLinks(u.patientId),
-  }));
+  const { links: patientLinks, hidden: hiddenCount } = limitedUndoneLinks(undone);
   return notify({
     category: "operation_note",
     audience: { type: "all_doctors" },
@@ -1756,7 +1756,7 @@ export function createManualUndoneOperationNoteEmail(user: DeptUser, now: Date =
     email: true,
     extraPayload: { manualUndoneEmail: true, patientLinks },
     emailContext: {
-      emailBody: `${undone.length} operation note(s) are undone. Every patient is listed below with a direct link — tap a name and it opens the Ortho Logbook app if installed, otherwise the web app.`,
+      emailBody: `${undone.length} operation note(s) are undone. Every patient is listed below with a direct link — tap a name and it opens the Ortho Logbook app if installed, otherwise the web app.${hiddenCount ? ` ${hiddenCount} more patient(s) are in Dept -> Alerts (admin email limit).` : ""}`,
       patientName: undone.length === 1 ? undone[0].name : `${undone.length} patients`,
       mrNo: undone.length === 1 ? undone[0].mrNo : "",
       requestText: `${undone.length} patient(s) below — tap a name to open that patient file.`,

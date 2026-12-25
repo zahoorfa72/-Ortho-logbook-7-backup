@@ -1055,6 +1055,45 @@ function PendingNotesSetup({ user, onChanged, openPatientFile }: {
             [1, 4, 12, 24].map((n) => ({ value: n, label: `${n}h` })),
             settings.snoozeHours,
             (n) => save({ ...settings, snoozeHours: n }))}
+          <Text style={styles.sectionTitle}>Undone note email setup (admin)</Text>
+          <Text style={styles.help}>
+            Count now: {mine?.queue.length ?? 0} pending for you. Automatic email only on
+            selected days at selected Pakistan time. Default Mon/Wed/Fri/Sun 9pm.
+          </Text>
+          <Text style={styles.cardTitle}>Email days (select multiple)</Text>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginVertical: 4 }}>
+            {[{v:1,l:"Mon"},{v:2,l:"Tue"},{v:3,l:"Wed"},{v:4,l:"Thu"},{v:5,l:"Fri"},{v:6,l:"Sat"},{v:0,l:"Sun"}].map((d) => {
+              const active = settings.emailDays.includes(d.v);
+              return (
+                <Pressable key={d.v} testID={`undone-email-day-${d.v}`}
+                  onPress={() => {
+                    const next = active ? settings.emailDays.filter((x) => x !== d.v) : [...settings.emailDays, d.v];
+                    if (!next.length) { toast("Keep at least one email day.", "error"); return; }
+                    save({ ...settings, emailDays: next });
+                  }}
+                  style={{ paddingVertical: 6, paddingHorizontal: 10, borderRadius: 999,
+                    backgroundColor: active ? colors.brandPrimary : colors.surfaceSecondary }}>
+                  <Text style={{ color: active ? colors.onBrandPrimary : colors.brandPrimary,
+                    fontWeight: "700", fontSize: 12 }}>{active ? "✓ " : ""}{d.l}</Text>
+                </Pressable>
+              );
+            })}
+          </View>
+          <Text style={styles.cardTitle}>Email time (Pakistan)</Text>
+          {chips("undone-email-hour",
+            [18,19,20,21,22].map((n) => ({ value: n, label: `${n-12}pm` })),
+            settings.emailHourPkt,
+            (n) => save({ ...settings, emailHourPkt: n }))}
+          <Text style={styles.cardTitle}>Start email after undone days</Text>
+          {chips("undone-email-min-age",
+            [0,1,2,3,5,7].map((n) => ({ value: n, label: `${n} day` })),
+            settings.emailMinAgeDays,
+            (n) => save({ ...settings, emailMinAgeDays: n }))}
+          <Text style={styles.cardTitle}>Patients limit in one email</Text>
+          {chips("undone-email-patient-limit",
+            [{value:0,label:"All"},{value:5,label:"5"},{value:10,label:"10"},{value:20,label:"20"},{value:50,label:"50"}],
+            settings.emailPatientLimit,
+            (n) => save({ ...settings, emailPatientLimit: n }))}
           <Text style={styles.sectionTitle}>Which specialty does which note</Text>
           {PENDING_NOTE_TYPES.map((t) => (
             <View key={t.key}>

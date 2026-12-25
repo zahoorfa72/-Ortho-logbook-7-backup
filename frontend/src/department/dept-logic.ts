@@ -439,6 +439,25 @@ export function undoneAgeDays(sinceIso: string | null | undefined, now: Date = n
  * before 9pm. In-app stays daily. Pakistan is UTC+5, no DST. */
 export const UNDONE_EMAIL_WEEKDAYS = [1, 3, 5, 0];
 export const UNDONE_EMAIL_HOUR_PKT = 21;
+export type UndoneEmailSettings = {
+  emailDays: number[]; emailHourPkt: number;
+  emailMinAgeDays: number; emailPatientLimit: number;
+};
+export const DEFAULT_UNDONE_EMAIL_SETTINGS: UndoneEmailSettings = {
+  emailDays: [...UNDONE_EMAIL_WEEKDAYS], emailHourPkt: UNDONE_EMAIL_HOUR_PKT,
+  emailMinAgeDays: 2, emailPatientLimit: 0,
+};
+export function normalizeUndoneEmailSettings(raw: any): UndoneEmailSettings {
+  const r = raw && typeof raw === "object" ? raw : {};
+  const days: number[] = Array.isArray(r.emailDays)
+    ? [...new Set<number>(r.emailDays.map(Number).filter((d:number)=>Number.isInteger(d)&&d>=0&&d<=6))]
+    : [...UNDONE_EMAIL_WEEKDAYS];
+  const clamp=(v:any,f:number,min:number,max:number)=>{const n=Number(v);return Number.isFinite(n)?Math.min(max,Math.max(min,Math.round(n))):f;};
+  return { emailDays: days.length?days:[...UNDONE_EMAIL_WEEKDAYS],
+    emailHourPkt: clamp(r.emailHourPkt,21,0,23),
+    emailMinAgeDays: clamp(r.emailMinAgeDays,2,0,30),
+    emailPatientLimit: clamp(r.emailPatientLimit,0,0,500) };
+}
 
 export function pktDayKey(now: Date = new Date()): string {
   return new Date(now.getTime() + 5 * 3600000).toISOString().slice(0, 10);
@@ -448,10 +467,11 @@ export function pktDayKey(now: Date = new Date()): string {
  * 21:00 PKT, and only for that same PKT day's digest: a stale queued
  * digest opened on a later day is held (a fresh digest goes on the
  * next scheduled day), so queued mail can never leak out daily. */
-export function undoneEmailDueAt(now: Date = new Date(), reminderDay?: string): boolean {
+export function undoneEmailDueAt(now: Date = new Date(), reminderDay?: string, rawSettings?: any): boolean {
+  const s = normalizeUndoneEmailSettings(rawSettings);
   const pkt = new Date(now.getTime() + 5 * 3600000);
-  if (!UNDONE_EMAIL_WEEKDAYS.includes(pkt.getUTCDay())) return false;
-  if (pkt.getUTCHours() < UNDONE_EMAIL_HOUR_PKT) return false;
+  if (!s.emailDays.includes(pkt.getUTCDay())) return false;
+  if (pkt.getUTCHours() < s.emailHourPkt) return false;
   if (reminderDay && reminderDay !== pktDayKey(now)) return false;
   return true;
 }
@@ -459,12 +479,13 @@ export function undoneEmailDueAt(now: Date = new Date(), reminderDay?: string): 
 /** Repeated reminder plan: in-app every day until done; email only
  * Mon/Wed/Fri/Sun 21:00 PKT once the note is 2+ days undone. */
 export function undoneReminderPlan(input: {
-  agesDays: number[]; lastReminderDay?: string; today: string; now?: Date;
+  agesDays: number[]; lastReminderDay?: string; today: string; now?: Date; emailSettings?: any;
 }): { dueInApp: boolean; dueEmail: boolean; overdueCount: number } {
-  const overdueCount = (input.agesDays || []).filter((d) => d >= 2).length;
+  const s = normalizeUndoneEmailSettings(input.emailSettings);
+  const overdueCount = (input.agesDays || []).filter((d) => d >= s.emailMinAgeDays).length;
   const dueInApp = (input.agesDays || []).length > 0 && input.lastReminderDay !== input.today;
-  const emailDue = input.now ? undoneEmailDueAt(input.now, input.today)
-    : UNDONE_EMAIL_WEEKDAYS.includes(new Date(`${input.today}T00:00:00Z`).getUTCDay());
+  const emailDue = input.now ? undoneEmailDueAt(input.now, input.today, s)
+    : s.emailDays.includes(new Date(`${input.today}T00:00:00Z`).getUTCDay());
   return { dueInApp, dueEmail: overdueCount > 0 && emailDue, overdueCount };
 }
 
@@ -1284,6 +1305,10 @@ export type PendingNoteSettings = {
   allowLater: boolean;
   allowShift: boolean;
   snoozeHours: number;
+  emailDays: number[];
+  emailHourPkt: number;
+  emailMinAgeDays: number;
+  emailPatientLimit: number;
   mapping: Record<PendingNoteType, DoctorSpecialty>;
 };
 
@@ -1300,6 +1325,10 @@ export const DEFAULT_PENDING_NOTE_SETTINGS: PendingNoteSettings = {
   allowLater: true,
   allowShift: true,
   snoozeHours: 4,
+  emailDays: [...UNDONE_EMAIL_WEEKDAYS],
+  emailHourPkt: 21,
+  emailMinAgeDays: 2,
+  emailPatientLimit: 0,
   mapping: {
     operation: "orthopaedic",
     preop: "orthopaedic",
@@ -1339,6 +1368,7 @@ export function normalizePendingNoteSettings(raw: any): PendingNoteSettings {
     allowLater: bool(r.allowLater, d.allowLater),
     allowShift: bool(r.allowShift, d.allowShift),
     snoozeHours: clamp(r.snoozeHours, d.snoozeHours, 1, 72),
+    ...normalizeUndoneEmailSettings(r),
     mapping,
   };
 }
