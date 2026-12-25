@@ -81,6 +81,16 @@ function loadScopedSession() {
 const tokenInFlight = new Map<string, Promise<void>>();
 let lastRenewalFailureAt = 0;
 const RENEWAL_COOLDOWN_MS = 5 * 60_000;
+/** One shared silent-failure cooldown: when prompt:"none" renewal
+ * fails (Google session lapsed / popup blocked), EVERY Drive call
+ * used to retry GIS again — popup storm, slow failures, "Google
+ * disconnected" feeling. Identity stays connected; explicit Renew /
+ * Connect tap (gesture) always bypasses the cooldown. */
+function silentCooldownActive(): boolean {
+  return Date.now() - lastRenewalFailureAt < RENEWAL_COOLDOWN_MS;
+}
+function noteSilentFailure() { lastRenewalFailureAt = Date.now(); }
+function noteTokenSuccess() { lastRenewalFailureAt = 0; }
 
 function persistWebSession() {
   if (webEmail) lsSet(scoped(LS_EMAIL), webEmail); else lsDel(scoped(LS_EMAIL));
@@ -98,17 +108,32 @@ function tokenStillValid(): boolean {
   return true;
 }
 
+const GIS_LOAD_TIMEOUT_MS = 15_000;
+let gisLoadInFlight: Promise<any> | null = null;
 async function loadGis(): Promise<any> {
   const w: any = globalThis as any;
   if (w.google?.accounts?.oauth2) return w.google;
-  await new Promise<void>((resolve, reject) => {
-    const script = document.createElement("script");
-    script.src = "https://accounts.google.com/gsi/client";
-    script.onload = () => resolve();
-    script.onerror = () => reject(new Error("Google sign-in could not load. Check internet and try again."));
-    document.head.appendChild(script);
-  });
-  return w.google;
+  if (!gisLoadInFlight) {
+    gisLoadInFlight = new Promise<any>((resolve, reject) => {
+      const script = document.createElement("script");
+      let settled = false;
+      const fail = () => {
+        if (settled) return; settled = true;
+        try { script.remove(); } catch {}
+        reject(new Error("Google sign-in could not load. Check internet and try again."));
+      };
+      const timer = setTimeout(fail, GIS_LOAD_TIMEOUT_MS);
+      script.src = "https://accounts.google.com/gsi/client";
+      script.onload = () => {
+        if (settled) return; settled = true; clearTimeout(timer);
+        if (w.google?.accounts?.oauth2) resolve(w.google);
+        else { try { script.remove(); } catch {} reject(new Error("Google sign-in could not load. Check internet and try again.")); }
+      };
+      script.onerror = () => { clearTimeout(timer); fail(); };
+      document.head.appendChild(script);
+    }).finally(() => { gisLoadInFlight = null; });
+  }
+  return gisLoadInFlight;
 }
 
 async function webRequestToken(prompt: string, scopesOverride?: string): Promise<void> {
@@ -120,34 +145,55 @@ async function webRequestToken(prompt: string, scopesOverride?: string): Promise
   }
   const google = await loadGis();
   const loginHint = webEmail || undefined;
+  const requestScope = accountScope;
+  const TOKEN_REQUEST_TIMEOUT_MS = prompt === "none" ? 25_000 : 120_000;
   await new Promise<void>((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return; settled = true;
+      reject(Object.assign(
+        new Error("Google authorization timed out. Tap Connect Google once to renew Drive access."),
+        { code: prompt === "select_account" ? "SIGN_IN_CANCELLED" : "SIGN_IN_REQUIRED", googleError: "timeout" }));
+    }, TOKEN_REQUEST_TIMEOUT_MS);
+    const done = (fn: () => void) => { if (!settled) { settled = true; clearTimeout(timer); fn(); } };
     const client = google.accounts.oauth2.initTokenClient({
       client_id: clientId,
       scope: scopesOverride || webScopes,
       prompt,
       login_hint: loginHint,
       callback: (response: any) => {
+        // App user switched while GIS was open: never save this
+        // token under the new user's scope.
+        if (accountScope !== requestScope) {
+          done(() => reject(Object.assign(
+            new Error("Google authorization needs reconnecting once."),
+            { code: "SIGN_IN_REQUIRED", googleError: "scope-changed" })));
+          return;
+        }
         if (response?.access_token) {
           webAccessToken = response.access_token;
           const expiresIn = Number(response.expires_in || 3600);
           webTokenExpiresAt = Date.now() + Math.max(60, expiresIn) * 1000;
           webTokenScopes = String(response.scope || scopesOverride || webScopes || "");
           persistWebSession();
-          resolve();
+          noteTokenSuccess();
+          done(resolve);
         } else {
           const detail = String(response?.error || response?.error_description || "");
-          reject(Object.assign(
+          if (prompt === "none") noteSilentFailure();
+          done(() => reject(Object.assign(
             new Error("Google authorization needs reconnecting once." + (detail ? " (" + detail + ")" : "")),
-            { code: prompt === "select_account" ? "SIGN_IN_CANCELLED" : "SIGN_IN_REQUIRED", googleError: detail }));
+            { code: prompt === "select_account" ? "SIGN_IN_CANCELLED" : "SIGN_IN_REQUIRED", googleError: detail })));
         }
       },
       error_callback: (error: any) => {
         const type = String(error?.type || "");
-        reject(Object.assign(
+        if (prompt === "none") noteSilentFailure();
+        done(() => reject(Object.assign(
           new Error(String(error?.message || "Google authorization needs reconnecting once.") +
             (type ? " (" + type + ")" : "")),
           { code: prompt === "select_account" ? "SIGN_IN_CANCELLED" : "SIGN_IN_REQUIRED", googleError: type },
-        ));
+        )));
       },
     });
     client.requestAccessToken(loginHint ? { prompt, login_hint: loginHint } : { prompt });
@@ -178,7 +224,12 @@ async function webRequestToken(prompt: string, scopesOverride?: string): Promise
   } catch (error: any) {
     if (error?.code === "SIGN_IN_REQUIRED") throw error;
   }
+  if (accountScope !== requestScope) {
+    throw Object.assign(new Error("Google authorization needs reconnecting once."),
+      { code: "SIGN_IN_REQUIRED", googleError: "scope-changed" });
+  }
   persistWebSession();
+  scheduleTokenRenewal();
 }
 
 let gestureRenewalArmed = false;
@@ -194,7 +245,7 @@ let renewalTimer: any = null;
 function scheduleTokenRenewal() {
   if (renewalTimer) { clearTimeout(renewalTimer); renewalTimer = null; }
   if (!webEmail || !webTokenExpiresAt) return;
-  const delay = webTokenExpiresAt - Date.now() - 5 * 60_000;
+  const delay = webTokenExpiresAt - Date.now() - 10 * 60_000;
   // Already expired: do NOT retry every 5s forever (popup storm).
   // Gesture renewal + cooldown handles it; timer only pre-expiry.
   if (delay <= 0) { armGestureRenewal(); return; }
@@ -204,7 +255,7 @@ async function renewTokenSilently(force = false, gesture = false): Promise<void>
   if (!webEmail) return;
   const expiresSoon = !webTokenExpiresAt || Date.now() > webTokenExpiresAt - 15 * 60_000;
   if (!force && tokenStillValid() && !expiresSoon) { scheduleTokenRenewal(); return; }
-  if (!force && Date.now() - lastRenewalFailureAt < RENEWAL_COOLDOWN_MS) return;
+  if (!force && silentCooldownActive()) return;
   try {
     // In a real click, prompt:"" + login_hint renews with NO chooser
     // when Google session+consent are live, and can show sign-in in
@@ -231,6 +282,20 @@ function armRenewalListeners() {
   window.addEventListener("online", kick);
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") kick();
+  });
+  // Another tab renewed/disconnected Google: adopt its fresh token
+  // for THIS app user instead of failing Drive calls with the stale
+  // token this tab still holds in memory.
+  window.addEventListener("storage", (e: any) => {
+    const key = String(e?.key || "");
+    if (!key.endsWith(":" + accountScope)) return;
+    if (![LS_EMAIL, LS_TOKEN, LS_EXPIRES, LS_SCOPES].some((k) => key === scoped(k))) return;
+    webEmail = lsGet(scoped(LS_EMAIL));
+    webAccessToken = lsGet(scoped(LS_TOKEN));
+    webTokenExpiresAt = Number(lsGet(scoped(LS_EXPIRES)) || 0) || 0;
+    webTokenScopes = lsGet(scoped(LS_SCOPES));
+    if (tokenStillValid()) noteTokenSuccess();
+    scheduleTokenRenewal();
   });
 }
 function armGestureRenewal() {
@@ -266,6 +331,7 @@ const webGoogleSignin = {
     accountScope = next;
     loadScopedSession();
     if (webEmail && !tokenStillValid()) armGestureRenewal();
+    else if (webEmail) void renewTokenSilently();
     scheduleTokenRenewal();
   },
   configure(options: any) {
@@ -275,6 +341,7 @@ const webGoogleSignin = {
     void loadGis().catch(() => {});
     armRenewalListeners();
     if (webEmail && !tokenStillValid()) armGestureRenewal();
+    else if (webEmail) void renewTokenSilently();
     scheduleTokenRenewal();
   },
   async hasPlayServices() { return true; },
@@ -283,9 +350,16 @@ const webGoogleSignin = {
     return { data: { user: { email: webEmail } }, user: { email: webEmail } };
   },
   async signInSilently(gesture = false) {
-    if (!tokenStillValid()) {
+    // Explicit Renew tap (gesture) always renews, even if the token
+    // has a few minutes left — otherwise "Renew" did nothing and
+    // Drive broke minutes later. Silent tries respect the cooldown.
+    if (gesture || !tokenStillValid()) {
       if (!webEmail) {
         throw Object.assign(new Error("No Google account connected yet."), { code: "SIGN_IN_REQUIRED" });
+      }
+      if (!gesture && silentCooldownActive()) {
+        throw Object.assign(new Error("Google authorization needs reconnecting once."),
+          { code: "SIGN_IN_REQUIRED", googleError: "cooldown" });
       }
       await requestTokenOnce(gesture ? "" : "none");
     }
@@ -296,6 +370,9 @@ const webGoogleSignin = {
     persistWebSession();
   },
   async clearCachedAccessToken(_token?: string) {
+    // A late 401 for an OLD token must not clear a fresh token that
+    // another Drive call already renewed.
+    if (_token && webAccessToken && _token !== webAccessToken) return;
     webAccessToken = ""; webTokenExpiresAt = 0;
     persistWebSession();
   },
@@ -314,6 +391,10 @@ const webGoogleSignin = {
   },
   async getTokens() {
     if (!tokenStillValid()) {
+      if (silentCooldownActive()) {
+        throw Object.assign(new Error("Google authorization needs reconnecting once."),
+          { code: "SIGN_IN_REQUIRED", googleError: "cooldown" });
+      }
       try { await requestTokenOnce("none"); }
       catch (error) { armGestureRenewal(); throw error; }
     }

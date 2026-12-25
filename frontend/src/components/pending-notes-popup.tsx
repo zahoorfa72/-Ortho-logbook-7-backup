@@ -273,5 +273,5 @@ function getPendingNotesSpecialtyRank(
   item: PendingNoteItem,
 ): number {
   if (item.noteType === "task") return 1;
-  return specialties.includes(settings.mapping[item.noteType]) ? 0 : 1;
+  return (settings.mapping[item.noteType] || []).some((sp) => specialties.includes(sp)) ? 0 : 1;
 }

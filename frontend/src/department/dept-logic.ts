@@ -1309,7 +1309,10 @@ export type PendingNoteSettings = {
   emailHourPkt: number;
   emailMinAgeDays: number;
   emailPatientLimit: number;
-  mapping: Record<PendingNoteType, DoctorSpecialty>;
+  /** MULTIPLE specialties per note type (1.6.82): admin ticks several,
+   * e.g. Operation Note -> Orthopaedic + General Physician; pending
+   * notes reach doctors of ANY ticked specialty. */
+  mapping: Record<PendingNoteType, DoctorSpecialty[]>;
 };
 
 export const DEFAULT_PENDING_NOTE_SETTINGS: PendingNoteSettings = {
@@ -1330,15 +1333,15 @@ export const DEFAULT_PENDING_NOTE_SETTINGS: PendingNoteSettings = {
   emailMinAgeDays: 2,
   emailPatientLimit: 0,
   mapping: {
-    operation: "orthopaedic",
-    preop: "orthopaedic",
-    postop: "orthopaedic",
-    followup: "orthopaedic",
-    general: "general_physician",
-    cardiac_review: "cardiac",
-    physician_review: "general_physician",
-    anaesthesia_review: "anaesthesia",
-    other_review: "other",
+    operation: ["orthopaedic"],
+    preop: ["orthopaedic"],
+    postop: ["orthopaedic"],
+    followup: ["orthopaedic"],
+    general: ["general_physician"],
+    cardiac_review: ["cardiac"],
+    physician_review: ["general_physician"],
+    anaesthesia_review: ["anaesthesia"],
+    other_review: ["other"],
   },
 };
 
@@ -1352,8 +1355,16 @@ export function normalizePendingNoteSettings(raw: any): PendingNoteSettings {
   };
   const mapping = { ...d.mapping };
   for (const t of PENDING_NOTE_TYPES) {
-    const v = r.mapping?.[t.key];
-    if (typeof v === "string" && v) mapping[t.key] = normalizeSpecialty(v);
+    // Accept new array (multiple) and old stored single string.
+    const raw = r.mapping?.[t.key];
+    const list = Array.isArray(raw) ? raw : (typeof raw === "string" && raw ? [raw] : []);
+    const valid: DoctorSpecialty[] = [];
+    for (const v of list) {
+      const key = String(v || "").trim().toLowerCase().replace(/[\s-]+/g, "_");
+      if ((DOCTOR_SPECIALTIES as readonly { key: string }[]).some((sp) => sp.key === key)
+        && !valid.includes(key as DoctorSpecialty)) valid.push(key as DoctorSpecialty);
+    }
+    if (valid.length) mapping[t.key] = valid;
   }
   return {
     enabled: bool(r.enabled, d.enabled),
@@ -1436,7 +1447,9 @@ export function buildPendingNoteQueue(input: {
     } else if (item.noteType === "task") {
       mine = false; // tasks enter only when assigned/shifted to the doctor
     } else {
-      mine = (viewer.specialties?.length ? viewer.specialties : [viewer.specialty]).includes(settings.mapping[item.noteType as PendingNoteType]);
+      const mineSpecialties = viewer.specialties?.length ? viewer.specialties : [viewer.specialty];
+      mine = (settings.mapping[item.noteType as PendingNoteType] || [])
+        .some((sp) => mineSpecialties.includes(sp));
     }
     if (!mine) continue;
     seen.add(item.key);
