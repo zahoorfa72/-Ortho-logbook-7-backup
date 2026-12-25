@@ -21,7 +21,7 @@ import { SideMenu, SideMenuButton } from "@/src/components/SideMenu";
 import { EmptyState } from "@/src/components/EmptyState";
 import { useToast } from "@/src/components/toast";
 import { fontFamily, fontSize, makeStyles, radius, spacing, useTheme } from "@/src/theme";
-import { canAddNotePage, canDeleteHistoryRecord, canEditNotePage, clampPageIndex, mapFingerPoint, notePageIndexAfterSave, pageIndexFromSwipe, textToHandwritingStrokes, eraseStrokesNear, noteStartLineY, followUpHasContent, qrPayload, REVIEW_TYPES, dosageIsActive, validateFormDate, todayIso, DC_CARD_SIZES, emailStatusLabel, NOTE_CATEGORIES, noteCategoryForRecord, noteCategoryForSection, noteCategoryLabel, filterNotePagesByCategory, operationNoteUndone, noteTypingLineIndex, notePaperScrollOffset, autoAdjustHandwriting, DEFAULT_PEN_COLOR, handwritingCursorAfterExisting, type HandwritingCursor, type NoteCategory, type DcCardSize, type Stroke } from "@/src/department/dept-logic";
+import { canAddNotePage, canDeleteHistoryRecord, canEditNotePage, clampPageIndex, mapFingerPoint, notePageIndexAfterSave, pageIndexFromSwipe, textToHandwritingStrokes, eraseStrokesNear, noteStartLineY, followUpHasContent, qrPayload, REVIEW_TYPES, dosageIsActive, validateFormDate, todayIso, DC_CARD_SIZES, emailStatusLabel, NOTE_CATEGORIES, noteCategoryForRecord, noteCategoryForSection, noteCategoryLabel, filterNotePagesByCategory, operationNoteUndone, searchNotePages, canCommentOnNote, noteTypingLineIndex, notePaperScrollOffset, autoAdjustHandwriting, DEFAULT_PEN_COLOR, handwritingCursorAfterExisting, type HandwritingCursor, type NoteCategory, type DcCardSize, type Stroke } from "@/src/department/dept-logic";
 import { PenColorDots, PenField, StrokeView } from "@/src/components/PenPad";
 import { VoiceNoteButton } from "@/src/components/VoiceNoteButton";
 import { REVIEW_QUICK_REPLIES, reviewQuickReplyText, templatesForCategory, templateText, VOICE_LANGUAGES, type NoteTemplate, type VoiceLanguageId } from "@/src/department/doctor-tools";
@@ -31,7 +31,7 @@ import {
   attachPhotoToPatient, attachNoteImage, collectLocalNoteImages, backfillNoteImageRefs, separateNoteImagesForPatient, applyDeletedNoteImages, recordNoteImageLocalMap, recordNoteImageOwners, removeNoteImageLocalMap, removeNoteImageLocalMapByUri, getNoteImageOwners, dischargePatient, getDeptRecord, getPatientForDepartment,
   listDeptRecords, listDepartmentUsers, replyReview, requestReview, stopDosage,
   addVitals, addOrder, addTask, addOperation, completeDeptEntry,
-  addNotePage, deleteNotePage, deletePatientHistory, transferPatient, updateNotePage, userCanDelete, listUnifiedNotePages, recordPatientVisit, getNoteImageLocalMap, getPatientImageMetaForPatient, filterNoteImagesFromPhotos, type DeptRecord, type DeptUser,
+  addNotePage, deleteNotePage, addNoteComment, listNoteComments, deleteNoteComment, deletePatientHistory, transferPatient, updateNotePage, userCanDelete, listUnifiedNotePages, recordPatientVisit, getNoteImageLocalMap, getPatientImageMetaForPatient, filterNoteImagesFromPhotos, type DeptRecord, type DeptUser,
 } from "@/src/department/dept-store";
 import { QrView, qrHtmlTable, escapeHtmlText } from "@/src/department/qr-view";
 import { processEmailQueue } from "@/src/department/dept-email";
@@ -665,6 +665,10 @@ function LinedNotePages({ patient, pages: allPages, category, user, onChanged, n
   const [viewer, setViewer] = useState<{ images: string[]; index: number } | null>(null);
   // No auto blank page on swipe: a new page exists only after tapping +.
   const [creating, setCreating] = useState(false);
+  const [noteSearch, setNoteSearch] = useState("");
+  const [commentText, setCommentText] = useState("");
+  const [commentRefresh, setCommentRefresh] = useState(0);
+  const toast = useToast();
   const pagerRef = useRef<ScrollView>(null);
   const canAdd = canAddNotePage(user.role);
   const total = pages.length + (creating ? 1 : 0);
@@ -693,6 +697,23 @@ function LinedNotePages({ patient, pages: allPages, category, user, onChanged, n
       pagerRef.current?.scrollTo({ x: target, animated: Platform.OS !== "web" }), ms));
   };
   const afterSaveNew = () => { setCreating(false); setPageIndex(pages.length); onChanged(); };
+  // Easy find patient notes: search ALL categories by word, doctor,
+  // category or date; tap a result and the pager jumps to that page.
+  const noteSearchResults = searchNotePages(allPages as DeptRecord[], noteSearch);
+  const jumpToPage = (page: DeptRecord) => {
+    const category = noteCategoryForRecord(page);
+    const inCategory = filterNotePagesByCategory(allPages, category) as DeptRecord[];
+    const idx = Math.max(0, inCategory.findIndex((x) => x.id === page.id));
+    setSelectedCategory(category);
+    setCreating(false);
+    setPageIndex(idx);
+    setNoteSearch("");
+    [50, 200, 500].forEach((ms) => setTimeout(() =>
+      pagerRef.current?.scrollTo({ x: idx * pageWidth, animated: Platform.OS !== "web" }), ms));
+  };
+  const currentPage = !creating && pages.length ? pages[current] : null;
+  void commentRefresh;
+  const currentComments = currentPage ? listNoteComments(patient.id, currentPage.id) : [];
   return (
     <View style={{ gap: spacing.sm, marginBottom: spacing.md }} testID="note-pages-top">
       <View testID="note-category-selector" style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
@@ -713,6 +734,41 @@ function LinedNotePages({ patient, pages: allPages, category, user, onChanged, n
             <Text style={{ color: "#fff", fontSize: 13, fontWeight: "700" }}>New note</Text>
           </Pressable>
         )}
+      </View>
+      <View>
+        <TextInput
+          testID="note-find-search"
+          value={noteSearch}
+          onChangeText={setNoteSearch}
+          placeholder="Find notes: word, doctor, category or date…"
+          placeholderTextColor="#8A978D"
+          style={{
+            borderWidth: 1, borderColor: "#D8DEC9", borderRadius: 12,
+            paddingHorizontal: 12, paddingVertical: 9, fontSize: 14,
+            backgroundColor: "#FFFDF4", color: "#1E2A22",
+          }}
+        />
+        {noteSearch.trim() ? (
+          noteSearchResults.length ? noteSearchResults.slice(0, 10).map((page: DeptRecord) => (
+            <Pressable key={page.id} testID={`note-find-result-${page.id}`}
+              onPress={() => jumpToPage(page)}
+              style={{
+                paddingVertical: 9, paddingHorizontal: 12, borderRadius: 12,
+                backgroundColor: "#E7EFE8", marginTop: 6,
+              }}>
+              <Text style={{ fontWeight: "700", color: "#1E2A22", fontSize: 13 }}>
+                {noteCategoryLabel(noteCategoryForRecord(page))} · {page.createdByName || "Doctor"} · {String(page.createdAt || "").slice(0, 10)}
+              </Text>
+              <Text numberOfLines={2} style={{ color: "#3D4A40", fontSize: 13 }}>
+                {String(page.payload?.text || page.summary || "Pen note page")}
+              </Text>
+            </Pressable>
+          )) : (
+            <Text testID="note-find-none" style={[styles.meta, { marginTop: 6 }]}>
+              No note found for “{noteSearch.trim()}”.
+            </Text>
+          )
+        ) : null}
       </View>
       {!total ? (
         <View testID="note-pages-empty" style={{ backgroundColor: "#FFFDF4", borderWidth: 1, borderColor: "#D8DEC9", borderRadius: 12, padding: 14, gap: 10 }}>
@@ -761,6 +817,80 @@ function LinedNotePages({ patient, pages: allPages, category, user, onChanged, n
         ))}
       </View>
       <Text style={[styles.meta, { textAlign: "center" }]}>{current + 1} / {total} · {selectedCategory ? noteCategoryLabel(selectedCategory) + " only" : "All notes"} · swipe</Text>
+      {currentPage ? (
+        <View testID="note-comments" style={{ gap: 6 }}>
+          <Text style={{ fontWeight: "700", color: "#1E2A22", fontSize: 14 }}>
+            Comments on this note ({currentComments.length})
+          </Text>
+          {currentComments.map((c: DeptRecord) => (
+            <View key={c.id} testID={`note-comment-${c.id}`} style={{
+              backgroundColor: "#E7EFE8", borderRadius: 12,
+              paddingHorizontal: 12, paddingVertical: 9,
+            }}>
+              <Text style={{ fontWeight: "700", color: "#1E2A22", fontSize: 13 }}>
+                {c.createdByName || "Doctor"} · {String(c.createdAt || "").slice(0, 16).replace("T", " ")}
+              </Text>
+              <Text style={{ color: "#1E2A22", fontSize: 14 }}>{String(c.payload.text || c.summary)}</Text>
+              {canDeleteHistoryRecord(user, c) ? (
+                <Pressable testID={`note-comment-delete-${c.id}`}
+                  onPress={() => Alert.alert("Delete comment?", String(c.payload.text || ""), [
+                    { text: "Cancel", style: "cancel" },
+                    { text: "Delete", style: "destructive", onPress: () => {
+                      try {
+                        deleteNoteComment(c.id, user);
+                        queueDriveBackupForTable("dept_records");
+                        setCommentRefresh((n) => n + 1);
+                        onChanged();
+                      } catch (e: any) { toast(String(e?.message || "Delete failed."), "error"); }
+                    } },
+                  ])}
+                  style={{ alignSelf: "flex-start", paddingVertical: 4 }}>
+                  <Text style={{ color: "#B3261E", fontSize: 12, fontWeight: "700" }}>Delete comment</Text>
+                </Pressable>
+              ) : null}
+            </View>
+          ))}
+          {canCommentOnNote(user.role) ? (
+            <View style={{ flexDirection: "row", gap: 8, alignItems: "center" }}>
+              <TextInput
+                testID="note-comment-input"
+                value={commentText}
+                onChangeText={setCommentText}
+                placeholder="Comment on this note…"
+                placeholderTextColor="#8A978D"
+                style={{
+                  flex: 1, borderWidth: 1, borderColor: "#D8DEC9", borderRadius: 12,
+                  paddingHorizontal: 12, paddingVertical: 9, fontSize: 14,
+                  backgroundColor: "#FFFDF4", color: "#1E2A22",
+                }}
+              />
+              <Pressable testID="note-comment-add"
+                onPress={() => {
+                  try {
+                    addNoteComment({
+                      patient, noteId: currentPage.id,
+                      noteCategory: noteCategoryForRecord(currentPage),
+                      text: commentText, user,
+                    });
+                    queueDriveBackupForTable("dept_records");
+                    setCommentText("");
+                    setCommentRefresh((n) => n + 1);
+                    onChanged();
+                    toast("Comment added.", "success");
+                  } catch (e: any) { toast(String(e?.message || "Comment failed."), "error"); }
+                }}
+                style={{
+                  minHeight: 40, paddingHorizontal: 14, borderRadius: 12,
+                  backgroundColor: "#2F5D46", justifyContent: "center",
+                }}>
+                <Text style={{ color: "#fff", fontWeight: "700" }}>Comment</Text>
+              </Pressable>
+            </View>
+          ) : (
+            <Text style={styles.meta}>Only doctor and admin can comment on notes.</Text>
+          )}
+        </View>
+      ) : null}
       </>
       )}
       {!!driveImageNotice && (

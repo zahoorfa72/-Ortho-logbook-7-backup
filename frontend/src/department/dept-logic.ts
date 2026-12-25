@@ -1186,3 +1186,250 @@ export function operationNoteUndone(input: {
   );
   return !written;
 }
+
+// ------------------------------------------------- pending notes by doctor
+// Doctor-specialty pending-notes queue (1.6.79): each doctor sees only
+// the notes for their specialty (Cardiac review -> Cardiac doctor,
+// Physician/general -> General Physician, operation/pre/post/follow-up
+// -> Orthopaedic by default), assigned reviews for them personally, and
+// anything shifted to them. Admin sets every doctor's specialty and
+// every queue rule in Dept -> Alerts -> Pending notes setup.
+export const DOCTOR_SPECIALTIES = [
+  { key: "orthopaedic", label: "Orthopaedic" },
+  { key: "general_physician", label: "General Physician" },
+  { key: "cardiac", label: "Cardiac" },
+  { key: "anaesthesia", label: "Anaesthesia" },
+  { key: "other", label: "Other" },
+] as const;
+export type DoctorSpecialty = (typeof DOCTOR_SPECIALTIES)[number]["key"];
+
+export function specialtyLabel(key: string | null | undefined): string {
+  return DOCTOR_SPECIALTIES.find((s) => s.key === key)?.label || "Other";
+}
+
+/** Admin-set specialty wins; otherwise infer from designation text so a
+ * "Consultant Cardiologist" works before admin touches setup. Admin
+ * defaults to Orthopaedic (this is the orthopaedic department). */
+export function normalizeSpecialty(
+  value: string | null | undefined,
+  designation?: string | null,
+  role?: string | null,
+): DoctorSpecialty {
+  const v = String(value || "").trim().toLowerCase().replace(/[\s-]+/g, "_");
+  if ((DOCTOR_SPECIALTIES as readonly { key: string }[]).some((s) => s.key === v)) {
+    return v as DoctorSpecialty;
+  }
+  const d = `${v} ${String(designation || "").toLowerCase()}`;
+  if (/cardio|cardiac|heart/.test(d)) return "cardiac";
+  if (/anaesth|anesth/.test(d)) return "anaesthesia";
+  if (/physician|general medicine|internal medicine|\bmedicine\b/.test(d)) return "general_physician";
+  if (/ortho/.test(d)) return "orthopaedic";
+  return String(role || "").trim().toLowerCase() === "admin" ? "orthopaedic" : "other";
+}
+
+export const PENDING_NOTE_TYPES = [
+  { key: "operation", label: "Operation Note" },
+  { key: "preop", label: "Pre-op Note" },
+  { key: "postop", label: "Post-op Note" },
+  { key: "followup", label: "Follow-up Note" },
+  { key: "general", label: "General Note" },
+  { key: "cardiac_review", label: "Cardiac review" },
+  { key: "physician_review", label: "Physician review" },
+  { key: "anaesthesia_review", label: "Anaesthesia fitness" },
+  { key: "other_review", label: "Other review" },
+] as const;
+export type PendingNoteType = (typeof PENDING_NOTE_TYPES)[number]["key"];
+
+export function pendingNoteTypeLabel(key: string | null | undefined): string {
+  return PENDING_NOTE_TYPES.find((t) => t.key === key)?.label || "Note";
+}
+
+/** Review record type -> pending note type (specialty routing). */
+export function pendingTypeForReview(reviewType: string | null | undefined): PendingNoteType {
+  const t = String(reviewType || "").toLowerCase();
+  if (/cardiac|cardio/.test(t)) return "cardiac_review";
+  if (/anaesth|anesth|fitness/.test(t)) return "anaesthesia_review";
+  if (/physician|medical|medicine/.test(t)) return "physician_review";
+  return "other_review";
+}
+
+export type PendingNoteSettings = {
+  enabled: boolean;
+  popupOnOpen: boolean;
+  sessionLimit: number;
+  sort: "newest" | "oldest";
+  includeOperation: boolean;
+  includeReviews: boolean;
+  includeMissingNotes: boolean;
+  includeTasks: boolean;
+  allowSkip: boolean;
+  allowLater: boolean;
+  allowShift: boolean;
+  snoozeHours: number;
+  mapping: Record<PendingNoteType, DoctorSpecialty>;
+};
+
+export const DEFAULT_PENDING_NOTE_SETTINGS: PendingNoteSettings = {
+  enabled: true,
+  popupOnOpen: true,
+  sessionLimit: 5,
+  sort: "newest",
+  includeOperation: true,
+  includeReviews: true,
+  includeMissingNotes: false,
+  includeTasks: false,
+  allowSkip: true,
+  allowLater: true,
+  allowShift: true,
+  snoozeHours: 4,
+  mapping: {
+    operation: "orthopaedic",
+    preop: "orthopaedic",
+    postop: "orthopaedic",
+    followup: "orthopaedic",
+    general: "general_physician",
+    cardiac_review: "cardiac",
+    physician_review: "general_physician",
+    anaesthesia_review: "anaesthesia",
+    other_review: "other",
+  },
+};
+
+export function normalizePendingNoteSettings(raw: any): PendingNoteSettings {
+  const d = DEFAULT_PENDING_NOTE_SETTINGS;
+  const r = raw && typeof raw === "object" ? raw : {};
+  const bool = (v: any, fallback: boolean) => (typeof v === "boolean" ? v : fallback);
+  const clamp = (v: any, fallback: number, min: number, max: number) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.min(max, Math.max(min, Math.round(n))) : fallback;
+  };
+  const mapping = { ...d.mapping };
+  for (const t of PENDING_NOTE_TYPES) {
+    const v = r.mapping?.[t.key];
+    if (typeof v === "string" && v) mapping[t.key] = normalizeSpecialty(v);
+  }
+  return {
+    enabled: bool(r.enabled, d.enabled),
+    popupOnOpen: bool(r.popupOnOpen, d.popupOnOpen),
+    sessionLimit: clamp(r.sessionLimit, d.sessionLimit, 1, 20),
+    sort: r.sort === "oldest" ? "oldest" : "newest",
+    includeOperation: bool(r.includeOperation, d.includeOperation),
+    includeReviews: bool(r.includeReviews, d.includeReviews),
+    includeMissingNotes: bool(r.includeMissingNotes, d.includeMissingNotes),
+    includeTasks: bool(r.includeTasks, d.includeTasks),
+    allowSkip: bool(r.allowSkip, d.allowSkip),
+    allowLater: bool(r.allowLater, d.allowLater),
+    allowShift: bool(r.allowShift, d.allowShift),
+    snoozeHours: clamp(r.snoozeHours, d.snoozeHours, 1, 72),
+    mapping,
+  };
+}
+
+export type PendingNoteItem = {
+  key: string;
+  patientId: string;
+  patientName: string;
+  mrNo: string;
+  kind: "operation" | "review" | "note" | "task";
+  noteType: PendingNoteType | "task";
+  title: string;
+  detail: string;
+  sinceIso: string;
+  assignedEmail: string;
+  assignedName: string;
+};
+
+export type PendingNoteShift = { key: string; toEmail: string; toName: string; byName: string };
+export type PendingNoteSnooze = { key: string; email: string; untilIso: string };
+
+/**
+ * The queue ONE doctor sees, in sequence order. Rules:
+ * - staff never; feature off = empty.
+ * - a shifted item belongs only to the receiving doctor (same or any
+ *   specialty); the sender no longer sees it.
+ * - an item assigned to a named doctor (review) belongs only to them,
+ *   whatever their specialty.
+ * - otherwise the admin specialty mapping decides: only doctors of
+ *   that specialty see it. Admin sees their own specialty queue plus
+ *   anything assigned/shifted to admin.
+ * - "Do later" snooze hides it for that doctor until the time passes.
+ * - duplicates by key collapse; sort newest/oldest by since date.
+ */
+export function buildPendingNoteQueue(input: {
+  settings: PendingNoteSettings;
+  viewer: { email: string; role: string; specialty: DoctorSpecialty };
+  items: PendingNoteItem[];
+  shifts?: PendingNoteShift[];
+  snoozes?: PendingNoteSnooze[];
+  now?: Date;
+}): PendingNoteItem[] {
+  const { settings, viewer } = input;
+  const role = String(viewer.role || "").trim().toLowerCase();
+  if (!settings.enabled || (role !== "doctor" && role !== "admin")) return [];
+  const email = String(viewer.email || "").trim().toLowerCase();
+  const nowMs = (input.now || new Date()).getTime();
+  const shiftByKey = new Map<string, PendingNoteShift>();
+  for (const s of input.shifts || []) if (s.key) shiftByKey.set(s.key, s);
+  const snoozed = new Set<string>();
+  for (const s of input.snoozes || []) {
+    if (String(s.email || "").trim().toLowerCase() === email
+      && new Date(s.untilIso).getTime() > nowMs) snoozed.add(s.key);
+  }
+  const seen = new Set<string>();
+  const out: PendingNoteItem[] = [];
+  for (const item of input.items || []) {
+    if (!item.key || seen.has(item.key) || snoozed.has(item.key)) continue;
+    const shift = shiftByKey.get(item.key);
+    let mine: boolean;
+    if (shift) {
+      mine = String(shift.toEmail || "").trim().toLowerCase() === email;
+    } else if (item.assignedEmail) {
+      mine = item.assignedEmail.trim().toLowerCase() === email;
+    } else if (item.noteType === "task") {
+      mine = false; // tasks enter only when assigned/shifted to the doctor
+    } else {
+      mine = settings.mapping[item.noteType as PendingNoteType] === viewer.specialty;
+    }
+    if (!mine) continue;
+    seen.add(item.key);
+    out.push(item);
+  }
+  const dir = settings.sort === "oldest" ? 1 : -1;
+  return out.sort((a, b) =>
+    dir * String(a.sinceIso || "").localeCompare(String(b.sinceIso || ""))
+    || a.patientName.localeCompare(b.patientName));
+}
+
+/** "1/5" sequence label, clamped inside the session total. */
+export function pendingSequenceLabel(position: number, total: number): string {
+  if (!total) return "0/0";
+  return `${Math.min(Math.max(1, position), total)}/${total}`;
+}
+
+/** Easy find patient notes: search every note page of the patient by
+ * word in the note, category, doctor name or date. Empty query = no
+ * results (the pager stays the normal view). */
+export function searchNotePages<T extends {
+  title?: string; summary?: string; createdAt?: string; createdByName?: string;
+  payload?: any;
+}>(pages: T[], query: string): T[] {
+  const q = String(query || "").trim().toLowerCase();
+  if (!q) return [];
+  return (pages || []).filter((page) => {
+    const category = noteCategoryForRecord(page as any);
+    const haystack = [
+      page.title || "", page.summary || "",
+      String(page.payload?.text || ""),
+      noteCategoryLabel(category),
+      page.createdByName || "",
+      String(page.createdAt || "").slice(0, 10),
+    ].join(" ").toLowerCase();
+    return q.split(/\s+/).every((word) => haystack.includes(word));
+  });
+}
+
+/** Doctor/admin can comment on ANY note page (not only their own). */
+export function canCommentOnNote(role: string | null | undefined): boolean {
+  const r = String(role || "").trim().toLowerCase();
+  return r === "doctor" || r === "admin";
+}

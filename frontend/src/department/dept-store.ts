@@ -35,6 +35,9 @@ import {
   QR_POOL_SIZE,
   type NotificationAudience,
   type NotificationCategory,
+  buildPendingNoteQueue, normalizePendingNoteSettings, normalizeSpecialty,
+  pendingNoteTypeLabel, pendingTypeForReview,
+  type DoctorSpecialty, type PendingNoteItem, type PendingNoteSettings,
   type NotificationPrefs,
   type EmailPrefs,
 } from "@/src/department/dept-logic";
@@ -210,11 +213,22 @@ export function getPatientForDepartment(patientId: string): DeptPatient | null {
   };
 }
 
-export function listDepartmentUsers(): { id: string; email: string; name: string; role: string }[] {
+export function listDepartmentUsers(): { id: string; email: string; name: string; role: string; designation: string; qualification: string; phone: string }[] {
   initializeDatabase();
-  return db.getAllSync<any>(
-    "SELECT id,email,name,role FROM users WHERE disabled=0 ORDER BY name COLLATE NOCASE",
-  ).map((r: any) => ({ id: String(r.id), email: String(r.email || ""), name: String(r.name || ""), role: String(r.role || "") }));
+  let rows: any[];
+  try {
+    rows = db.getAllSync<any>(
+      "SELECT id,email,name,role,designation,qualification,phone FROM users WHERE disabled=0 ORDER BY name COLLATE NOCASE",
+    );
+  } catch {
+    rows = db.getAllSync<any>(
+      "SELECT id,email,name,role FROM users WHERE disabled=0 ORDER BY name COLLATE NOCASE",
+    );
+  }
+  return rows.map((r: any) => ({
+    id: String(r.id), email: String(r.email || ""), name: String(r.name || ""), role: String(r.role || ""),
+    designation: String(r.designation || ""), qualification: String(r.qualification || ""), phone: String(r.phone || ""),
+  }));
 }
 
 // ------------------------------------------------------------------- QR pool
@@ -1236,6 +1250,7 @@ export const DEPT_KINDS = [
   "review", "dosage", "notification", "notification_pref", "notification_read",
   "vitals", "order", "task", "transfer", "operation", "delete_permission", "note_page",
   "patient_visit_audit", "bug_report",
+  "pending_note_settings", "doctor_specialty", "pending_note_shift", "pending_note_snooze", "note_comment",
 ] as const;
 
 export function addDeptEntry(input: {
@@ -2027,4 +2042,275 @@ export function setBugReportStatus(recordId: string, status: "open" | "done", us
   const current = getDeptRecord(recordId);
   if (!current) return null;
   return updateRecord(recordId, { payload: { ...current.payload, status } }, user);
+}
+
+// ------------------------------------------- pending notes by specialty
+// Settings, doctor specialties, shifts and snoozes are dept_records, so
+// they sync between phones/web and ride Drive backups like all dept
+// data. No login/invitation change: admin sets specialty later here.
+export function getPendingNoteSettings(): PendingNoteSettings {
+  const record = listDeptRecords("pending_note_settings")
+    .find((r) => r.id === "pending-note-settings") || listDeptRecords("pending_note_settings")[0];
+  return normalizePendingNoteSettings(record?.payload?.settings);
+}
+
+export function setPendingNoteSettings(user: DeptUser, settings: PendingNoteSettings) {
+  if (String(user.role || "").trim().toLowerCase() !== "admin") {
+    throw new Error("Only admin can change pending notes setup.");
+  }
+  const clean = normalizePendingNoteSettings(settings);
+  const existing = getDeptRecord("pending-note-settings");
+  if (existing) {
+    return updateRecord(existing.id, { payload: { settings: clean } }, user);
+  }
+  return insertRecord({
+    id: "pending-note-settings",
+    kind: "pending_note_settings",
+    title: "Pending notes setup",
+    payload: { settings: clean },
+    user,
+  });
+}
+
+/** email (lowercase) -> admin-set specialty. */
+export function listDoctorSpecialties(): Record<string, DoctorSpecialty> {
+  const out: Record<string, DoctorSpecialty> = {};
+  for (const r of listDeptRecords("doctor_specialty")) {
+    const email = String(r.payload.email || "").trim().toLowerCase();
+    if (email) out[email] = normalizeSpecialty(String(r.payload.specialty || ""));
+  }
+  return out;
+}
+
+export function getDoctorSpecialty(input: {
+  email: string; role: string; designation?: string;
+}): DoctorSpecialty {
+  const set = listDoctorSpecialties()[String(input.email || "").trim().toLowerCase()];
+  return normalizeSpecialty(set, input.designation, input.role);
+}
+
+export function setDoctorSpecialty(
+  user: DeptUser,
+  target: { email: string; name: string },
+  specialty: DoctorSpecialty,
+) {
+  if (String(user.role || "").trim().toLowerCase() !== "admin") {
+    throw new Error("Only admin can set a doctor specialty.");
+  }
+  const email = String(target.email || "").trim().toLowerCase();
+  if (!email) throw new Error("Doctor email is missing.");
+  const id = `doctor-specialty-${email.replace(/[^a-z0-9]+/g, "-")}`;
+  const payload = { email, name: target.name, specialty: normalizeSpecialty(specialty) };
+  const existing = getDeptRecord(id);
+  if (existing) return updateRecord(id, { payload }, user);
+  return insertRecord({
+    id, kind: "doctor_specialty",
+    title: `Specialty — ${target.name}`, payload, user,
+  });
+}
+
+function pendingShiftRecords() {
+  return listDeptRecords("pending_note_shift").map((r) => ({
+    key: String(r.payload.key || ""),
+    toEmail: String(r.payload.toEmail || ""),
+    toName: String(r.payload.toName || ""),
+    byName: String(r.payload.byName || ""),
+  })).filter((s) => s.key && s.toEmail);
+}
+
+function pendingSnoozeRecords() {
+  return listDeptRecords("pending_note_snooze").map((r) => ({
+    key: String(r.payload.key || ""),
+    email: String(r.payload.email || ""),
+    untilIso: String(r.payload.untilIso || ""),
+  })).filter((s) => s.key && s.email && s.untilIso);
+}
+
+/** Every pending item before per-doctor filtering. */
+export function collectPendingNoteItems(settings: PendingNoteSettings): PendingNoteItem[] {
+  const items: PendingNoteItem[] = [];
+  if (settings.includeOperation) {
+    for (const u of listUndoneOperationNotes("admin")) {
+      items.push({
+        key: `operation:${u.patientId}`,
+        patientId: u.patientId, patientName: u.name, mrNo: u.mrNo,
+        kind: "operation", noteType: "operation",
+        title: "Operation Note",
+        detail: `${u.procedure || "Procedure done"} · undone ${u.ageDays} day(s)`,
+        sinceIso: u.sinceIso, assignedEmail: "", assignedName: "",
+      });
+    }
+  }
+  if (settings.includeReviews) {
+    for (const r of listPendingReviews()) {
+      const noteType = pendingTypeForReview(String(r.payload.reviewType || r.title));
+      items.push({
+        key: `review:${r.id}`,
+        patientId: r.patientId,
+        patientName: String(r.payload.patientName || "Patient"),
+        mrNo: String(r.payload.mrNo || ""),
+        kind: "review", noteType,
+        title: pendingNoteTypeLabel(noteType),
+        detail: String(r.payload.requestText || r.summary || "Review requested"),
+        sinceIso: r.createdAt,
+        assignedEmail: String(r.payload.doctorEmail || "").trim().toLowerCase(),
+        assignedName: String(r.payload.doctorName || ""),
+      });
+    }
+  }
+  if (settings.includeMissingNotes) {
+    for (const admission of listAdmissions("admitted")) {
+      const pages = listUnifiedNotePages(admission.patientId);
+      const have = new Set(pages.map((p) => String(p.payload.noteCategory || "")));
+      for (const category of ["preop", "postop", "followup", "general"] as const) {
+        if (have.has(category)) continue;
+        items.push({
+          key: `note:${category}:${admission.patientId}`,
+          patientId: admission.patientId,
+          patientName: String(admission.payload.patientName || "Patient"),
+          mrNo: String(admission.payload.mrNo || ""),
+          kind: "note", noteType: category,
+          title: pendingNoteTypeLabel(category),
+          detail: `Admitted patient — no ${pendingNoteTypeLabel(category)} yet`,
+          sinceIso: String(admission.payload.admissionDate || admission.createdAt),
+          assignedEmail: "", assignedName: "",
+        });
+      }
+    }
+  }
+  if (settings.includeTasks) {
+    const users = listDepartmentUsers();
+    for (const r of listDeptRecords("task")) {
+      if (r.payload.status === "done") continue;
+      const assignedTo = String(r.payload.assignedTo || "").trim();
+      const match = users.find((u) =>
+        u.email.toLowerCase() === assignedTo.toLowerCase()
+        || u.name.trim().toLowerCase() === assignedTo.toLowerCase());
+      items.push({
+        key: `task:${r.id}`,
+        patientId: r.patientId,
+        patientName: String(r.payload.patientName || "Patient"),
+        mrNo: String(r.payload.mrNo || ""),
+        kind: "task", noteType: "task",
+        title: "Task",
+        detail: String(r.payload.text || r.summary || "Task"),
+        sinceIso: r.createdAt,
+        assignedEmail: match ? match.email.toLowerCase() : "",
+        assignedName: assignedTo,
+      });
+    }
+  }
+  return items;
+}
+
+export function getPendingNotesForUser(
+  user: DeptUser & { designation?: string },
+  now: Date = new Date(),
+): { settings: PendingNoteSettings; specialty: DoctorSpecialty; queue: PendingNoteItem[] } {
+  const settings = getPendingNoteSettings();
+  const specialty = getDoctorSpecialty(user);
+  const queue = buildPendingNoteQueue({
+    settings,
+    viewer: { email: user.email, role: user.role, specialty },
+    items: settings.enabled ? collectPendingNoteItems(settings) : [],
+    shifts: pendingShiftRecords(),
+    snoozes: pendingSnoozeRecords(),
+    now,
+  });
+  return { settings, specialty, queue };
+}
+
+/** "Do later": hide this item for this doctor until the snooze ends. */
+export function snoozePendingNote(user: DeptUser, itemKey: string, hours: number) {
+  const email = String(user.email || "").trim().toLowerCase();
+  const untilIso = new Date(Date.now() + Math.max(1, hours) * 3600_000).toISOString();
+  const id = `pending-snooze-${email.replace(/[^a-z0-9]+/g, "-")}-${itemKey.replace(/[^a-zA-Z0-9_-]+/g, "-")}`;
+  const payload = { key: itemKey, email, untilIso };
+  const existing = getDeptRecord(id);
+  if (existing) return updateRecord(id, { payload }, user);
+  return insertRecord({
+    id, kind: "pending_note_snooze",
+    title: `Pending note later — ${user.name}`, payload, user,
+  });
+}
+
+/** Shift a pending note to another doctor (same specialty or any
+ * doctor/admin). Only the receiver sees it afterwards; they get an
+ * in-app notification. Shifting again replaces the receiver. */
+export function shiftPendingNote(
+  user: DeptUser,
+  item: PendingNoteItem,
+  to: { email: string; name: string },
+) {
+  const toEmail = String(to.email || "").trim().toLowerCase();
+  if (!toEmail) throw new Error("Select the doctor to shift to.");
+  const id = `pending-shift-${item.key.replace(/[^a-zA-Z0-9_-]+/g, "-")}`;
+  const payload = {
+    key: item.key, patientId: item.patientId, noteType: item.noteType,
+    toEmail, toName: to.name, byName: user.name, byEmail: user.email,
+    shiftedAt: nowIso(),
+  };
+  const existing = getDeptRecord(id);
+  const record = existing
+    ? updateRecord(id, { payload }, user)
+    : insertRecord({
+        id, patientId: item.patientId, kind: "pending_note_shift",
+        title: `Pending note shifted — ${item.patientName}`, payload, user,
+      });
+  notify({
+    category: "review",
+    audience: { type: "user", email: toEmail, name: to.name },
+    title: `Pending note shifted to you — ${item.title}`,
+    body: `${user.name} shifted ${item.title} for ${item.patientName} (MR ${item.mrNo}) to you.`,
+    patientId: item.patientId,
+    user,
+    email: false,
+  });
+  return record;
+}
+
+// ------------------------------------------------------- note comments
+// Doctor/admin comment on ANY note page. Comments are dept_records, so
+// they sync web <-> Android and ride Drive backups with dept data.
+export function listNoteComments(patientId: string, noteId?: string): DeptRecord[] {
+  return listDeptRecords("note_comment", patientId)
+    .filter((r) => !noteId || String(r.payload.noteId || "") === noteId)
+    .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
+}
+
+export function addNoteComment(input: {
+  patient: DeptPatient; noteId: string; noteCategory?: string;
+  text: string; user: DeptUser;
+}): DeptRecord {
+  const role = String(input.user.role || "").trim().toLowerCase();
+  if (role !== "doctor" && role !== "admin") {
+    throw new Error("Only doctor and admin can comment on notes.");
+  }
+  const text = input.text.trim();
+  if (!text) throw new Error("Write the comment first.");
+  if (!input.noteId) throw new Error("Note page not found.");
+  return insertRecord({
+    patientId: input.patient.id,
+    kind: "note_comment",
+    title: `Comment — ${input.patient.name}`,
+    summary: text.slice(0, 160),
+    payload: {
+      noteId: input.noteId,
+      noteCategory: input.noteCategory || "",
+      text,
+      patientName: input.patient.name,
+      mrNo: input.patient.mrNo,
+    },
+    user: input.user,
+  });
+}
+
+export function deleteNoteComment(commentId: string, user: DeptUser) {
+  const record = getDeptRecord(commentId);
+  if (!record || record.kind !== "note_comment") throw new Error("Comment not found.");
+  if (!canDeleteHistoryRecord(user, record)) {
+    throw new Error("Only the doctor who wrote this comment, or admin, can delete it.");
+  }
+  softDeleteDept(commentId, user);
+  return { deleted: "note_comment" };
 }
