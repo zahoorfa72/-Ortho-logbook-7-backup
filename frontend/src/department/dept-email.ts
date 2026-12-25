@@ -19,7 +19,7 @@
 // untouched until the clinic Google is connected / test email tapped.
 import { applyEmailAttempt, buildDoctorEmail, patientFileLinks, patientSmartLinks, undoneEmailDueAt, type EmailJob } from "@/src/department/dept-logic";
 import {
-  listDeptRecords, updateDeptRecordPayload, type DeptUser,
+  getPendingNoteSettings, listDeptRecords, updateDeptRecordPayload, type DeptUser,
 } from "@/src/department/dept-store";
 import {
   getConnectedGoogleAccount, gmailConsentDeclinedRecently,
@@ -100,7 +100,7 @@ export async function processEmailQueue(user: DeptUser, opts?: { manual?: boolea
       if (!opts?.manual && record.payload.systemReminder === true
         && record.payload.category === "operation_note"
         && record.payload.manualUndoneEmail !== true
-        && !undoneEmailDueAt(new Date(), String(record.payload.reminderDay || ""))) {
+        && !undoneEmailDueAt(new Date(), String(record.payload.reminderDay || ""), getPendingNoteSettings())) {
         pending += jobs.filter((j) => j.status !== "sent").length; continue;
       }
       work.push({ record, jobs });

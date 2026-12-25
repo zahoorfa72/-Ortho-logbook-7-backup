@@ -62,9 +62,17 @@ export function PendingNotesPopup() {
       });
       setSettings(result.settings);
       setQueue(result.queue);
-      if (!sessionStartedRef.current && result.settings.enabled && result.settings.popupOnOpen) {
-        sessionStartedRef.current = true;
-        setSessionTotal(Math.min(result.settings.sessionLimit, result.queue.length));
+      // Web sync can arrive after first refresh: do not lock an empty
+      // session (that hid the doctor popup on web). Start only when
+      // queue exists; grow total if more arrive before handling any.
+      if (result.settings.enabled && result.settings.popupOnOpen && result.queue.length) {
+        if (!sessionStartedRef.current) {
+          sessionStartedRef.current = true;
+          setSessionTotal(Math.min(result.settings.sessionLimit, result.queue.length));
+        } else {
+          setSessionTotal((total) => Math.max(total,
+            Math.min(result.settings.sessionLimit, result.queue.length)));
+        }
       }
       // Returned from Do-note-now: if that item left the queue it is
       // complete; the sequence moves to the next patient.
@@ -81,11 +89,16 @@ export function PendingNotesPopup() {
   // Front on open, after first paint + update prompt; again on
   // foreground and when returning to the tabs from a patient file.
   useEffect(() => {
-    const t = setTimeout(refresh, 2500);
+    const t = setTimeout(refresh, 1200);
+    const t2 = setTimeout(refresh, 5000);
+    const interval = setInterval(refresh, 20000);
     const sub = AppState.addEventListener("change", (st) => {
       if (st === "active") refresh();
     });
-    return () => { clearTimeout(t); sub.remove(); };
+    const onVisible = () => { if (typeof document === "undefined" || !document.hidden) refresh(); };
+    if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisible);
+    return () => { clearTimeout(t); clearTimeout(t2); clearInterval(interval); sub.remove();
+      if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisible); };
   }, [refresh]);
 
   useEffect(() => {
