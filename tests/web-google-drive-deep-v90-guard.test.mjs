@@ -34,5 +34,5 @@ test("renew tap forces renewal; stale-token clear never kills a fresh token", ()
 test("cross-tab session sync + proactive renewal before expiry", () => {
   assert.match(src, /addEventListener\("storage"/);
   assert.match(src, /webTokenExpiresAt - Date\.now\(\) - 10 \* 60_000/);
-  assert.equal(app.version, "1.6.86");
+  assert.equal(app.version, "1.6.87");
 });

@@ -214,6 +214,40 @@ export function getPatientForDepartment(patientId: string): DeptPatient | null {
   };
 }
 
+/** Help-only patient context for the pending-note popup: diagnosis,
+ * procedure and implant used. Shown to the doctor while writing;
+ * never written into the note itself. Column-safe for old databases. */
+export function getPendingPatientContext(patientId: string): {
+  diagnosis: string; procedure: string; implant: string;
+} {
+  initializeDatabase();
+  const cols = new Set(db.getAllSync<any>("PRAGMA table_info(patients)").map((c: any) => String(c.name)));
+  const pick = (name: string) => cols.has(name) ? name : `'' AS ${name}`;
+  const r = db.getFirstSync<any>(
+    `SELECT ${pick("diagnosis")},${pick("procedure")},${pick("procedure_ii")},${pick("implant")},${pick("implant_ii")} FROM patients WHERE id=? LIMIT 1`,
+    [patientId],
+  );
+  const implants: string[] = [];
+  try {
+    for (const row of db.getAllSync<any>(
+      "SELECT name,category,size,quantity FROM patient_implants WHERE patient_id=? ORDER BY created_at ASC",
+      [patientId],
+    )) {
+      const label = [row.name, row.category, row.size].map((x: any) => String(x || "").trim()).filter(Boolean).join(" · ");
+      if (label) implants.push(Number(row.quantity) > 1 ? `${label} ×${row.quantity}` : label);
+    }
+  } catch {}
+  for (const legacy of [r?.implant, r?.implant_ii]) {
+    const v = String(legacy || "").trim();
+    if (v && !implants.some((x) => x.includes(v))) implants.push(v);
+  }
+  return {
+    diagnosis: String(r?.diagnosis || "").trim(),
+    procedure: [r?.procedure, r?.procedure_ii].map((x: any) => String(x || "").trim()).filter(Boolean).join(" + "),
+    implant: implants.join(", "),
+  };
+}
+
 export function listDepartmentUsers(): { id: string; email: string; name: string; role: string; designation: string; qualification: string; phone: string }[] {
   initializeDatabase();
   let rows: any[];
