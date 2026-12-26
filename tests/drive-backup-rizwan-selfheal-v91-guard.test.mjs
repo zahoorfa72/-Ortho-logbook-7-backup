@@ -5,7 +5,7 @@ const gd = fs.readFileSync("frontend/src/utils/storage/google-drive.ts","utf8");
 const pill = fs.readFileSync("frontend/src/utils/storage/drive-sync-status.tsx","utf8");
 const auto = fs.readFileSync("frontend/src/utils/storage/drive-auto-backup.ts","utf8");
 const app = JSON.parse(fs.readFileSync("frontend/app.json","utf8")).expo;
-test("version 1.6.86",()=>assert.equal(app.version,"1.6.86"));
+test("version 1.6.87",()=>assert.equal(app.version,"1.6.87"));
 test("backup file choice ranks writable over newest view-only duplicate",()=>{
   assert.match(gd,/capabilities\(canEdit,canAddChildren\)/);
   assert.match(gd,/const writable = f\.capabilities\?\.canEdit !== false/);

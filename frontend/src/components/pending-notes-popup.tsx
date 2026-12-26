@@ -1,18 +1,24 @@
-// Pending-notes popup (1.6.79): when a doctor/admin opens the app or
-// web app, their specialty pending notes come front in sequence
-// (1/5, 2/5...). Do note now opens that patient's correct note/review
-// section; returning continues the sequence. Skip moves to the next
-// patient this session, Do later snoozes, Shift sends it to another
-// doctor (same specialty first, any doctor/admin allowed).
-// Loaded dynamically from full-layout so it never blocks first paint.
-import React, { useCallback, useEffect, useRef, useState } from "react";
-import { AppState, Modal, Pressable, ScrollView, Text, View } from "react-native";
-import { router, usePathname } from "expo-router";
+// Pending-notes popup (1.6.87): doctor writes the note DIRECTLY in
+// this popup — no going inside the patient file. Patient name,
+// diagnosis, procedure and implant used show at the top only to help
+// writing; that help data is never saved into the note. Save opens
+// the next patient automatically (1/5 -> 2/5). Popup is large,
+// resizable (drag corner or −/+), minimizable to a small bar so the
+// doctor can work and come back later, and supports multiple patient
+// tabs with separate drafts; a tab can be cut (closed) anytime.
+// Skip / Do later / Shift keep their queue rules. Web + Android.
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  AppState, Dimensions, KeyboardAvoidingView, Modal, PanResponder,
+  Platform, Pressable, ScrollView, Text, TextInput, View,
+} from "react-native";
+import { usePathname } from "expo-router";
 import { useAuth } from "@/src/auth/AuthContext";
 import { useTheme } from "@/src/theme";
 import {
-  getPendingNotesForUser, listDepartmentUsers, listDoctorSpecialties,
-  listManualMobileBarForUser,
+  addNotePage, getPatientForDepartment, getPendingNotesForUser,
+  getPendingPatientContext, listDepartmentUsers, listDoctorSpecialties,
+  listManualMobileBarForUser, replyReview,
   shiftPendingNote, snoozePendingNote,
   type DeptUser,
 } from "@/src/department/dept-store";
@@ -27,18 +33,6 @@ import {
 import { queueDriveBackupForTable } from "@/src/utils/storage/drive-auto-backup";
 import { queueOrthoRecordSync } from "@/src/utils/sync/supabase-local-sync";
 
-function sectionForItem(item: PendingNoteItem): string {
-  switch (item.noteType) {
-    case "operation": return "Operations";
-    case "preop": return "Pre-op";
-    case "postop": return "Post-op";
-    case "followup": return "Follow-up";
-    case "general": return "Notes";
-    case "task": return "Overview";
-    default: return "Reviews";
-  }
-}
-
 export function PendingNotesPopup() {
   const { user } = useAuth();
   const { colors } = useTheme();
@@ -51,8 +45,16 @@ export function PendingNotesPopup() {
   const [dismissed, setDismissed] = useState(false);
   const [shiftOpen, setShiftOpen] = useState(false);
   const [error, setError] = useState("");
-  const awaitingKeyRef = useRef("");
+  const [notice, setNotice] = useState("");
+  // Multiple tabs: one tab per patient, draft kept per tab.
+  const [openKeys, setOpenKeys] = useState<string[]>([]);
+  const [activeKey, setActiveKey] = useState("");
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [minimized, setMinimized] = useState(false);
+  const [size, setSize] = useState({ w: 0.97, h: 0.94 });
   const sessionStartedRef = useRef(false);
+  const sizeRef = useRef(size);
+  sizeRef.current = size;
 
   const deptUser: DeptUser | null = user
     ? { id: user.id, email: user.email, name: user.name || "User", role: user.role }
@@ -67,9 +69,6 @@ export function PendingNotesPopup() {
       });
       setSettings(result.settings);
       setQueue(result.queue);
-      // Mobile notification bar: keep 1pm/8pm scheduled alerts equal
-      // to the live undone-operation count; show admin manual sends
-      // once each. Fire-and-forget, never blocks the popup.
       const operationItems = result.queue.filter((i) => i.noteType === "operation");
       void syncMobileBarAlerts(result.settings, {
         doctorName: user.name || "Doctor",
@@ -81,15 +80,11 @@ export function PendingNotesPopup() {
         const unseen = await unseenManualMobileBarIds(manual.map((m) => m.id));
         const shown: string[] = [];
         for (const m of manual.filter((x) => unseen.includes(x.id))) {
-          if (await showMobileBarNotification(m.title, m.body, `manual-${m.id}`)) {
-            shown.push(m.id);
-          }
+          if (await showMobileBarNotification(m.title, m.body, `manual-${m.id}`)) shown.push(m.id);
         }
         if (shown.length) await markManualMobileBarShown(shown);
       })().catch(() => {});
-      // Web sync can arrive after first refresh: do not lock an empty
-      // session (that hid the doctor popup on web). Start only when
-      // queue exists; grow total if more arrive before handling any.
+      // Web sync can arrive after first refresh: never lock empty.
       if (result.settings.enabled && result.settings.popupOnOpen && result.queue.length) {
         if (!sessionStartedRef.current) {
           sessionStartedRef.current = true;
@@ -99,20 +94,11 @@ export function PendingNotesPopup() {
             Math.min(result.settings.sessionLimit, result.queue.length)));
         }
       }
-      // Returned from Do-note-now: if that item left the queue it is
-      // complete; the sequence moves to the next patient.
-      if (awaitingKeyRef.current
-        && !result.queue.some((i) => i.key === awaitingKeyRef.current)) {
-        awaitingKeyRef.current = "";
-        setHandled((n) => n + 1);
-      }
     } catch {
       // Never break app open for the popup.
     }
   }, [user?.id, user?.email, user?.name, user?.role, user?.designation]);
 
-  // Front on open, after first paint + update prompt; again on
-  // foreground and when returning to the tabs from a patient file.
   useEffect(() => {
     const t = setTimeout(refresh, 1200);
     const t2 = setTimeout(refresh, 5000);
@@ -126,16 +112,37 @@ export function PendingNotesPopup() {
       if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisible); };
   }, [refresh]);
 
+  const visible = useMemo(
+    () => queue.filter((i) => !skipped.includes(i.key)),
+    [queue, skipped],
+  );
+  const current = visible.find((i) => i.key === activeKey) || visible[0];
+
+  // Keep one tab open for the current patient; drop tabs whose item
+  // left the queue (saved / shifted / snoozed elsewhere).
   useEffect(() => {
-    if (pathname && !pathname.includes("patient-file")) refresh();
-  }, [pathname, refresh]);
+    if (!visible.length) return;
+    setOpenKeys((keys) => {
+      const alive = keys.filter((k) => visible.some((i) => i.key === k));
+      return alive.length ? alive : [visible[0].key];
+    });
+    if (!visible.some((i) => i.key === activeKey)) setActiveKey(visible[0].key);
+  }, [visible, activeKey]);
+
+  const resizePan = useMemo(() => PanResponder.create({
+    onStartShouldSetPanResponder: () => true,
+    onMoveShouldSetPanResponder: () => true,
+    onPanResponderMove: (_e, g) => {
+      const win = Dimensions.get("window");
+      setSize({
+        w: Math.min(1, Math.max(0.6, sizeRef.current.w + g.dx / win.width)),
+        h: Math.min(0.98, Math.max(0.5, sizeRef.current.h + g.dy / win.height)),
+      });
+    },
+  }), []);
 
   if (!deptUser || !settings?.enabled || !settings.popupOnOpen || dismissed) return null;
-  if (pathname?.includes("patient-file") || pathname?.includes("login")
-    || pathname?.includes("signup")) return null;
-
-  const visible = queue.filter((i) => !skipped.includes(i.key));
-  const current = visible[0];
+  if (pathname?.includes("login") || pathname?.includes("signup")) return null;
   const remainingInSession = sessionTotal - handled;
   if (!current || remainingInSession <= 0) return null;
 
@@ -144,41 +151,74 @@ export function PendingNotesPopup() {
     try { if (recordId) queueOrthoRecordSync("dept_records", recordId); } catch {}
   };
 
-  const doNow = () => {
-    awaitingKeyRef.current = current.key;
+  const advance = (doneKey: string, message: string) => {
+    setHandled((n) => n + 1);
     setShiftOpen(false);
-    router.push({
-      pathname: "/patient-file",
-      params: { id: current.patientId, section: sectionForItem(current) },
-    } as any);
+    setError("");
+    setNotice(message);
+    const rest = visible.filter((i) => i.key !== doneKey);
+    setOpenKeys((keys) => {
+      const kept = keys.filter((k) => k !== doneKey && rest.some((i) => i.key === k));
+      return kept.length ? kept : (rest[0] ? [rest[0].key] : []);
+    });
+    setActiveKey(rest.find((i) => openKeys.includes(i.key) && i.key !== doneKey)?.key
+      || rest[0]?.key || "");
+    refresh();
+  };
+
+  const saveAndNext = () => {
+    const text = String(drafts[current.key] || "").trim();
+    if (!text) { setError("Write the note first, then Save."); return; }
+    try {
+      let recordId: string | null = null;
+      if (current.kind === "review") {
+        recordId = replyReview(current.key.replace(/^review:/, ""), text, deptUser)?.id || null;
+      } else {
+        const patient = getPatientForDepartment(current.patientId);
+        if (!patient) throw new Error("Patient record not found on this device yet. Wait for sync, then Save again.");
+        const category = current.noteType === "task" ? "general" : current.noteType;
+        recordId = addNotePage({
+          patient, text, typeStyle: "letters", noteCategory: category,
+          operationNoteDone: current.noteType === "operation",
+          user: deptUser,
+        })?.id || null;
+      }
+      syncDept(recordId);
+      setDrafts((d) => { const next = { ...d }; delete next[current.key]; return next; });
+      advance(current.key, `Saved for ${current.patientName}. Next patient opened.`);
+    } catch (e: any) {
+      setError(String(e?.message || "Save failed. Note is still in the box."));
+    }
   };
 
   const skip = () => {
     setSkipped((keys) => [...keys, current.key]);
-    setHandled((n) => n + 1);
-    setShiftOpen(false);
+    advance(current.key, `Skipped ${current.patientName} for this round.`);
   };
-
   const later = () => {
     try {
       syncDept(snoozePendingNote(deptUser, current.key, settings.snoozeHours)?.id);
-      setHandled((n) => n + 1);
-      setShiftOpen(false);
-      refresh();
-    } catch (e: any) {
-      setError(String(e?.message || "Could not save Do later."));
-    }
+      advance(current.key, `Do later saved for ${current.patientName}.`);
+    } catch (e: any) { setError(String(e?.message || "Could not save Do later.")); }
   };
-
   const shiftTo = (to: { email: string; name: string }) => {
     try {
       syncDept(shiftPendingNote(deptUser, current, to)?.id);
-      setHandled((n) => n + 1);
-      setShiftOpen(false);
-      refresh();
-    } catch (e: any) {
-      setError(String(e?.message || "Shift failed."));
-    }
+      advance(current.key, `Shifted to ${to.name}.`);
+    } catch (e: any) { setError(String(e?.message || "Shift failed.")); }
+  };
+  const openNextTab = () => {
+    const next = visible.find((i) => !openKeys.includes(i.key));
+    if (!next) { setNotice("All pending patients already have a tab."); return; }
+    setOpenKeys((keys) => [...keys, next.key]);
+    setActiveKey(next.key);
+    setShiftOpen(false);
+  };
+  const closeTab = (key: string) => {
+    const rest = openKeys.filter((k) => k !== key);
+    setOpenKeys(rest.length ? rest : [current.key]);
+    if (activeKey === key) setActiveKey(rest[0] || current.key);
+    setNotice("Tab closed. Draft is kept if you open this patient again.");
   };
 
   const specialties = listDoctorSpecialties();
@@ -190,56 +230,145 @@ export function PendingNotesPopup() {
       specialties: normalizeSpecialties(specialties[u.email.toLowerCase()], u.designation, u.role),
     }))
     .sort((a, b) => {
-      const mine = getPendingNotesSpecialtyRank(a.specialties, settings, current);
-      const other = getPendingNotesSpecialtyRank(b.specialties, settings, current);
-      return mine - other || a.name.localeCompare(b.name);
+      const item = current;
+      const rank = (list: string[]) => item.noteType !== "task"
+        && (settings.mapping[item.noteType] || []).some((sp) => list.includes(sp)) ? 0 : 1;
+      return rank(a.specialties) - rank(b.specialties) || a.name.localeCompare(b.name);
     });
 
+  let context = { diagnosis: "", procedure: "", implant: "" };
+  try { context = getPendingPatientContext(current.patientId); } catch {}
+
   const btn = (primary: boolean) => ({
-    paddingVertical: 11, paddingHorizontal: 14, borderRadius: 999,
+    paddingVertical: 9, paddingHorizontal: 13, borderRadius: 999,
     backgroundColor: primary ? colors.brandPrimary : colors.surfaceSecondary,
+    borderWidth: 1, borderColor: colors.border,
   });
   const btnText = (primary: boolean) => ({
-    color: primary ? colors.onBrandPrimary : colors.brandPrimary, fontWeight: "800" as const,
+    color: primary ? colors.onBrandPrimary : colors.brandPrimary,
+    fontWeight: "800" as const, fontSize: 13,
   });
+  const win = Dimensions.get("window");
+
+  if (minimized) {
+    return (
+      <View pointerEvents="box-none" style={{
+        position: "absolute", left: 0, right: 0, bottom: 76, zIndex: 999,
+        alignItems: "center",
+      }}>
+        <Pressable testID="pending-notes-restore" onPress={() => setMinimized(false)}
+          style={{
+            flexDirection: "row", alignItems: "center", gap: 8,
+            backgroundColor: colors.brandPrimary, borderRadius: 999,
+            paddingVertical: 10, paddingHorizontal: 16,
+            shadowColor: "#000", shadowOpacity: 0.25, shadowRadius: 8, elevation: 6,
+          }}>
+          <Text style={{ color: colors.onBrandPrimary, fontWeight: "800" }}>
+            📝 Pending notes {pendingSequenceLabel(handled + 1, sessionTotal)} · {openKeys.length} tab(s)
+          </Text>
+          <Text style={{ color: colors.onBrandPrimary, fontWeight: "700" }}>Open</Text>
+        </Pressable>
+      </View>
+    );
+  }
 
   return (
-    <Modal visible transparent animationType="fade" onRequestClose={() => setDismissed(true)}>
-      <View style={{
-        flex: 1, backgroundColor: "rgba(0,0,0,0.45)",
-        justifyContent: "center", padding: 18,
-      }}>
+    <Modal visible transparent animationType="fade" onRequestClose={() => setMinimized(true)}>
+      <KeyboardAvoidingView
+        behavior={Platform.OS === "ios" ? "padding" : "height"}
+        style={{ flex: 1, backgroundColor: "rgba(0,0,0,0.45)",
+          justifyContent: "center", alignItems: "center", padding: 8 }}>
         <View testID="pending-notes-popup" style={{
-          backgroundColor: colors.surface, borderRadius: 18, padding: 18,
-          borderWidth: 1, borderColor: colors.border, maxHeight: "88%",
+          width: win.width * size.w, height: win.height * size.h,
+          maxWidth: 860, backgroundColor: colors.surface, borderRadius: 18,
+          padding: 14, borderWidth: 1, borderColor: colors.border,
         }}>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-            <Text style={{ flex: 1, fontSize: 17, fontWeight: "800", color: colors.onSurface }}>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+            <Text style={{ flex: 1, fontSize: 16, fontWeight: "800", color: colors.onSurface }}>
               Pending notes {pendingSequenceLabel(handled + 1, sessionTotal)}
             </Text>
+            <Pressable testID="pending-notes-size-down" onPress={() =>
+              setSize((s) => ({ w: Math.max(0.6, s.w - 0.12), h: Math.max(0.5, s.h - 0.12) }))}
+              style={btn(false)}><Text style={btnText(false)}>−</Text></Pressable>
+            <Pressable testID="pending-notes-size-up" onPress={() =>
+              setSize((s) => ({ w: Math.min(1, s.w + 0.12), h: Math.min(0.98, s.h + 0.12) }))}
+              style={btn(false)}><Text style={btnText(false)}>+</Text></Pressable>
+            <Pressable testID="pending-notes-minimize" onPress={() => setMinimized(true)}
+              style={btn(false)}><Text style={btnText(false)}>— Minimize</Text></Pressable>
+            <Pressable testID="pending-notes-save-top" onPress={saveAndNext} style={btn(true)}>
+              <Text style={btnText(true)}>Save</Text>
+            </Pressable>
             <Pressable testID="pending-notes-close" onPress={() => setDismissed(true)}
               style={{ padding: 6 }}>
               <Text style={{ fontSize: 18, color: colors.muted, fontWeight: "800" }}>✕</Text>
             </Pressable>
           </View>
-          <Text style={{ color: colors.muted, marginTop: 2, fontSize: 13 }}>
-            {queue.length} pending for you · {handled} done in this round
-          </Text>
+
+          {/* Multiple patient tabs */}
+          <ScrollView horizontal showsHorizontalScrollIndicator={false}
+            testID="pending-notes-tabs" style={{ marginTop: 8, flexGrow: 0 }}>
+            <View style={{ flexDirection: "row", gap: 6, alignItems: "center" }}>
+              {openKeys.map((key) => {
+                const item = visible.find((i) => i.key === key);
+                if (!item) return null;
+                const active = item.key === current.key;
+                return (
+                  <View key={key} style={{
+                    flexDirection: "row", alignItems: "center", gap: 4,
+                    borderRadius: 999, paddingVertical: 6, paddingHorizontal: 10,
+                    backgroundColor: active ? colors.brandPrimary : colors.surfaceSecondary,
+                    borderWidth: 1, borderColor: colors.border,
+                  }}>
+                    <Pressable testID={`pending-notes-tab-${key}`}
+                      onPress={() => { setActiveKey(key); setShiftOpen(false); }}>
+                      <Text style={{ fontWeight: "700", fontSize: 12,
+                        color: active ? colors.onBrandPrimary : colors.onSurface }}>
+                        {item.patientName} · {item.title}
+                        {drafts[key]?.trim() ? " •" : ""}
+                      </Text>
+                    </Pressable>
+                    <Pressable testID="pending-notes-tab-close" onPress={() => closeTab(key)}>
+                      <Text style={{ fontWeight: "800", fontSize: 12,
+                        color: active ? colors.onBrandPrimary : colors.muted }}>✕</Text>
+                    </Pressable>
+                  </View>
+                );
+              })}
+              <Pressable testID="pending-notes-tab-add" onPress={openNextTab} style={btn(false)}>
+                <Text style={btnText(false)}>+ Tab</Text>
+              </Pressable>
+            </View>
+          </ScrollView>
+
           <Text testID="pending-notes-patient" style={{
-            fontSize: 16, fontWeight: "700", color: colors.onSurface, marginTop: 14,
+            fontSize: 17, fontWeight: "800", color: colors.onSurface, marginTop: 10,
           }}>
-            {current.patientName} (MR {current.mrNo})
+            {current.patientName} (MR {current.mrNo}) · {current.title}
           </Text>
-          <Text style={{ color: colors.brandPrimary, fontWeight: "700", marginTop: 4 }}>
-            {current.title}
-          </Text>
-          <Text style={{ color: colors.onSurface, marginTop: 4 }}>{current.detail}</Text>
-          {error ? (
-            <Text style={{ color: "#B3261E", marginTop: 8 }}>{error}</Text>
-          ) : null}
+          {/* Help details only — never saved into the note. */}
+          <View testID="pending-notes-help-details" style={{
+            marginTop: 6, borderRadius: 12, padding: 10,
+            backgroundColor: colors.surfaceSecondary,
+            borderWidth: 1, borderColor: colors.border,
+          }}>
+            <Text style={{ color: colors.onSurface, fontSize: 13 }}>
+              Diagnosis: {context.diagnosis || "—"}
+            </Text>
+            <Text style={{ color: colors.onSurface, fontSize: 13, marginTop: 2 }}>
+              Procedure: {context.procedure || "—"}
+            </Text>
+            <Text style={{ color: colors.onSurface, fontSize: 13, marginTop: 2 }}>
+              Implant used: {context.implant || "—"}
+            </Text>
+            <Text style={{ color: colors.muted, fontSize: 11, marginTop: 4 }}>
+              {current.detail} · Patient details only for help — not saved in note.
+            </Text>
+          </View>
+          {notice ? <Text style={{ color: colors.brandPrimary, marginTop: 6, fontSize: 12, fontWeight: "700" }}>{notice}</Text> : null}
+          {error ? <Text style={{ color: "#B3261E", marginTop: 6, fontSize: 12, fontWeight: "700" }}>{error}</Text> : null}
 
           {shiftOpen ? (
-            <ScrollView style={{ marginTop: 12, maxHeight: 260 }}>
+            <ScrollView style={{ marginTop: 10, flex: 1 }}>
               <Text style={{ fontWeight: "700", color: colors.onSurface, marginBottom: 6 }}>
                 Shift to doctor
               </Text>
@@ -264,39 +393,56 @@ export function PendingNotesPopup() {
               </Pressable>
             </ScrollView>
           ) : (
-            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 16 }}>
-              <Pressable testID="pending-notes-do-now" onPress={doNow} style={btn(true)}>
-                <Text style={btnText(true)}>Do note now</Text>
-              </Pressable>
-              {settings.allowSkip ? (
-                <Pressable testID="pending-notes-skip" onPress={skip} style={btn(false)}>
-                  <Text style={btnText(false)}>Skip</Text>
+            <>
+              <TextInput
+                testID="pending-notes-direct-editor"
+                value={drafts[current.key] || ""}
+                onChangeText={(text) => setDrafts((d) => ({ ...d, [current.key]: text }))}
+                multiline
+                autoFocus
+                placeholder={`Write ${current.title} here…`}
+                placeholderTextColor={colors.muted}
+                style={{
+                  flex: 1, minHeight: 150, marginTop: 10, borderRadius: 14,
+                  borderWidth: 1, borderColor: colors.border,
+                  backgroundColor: "#FFFDF4", color: "#1C1C1E",
+                  padding: 14, fontSize: 17, lineHeight: 25,
+                  textAlignVertical: "top",
+                }}
+              />
+              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 10 }}>
+                <Pressable testID="pending-notes-save-next" onPress={saveAndNext} style={btn(true)}>
+                  <Text style={btnText(true)}>Save & next patient</Text>
                 </Pressable>
-              ) : null}
-              {settings.allowLater ? (
-                <Pressable testID="pending-notes-later" onPress={later} style={btn(false)}>
-                  <Text style={btnText(false)}>Do later</Text>
-                </Pressable>
-              ) : null}
-              {settings.allowShift ? (
-                <Pressable testID="pending-notes-shift" onPress={() => setShiftOpen(true)} style={btn(false)}>
-                  <Text style={btnText(false)}>Shift to doctor</Text>
-                </Pressable>
-              ) : null}
-            </View>
+                {settings.allowSkip ? (
+                  <Pressable testID="pending-notes-skip" onPress={skip} style={btn(false)}>
+                    <Text style={btnText(false)}>Skip</Text>
+                  </Pressable>
+                ) : null}
+                {settings.allowLater ? (
+                  <Pressable testID="pending-notes-later" onPress={later} style={btn(false)}>
+                    <Text style={btnText(false)}>Do later</Text>
+                  </Pressable>
+                ) : null}
+                {settings.allowShift ? (
+                  <Pressable testID="pending-notes-shift" onPress={() => setShiftOpen(true)} style={btn(false)}>
+                    <Text style={btnText(false)}>Shift to doctor</Text>
+                  </Pressable>
+                ) : null}
+              </View>
+            </>
           )}
+
+          {/* Drag corner to resize */}
+          <View testID="pending-notes-resize" {...resizePan.panHandlers}
+            style={{
+              position: "absolute", right: 2, bottom: 2, width: 34, height: 34,
+              alignItems: "center", justifyContent: "center",
+            }}>
+            <Text style={{ color: colors.muted, fontSize: 16, fontWeight: "800" }}>⤡</Text>
+          </View>
         </View>
-      </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
-}
-
-/** Same-specialty doctors first in the shift list. */
-function getPendingNotesSpecialtyRank(
-  specialties: string[],
-  settings: PendingNoteSettings,
-  item: PendingNoteItem,
-): number {
-  if (item.noteType === "task") return 1;
-  return (settings.mapping[item.noteType] || []).some((sp) => specialties.includes(sp)) ? 0 : 1;
 }

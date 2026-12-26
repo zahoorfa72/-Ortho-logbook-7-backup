@@ -107,7 +107,7 @@ test("sort newest/oldest, dedupe, specialty inference, review type routing", () 
 
 test("wiring: popup, admin setup, store kinds, version", () => {
   const popup = read("frontend/src/components/pending-notes-popup.tsx");
-  assert.match(popup, /pending-notes-do-now/);
+  assert.match(popup, /pending-notes-direct-editor/);
   assert.match(popup, /pending-notes-skip/);
   assert.match(popup, /pending-notes-later/);
   assert.match(popup, /pending-notes-shift/);
@@ -122,7 +122,7 @@ test("wiring: popup, admin setup, store kinds, version", () => {
   assert.match(store, /doctor_specialty/);
   assert.match(store, /shiftPendingNote/);
   assert.match(store, /snoozePendingNote/);
-  assert.equal(app.version, "1.6.86");
+  assert.equal(app.version, "1.6.87");
 });
 
 test("easy find patient notes + doctor comment any note", () => {
