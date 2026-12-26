@@ -7,7 +7,7 @@ assert(probe > -1, "optional native probe present");
 assert(load > probe, "probe runs before loading expo-notifications package");
 assert(src.includes('if (!probe) { nativeCache = null; return nativeCache; }'), "old APK returns null without loading package");
 const app = JSON.parse(fs.readFileSync("frontend/app.json","utf8")).expo;
-assert.equal(app.version, "1.6.87");
+assert.equal(app.version, "1.6.88");
 console.log("v93 crash probe guard pass");
 const g = fs.readFileSync("frontend/src/utils/google-signin.ts","utf8");
 assert(g.includes("AUTO RETRY, NO TAP"), "web google auto retry");
