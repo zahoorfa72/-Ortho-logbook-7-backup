@@ -24,6 +24,7 @@ import { fontFamily, fontSize, makeStyles, radius, spacing, useTheme } from "@/s
 import { canAddNotePage, canDeleteHistoryRecord, canEditNotePage, clampPageIndex, mapFingerPoint, notePageIndexAfterSave, pageIndexFromSwipe, textToHandwritingStrokes, eraseStrokesNear, noteStartLineY, followUpHasContent, qrPayload, REVIEW_TYPES, dosageIsActive, validateFormDate, todayIso, DC_CARD_SIZES, emailStatusLabel, NOTE_CATEGORIES, noteCategoryForRecord, noteCategoryForSection, noteCategoryLabel, filterNotePagesByCategory, operationNoteUndone, searchNotePages, canCommentOnNote, noteTypingLineIndex, notePaperScrollOffset, autoAdjustHandwriting, DEFAULT_PEN_COLOR, handwritingCursorAfterExisting, type HandwritingCursor, type NoteCategory, type DcCardSize, type Stroke } from "@/src/department/dept-logic";
 import { PenColorDots, PenField, StrokeView } from "@/src/components/PenPad";
 import { VoiceNoteButton } from "@/src/components/VoiceNoteButton";
+import { PatientHelpDetails } from "@/src/components/patient-help-details";
 import { REVIEW_QUICK_REPLIES, reviewQuickReplyText, templatesForCategory, templateText, VOICE_LANGUAGES, type NoteTemplate, type VoiceLanguageId } from "@/src/department/doctor-tools";
 import { ZoomableImageViewer } from "@/src/components/ZoomableImageViewer";
 import {
@@ -31,7 +32,7 @@ import {
   attachPhotoToPatient, attachNoteImage, collectLocalNoteImages, backfillNoteImageRefs, separateNoteImagesForPatient, applyDeletedNoteImages, recordNoteImageLocalMap, recordNoteImageOwners, removeNoteImageLocalMap, removeNoteImageLocalMapByUri, getNoteImageOwners, dischargePatient, getDeptRecord, getPatientForDepartment,
   listDeptRecords, listDepartmentUsers, replyReview, requestReview, stopDosage,
   addVitals, addOrder, addTask, addOperation, completeDeptEntry,
-  addNotePage, deleteNotePage, addNoteComment, listNoteComments, deleteNoteComment, deletePatientHistory, transferPatient, updateNotePage, userCanDelete, listUnifiedNotePages, recordPatientVisit, getNoteImageLocalMap, getPatientImageMetaForPatient, filterNoteImagesFromPhotos, type DeptRecord, type DeptUser,
+  addNotePage, deleteNotePage, getPendingPatientContext, addNoteComment, listNoteComments, deleteNoteComment, deletePatientHistory, transferPatient, updateNotePage, userCanDelete, listUnifiedNotePages, recordPatientVisit, getNoteImageLocalMap, getPatientImageMetaForPatient, filterNoteImagesFromPhotos, type DeptRecord, type DeptUser,
 } from "@/src/department/dept-store";
 import { QrView, qrHtmlTable, escapeHtmlText } from "@/src/department/qr-view";
 import { processEmailQueue } from "@/src/department/dept-email";
@@ -924,6 +925,13 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
   // (e.g. legacy note added by staff: read-only, but own note deletable).
   const deletable = !isNew && canDeleteHistoryRecord(user, page);
   const userKey = user.email || user.id || user.name || "user";
+  // Patient help details on the note page too (same shared strip as
+  // the pending popup): name/MR, diagnosis, procedure, implant used
+  // help writing; never saved into the note.
+  const helpContext = useMemo(() => {
+    try { return getPendingPatientContext(patient.id); }
+    catch { return { diagnosis: patient.diagnosis || "", procedure: patient.procedure || "", implant: "" }; }
+  }, [patient.id, patient.diagnosis, patient.procedure]);
   // Handwriting only: legacy typed text is converted to cursive strokes
   // for display; the typed words themselves never render on the page.
   const initialPen = useMemo<Stroke[]>(() => {
@@ -1419,6 +1427,16 @@ function LinedNotePage({ patient, page, defaultCategory, user, width, images, on
           </>
         )}
       </View>
+      {fullOpen && (
+        <View style={{ paddingHorizontal: 10, paddingBottom: 4 }}>
+          <PatientHelpDetails
+            testID="note-page-help-details"
+            patientName={patient.name} mrNo={patient.mrNo}
+            diagnosis={helpContext.diagnosis} procedure={helpContext.procedure}
+            implant={helpContext.implant}
+          />
+        </View>
+      )}
       {!isNew && !editable && (
         <Text style={styles.meta} testID="note-page-readonly">Read-only — only {page.createdByName || "the writing doctor"} or admin can edit this page.</Text>
       )}

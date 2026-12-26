@@ -30,6 +30,7 @@ import {
   normalizeSpecialties, pendingSequenceLabel, specialtyLabel,
   type PendingNoteItem, type PendingNoteSettings,
 } from "@/src/department/dept-logic";
+import { PatientHelpDetails } from "@/src/components/patient-help-details";
 import { queueDriveBackupForTable } from "@/src/utils/storage/drive-auto-backup";
 import { queueOrthoRecordSync } from "@/src/utils/sync/supabase-local-sync";
 
@@ -345,25 +346,14 @@ export function PendingNotesPopup() {
           }}>
             {current.patientName} (MR {current.mrNo}) · {current.title}
           </Text>
-          {/* Help details only — never saved into the note. */}
-          <View testID="pending-notes-help-details" style={{
-            marginTop: 6, borderRadius: 12, padding: 10,
-            backgroundColor: colors.surfaceSecondary,
-            borderWidth: 1, borderColor: colors.border,
-          }}>
-            <Text style={{ color: colors.onSurface, fontSize: 13 }}>
-              Diagnosis: {context.diagnosis || "—"}
-            </Text>
-            <Text style={{ color: colors.onSurface, fontSize: 13, marginTop: 2 }}>
-              Procedure: {context.procedure || "—"}
-            </Text>
-            <Text style={{ color: colors.onSurface, fontSize: 13, marginTop: 2 }}>
-              Implant used: {context.implant || "—"}
-            </Text>
-            <Text style={{ color: colors.muted, fontSize: 11, marginTop: 4 }}>
-              {current.detail} · Patient details only for help — not saved in note.
-            </Text>
-          </View>
+          {/* Help details only — never saved into the note. Same
+              shared strip as the full-screen note page. */}
+          <PatientHelpDetails
+            testID="pending-notes-help-details"
+            patientName={current.patientName} mrNo={current.mrNo}
+            diagnosis={context.diagnosis} procedure={context.procedure}
+            implant={context.implant} detail={current.detail}
+          />
           {notice ? <Text style={{ color: colors.brandPrimary, marginTop: 6, fontSize: 12, fontWeight: "700" }}>{notice}</Text> : null}
           {error ? <Text style={{ color: "#B3261E", marginTop: 6, fontSize: 12, fontWeight: "700" }}>{error}</Text> : null}
 
