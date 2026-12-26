@@ -261,7 +261,7 @@ export default function BrandingScreen() {
           <View style={{flexDirection:"row",alignItems:"center",gap:spacing.sm}}><View style={{width:30,height:30,borderRadius:15,backgroundColor:String(draft.pdfTitleColor||"#1C1C1E"),borderWidth:1,borderColor:colors.border}}/><TextInput value={String(draft.pdfTitleColor||"#1C1C1E")} onChangeText={v=>setDraft(d=>({...d,pdfTitleColor:v}))} placeholder="#1C1C1E" placeholderTextColor={colors.muted} autoCapitalize="none" style={[styles.input,{flex:1,marginBottom:0}]}/></View>
         </View>
         <Text style={[styles.label, { marginTop: spacing.md }]}>Individual PDF titles and subtitles</Text>
-        <Text style={styles.hint}>Set a separate title and subtitle for each report. Leave a title blank to use the main app title. These settings are saved with Branding and included in backups.</Text>
+        <Text style={styles.hint}>Blank title = main app title.</Text>
         {([
           ["patientList", "Patient PDF"],
           ["patientDetail", "Individual Patient PDF"],
@@ -328,7 +328,6 @@ export default function BrandingScreen() {
         </Text>
 
         <Text style={[styles.label, { marginTop: spacing.md }]}>PDF sub-heading — each line independently editable</Text>
-        <Text style={styles.hint}>Each line has its own text, size, font and bold setting. The old PDF properties remain in the same Branding setup.</Text>
         {[0,1,2,3].map((index) => {
           const defaults = [0,1,2,3].map(() => ({text:"",size:12,font:"regular" as const,bold:false}));
           const line = (draft.pdfSubtitleLines || defaults)[index] || defaults[index];
@@ -345,10 +344,10 @@ export default function BrandingScreen() {
           </View>;
         })}
         <Text style={[styles.label, { marginTop: spacing.md }]}>Second procedure field name</Text>
-        <Text style={styles.hint}>Change the label shown above the second independent procedure search field. Its value is saved separately from the first procedure.</Text>
+        <Text style={styles.hint}>Second procedure field label.</Text>
         <TextInput value={draft.procedureSecondLabel ?? "Procedure 2"} onChangeText={v=>setDraft(d=>({...d,procedureSecondLabel:v}))} placeholder="Procedure 2" placeholderTextColor={colors.muted} style={styles.input}/>
         <Text style={[styles.label, { marginTop: spacing.md }]}>Patient Add/Edit Form — field order</Text>
-        <Text style={styles.hint}>Use the arrows to arrange built-in fields and every custom field created by the administrator. New custom fields appear here automatically. This changes the entry form layout only, not saved patient data.</Text>
+        <Text style={styles.hint}>Arrows arrange form fields. Saved data unchanged.</Text>
         {(() => {
           const builtIn = ["mrNo","name","gender","age","address","diagnosis","procedure","procedureII","implants","fileName","date"];
           const labels:Record<string,string> = {mrNo:"MR No",name:"Patient Name",gender:"Gender",age:"Age",address:"Address",diagnosis:"Diagnosis",procedure:"Procedure",procedureII:draft.procedureSecondLabel?.trim() || "Procedure 2",implants:"Implants",fileName:"File / Reference",date:"Date"};
@@ -373,7 +372,7 @@ export default function BrandingScreen() {
           </View>);
         })()}
         <Text style={[styles.label, { marginTop: spacing.md }]}>Patient fields in PDF</Text>
-        <Text style={styles.hint}>Every available patient section is listed here. Check marks decide exactly which sections the admin wants in the Patient PDF. Custom fields created in Patient Fields also appear here.</Text>
+        <Text style={styles.hint}>Tick sections for Patient PDF.</Text>
         {patientPdfOptions.map(([key,label]) => {
           const current = [...(draft.pdfPatientFields||defaultBranding.pdfPatientFields||[])];
           const active=current.includes(key);
@@ -432,7 +431,7 @@ export default function BrandingScreen() {
           );
           return <View>
             <Text style={[styles.label,{marginTop:spacing.md}]}>Patient PDF heading structure — per main entry</Text>
-            <Text style={styles.hint}>Every main entry has its own Heading and Sub-heading boxes. Each box contains the complete list of all patient fields and custom fields. These choices are independent for every main entry.</Text>
+            <Text style={styles.hint}>Each entry: own heading boxes.</Text>
             {patientPdfOptions.map(([mainKey,mainLabel]) => {
               const cfg=getMap(String(mainKey));
               return <View key={"main-"+String(mainKey)} style={styles.patientPdfEntryBox}>
@@ -458,14 +457,13 @@ export default function BrandingScreen() {
           </View>;
         })()}
         <Text style={[styles.label, { marginTop: spacing.md }]}>Patient List PDF settings</Text>
-        <Text style={styles.hint}>Patients per page applies only to the Patient List PDF. It does not affect the separate Patient PDF.</Text>
+        <Text style={styles.hint}>Patient List PDF only.</Text>
         <Text style={styles.colorLabel}>Patients per page</Text>
         <View style={styles.sizeControls}>
           <Pressable style={styles.sizeButton} onPress={()=>setDraft(d=>({...d,pdfPatientsPerPage:Math.max(1,Number(d.pdfPatientsPerPage||20)-1)}))}><Ionicons name="remove" size={18} color={colors.onSurface}/></Pressable>
           <TextInput keyboardType="number-pad" value={String(draft.pdfPatientsPerPage||20)} onChangeText={v=>setDraft(d=>({...d,pdfPatientsPerPage:Math.max(1,Math.min(200,Number(v.replace(/[^0-9]/g,""))||1))}))} style={styles.smallSizeInput}/>
           <Pressable style={styles.sizeButton} onPress={()=>setDraft(d=>({...d,pdfPatientsPerPage:Math.min(200,Number(d.pdfPatientsPerPage||20)+1)}))}><Ionicons name="add" size={18} color={colors.onSurface}/></Pressable>
         </View>
-        <Text style={styles.hint}>The selected number is kept as a complete page chunk in the Patient List PDF.</Text>
         <Text style={styles.colorLabel}>Main Entry — text size</Text>
         <View style={styles.styleRow}>{(["small","medium","large"] as const).map(v=><Pressable key={v} onPress={()=>setDraft(d=>({...d,pdfMainEntryTextSize:v}))} style={[styles.styleChip,{backgroundColor:draft.pdfMainEntryTextSize===v?colors.brandPrimary:colors.surfaceSecondary}]}><Text style={[styles.styleChipText,{color:draft.pdfMainEntryTextSize===v?colors.onBrandPrimary:colors.onSurface}]}>{v}</Text></Pressable>)}</View>
         <Text style={styles.colorLabel}>Main Entry — font weight</Text>

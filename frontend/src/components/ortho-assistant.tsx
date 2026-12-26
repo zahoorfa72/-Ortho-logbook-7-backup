@@ -13,7 +13,7 @@ import Ionicons from "@react-native-vector-icons/ionicons";
 import { useAuth } from "@/src/auth/AuthContext";
 import { useTheme } from "@/src/theme";
 import {
-  answerHelp, missingCheck, operationNoteDraft, patientSummary,
+  answerHelpDetailed, dataIntent, missingCheck, operationNoteDraft, patientSummary,
   type AssistantExtras, type AssistantPatient,
 } from "@/src/assistant/ortho-assistant-logic";
 
@@ -118,6 +118,8 @@ export function OrthoAssistant({ visible, onClose }: { visible: boolean; onClose
   const [selected, setSelected] = useState<{ patient: AssistantPatient; extras: AssistantExtras } | null>(null);
   const [draft, setDraft] = useState("");
   const [listening, setListening] = useState(false);
+  const [chips, setChips] = useState<string[]>(["Purpose?", "Pending notes", "Google"]);
+  const lastTopicRef = useRef("");
   const speechRef = useRef<any>(undefined);
   const subsRef = useRef<{ remove: () => void }[]>([]);
   const scrollRef = useRef<ScrollView>(null);
@@ -127,7 +129,7 @@ export function OrthoAssistant({ visible, onClose }: { visible: boolean; onClose
 
   useEffect(() => {
     if (visible && msgs.length === 0) {
-      say("ai", `Hey ${user?.name?.split(" ")[0] || "doctor"}! I am Ortho AI — local assistant on this device. No internet, no Supabase space, nothing stored. Ask how to run the app, or search a patient for summary, operation draft, missing check. Tap mic inside to speak, or type.`);
+      say("ai", `Hi ${user?.name?.split(" ")[0] || "doctor"}! Ask, or search patient.`);
     }
     if (!visible) { stopVoice(); }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -135,13 +137,38 @@ export function OrthoAssistant({ visible, onClose }: { visible: boolean; onClose
 
   const ask = (raw: string) => {
     const command = raw.trim();
-    if (!command) { say("ai", "Yes? Ask me — pending notes, Google, backup, or pick a patient."); return; }
+    if (!command) { say("ai", "Ask me, or tap:"); return; }
     say("me", command);
     const q = command.toLowerCase();
-    if (selected && /summary/.test(q)) { say("ai", patientSummary(selected.patient, selected.extras)); return; }
+    if (selected && /summary|sumary/.test(q)) { say("ai", patientSummary(selected.patient, selected.extras)); return; }
     if (selected && /missing|check/.test(q)) { say("ai", missingCheck(selected.patient, selected.extras)); return; }
-    if (selected && /draft|operation note/.test(q)) { setDraft(operationNoteDraft(selected.patient)); say("ai", "Draft ready below — review/edit it. It is not saved. Copy into note popup/page and Save there."); return; }
-    say("ai", answerHelp(command, user?.role));
+    if (selected && /draft/.test(q)) { setDraft(operationNoteDraft(selected.patient)); say("ai", "Draft below — review/edit. Not saved."); return; }
+    const intent = dataIntent(command);
+    if (intent) { void answerData(intent); return; }
+    const r = answerHelpDetailed(command, user?.role, lastTopicRef.current);
+    lastTopicRef.current = r.topic; setChips(r.chips);
+    say("ai", r.text);
+  };
+
+  const answerData = async (intent: "pending" | "today" | "stock") => {
+    try {
+      const { db } = await import("@/src/db/database");
+      if (intent === "pending") {
+        const { operationNoteUndonePatientIds } = await import("@/src/department/dept-store");
+        const n = operationNoteUndonePatientIds(user?.role).size;
+        say("ai", n ? `${n} operation note(s) pending. Open pending popup to do them.` : "No operation notes pending. 🎉");
+      } else if (intent === "stock") {
+        const rows = db.getAllSync<any>(
+          "SELECT name,size,quantity,minimum_stock FROM inventory WHERE minimum_stock>0 AND quantity<=minimum_stock ORDER BY quantity ASC LIMIT 10");
+        say("ai", rows.length ? "Low stock:\n" + rows.map((r) => `• ${r.name}${r.size ? " " + r.size : ""}: ${r.quantity} (min ${r.minimum_stock})`).join("\n")
+          : "No low stock on this device.");
+      } else {
+        const today = new Date().toISOString().slice(0, 10);
+        const pats = db.getFirstSync<any>("SELECT COUNT(*) c FROM patients WHERE date LIKE ?", [today + "%"]);
+        const adm = db.getFirstSync<any>("SELECT COUNT(*) c FROM dept_records WHERE kind='admission' AND deleted_at IS NULL");
+        say("ai", `Today: ${pats?.c || 0} new patient(s). Admitted records: ${adm?.c || 0}. Ask “how many pending” for due notes.`);
+      }
+    } catch { say("ai", "Could not read local data. Open Dept to check."); }
   };
 
   const stopVoice = () => {
@@ -156,15 +183,13 @@ export function OrthoAssistant({ visible, onClose }: { visible: boolean; onClose
     if (speechRef.current === undefined) speechRef.current = loadSpeech();
     const speech = speechRef.current;
     if (!speech) {
-      say("ai", Platform.OS === "web"
-        ? "Voice is not supported in this browser (Safari limit). Typing works fully — or open web app in Chrome for mic."
-        : "Voice needs new APK installed once on this phone. Typing works fully until then.");
+      say("ai", Platform.OS === "web" ? "Mic not supported here (Safari). Type instead." : "Mic needs new APK once. Type instead.");
       return;
     }
     if (Platform.OS === "android") {
       const r = await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.RECORD_AUDIO,
         { title: "Microphone permission", message: "Allow Ortho Logbook mic for assistant voice.", buttonPositive: "Allow", buttonNegative: "Cancel" });
-      if (r !== PermissionsAndroid.RESULTS.GRANTED) { say("ai", "Microphone permission not allowed. Typing works."); return; }
+      if (r !== PermissionsAndroid.RESULTS.GRANTED) { say("ai", "Mic not allowed. Type instead."); return; }
     }
     subsRef.current.push(speech.addListener("result", (e: any) => {
       const t = String(e?.results?.[0]?.transcript || "").trim();
@@ -172,8 +197,8 @@ export function OrthoAssistant({ visible, onClose }: { visible: boolean; onClose
     }));
     subsRef.current.push(speech.addListener("error", () => stopVoice()));
     subsRef.current.push(speech.addListener("end", () => setListening(false)));
-    try { speech.start("en-PK"); setListening(true); say("ai", "Listening… say your question, e.g. how pending notes"); }
-    catch { say("ai", "Mic could not start. Typing works."); }
+    try { speech.start("en-PK"); setListening(true); say("ai", "Listening…"); }
+    catch { say("ai", "Mic failed. Type instead."); }
   };
 
   const chip = (label: string, onPress: () => void) => (
@@ -185,7 +210,7 @@ export function OrthoAssistant({ visible, onClose }: { visible: boolean; onClose
   return (
     <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
       <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : "height"} style={{ flex: 1, justifyContent: "flex-end", backgroundColor: "rgba(0,0,0,0.35)" }}>
-        <View testID="ortho-assistant" style={{ maxHeight: "92%", backgroundColor: colors.surface, borderTopLeftRadius: 18, borderTopRightRadius: 18, padding: 14 }}>
+        <View testID="ortho-assistant" style={{ height: "92%", backgroundColor: colors.surface, borderTopLeftRadius: 18, borderTopRightRadius: 18, padding: 14 }}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
             <Ionicons name="sparkles" size={20} color={colors.brand} />
             <Text style={{ flex: 1, fontSize: 16, fontWeight: "800", color: colors.onSurface }}>Ortho AI</Text>
@@ -193,12 +218,10 @@ export function OrthoAssistant({ visible, onClose }: { visible: boolean; onClose
               <Ionicons name="close" size={22} color={colors.onSurface} />
             </Pressable>
           </View>
-          <Text style={{ fontSize: 11, color: colors.muted, marginTop: 2 }}>
-            Local assistant · works offline · no Supabase space · chat not stored · doctor final decision.
-          </Text>
+          <Text style={{ fontSize: 11, color: colors.muted, marginTop: 2 }}>Offline · doctor final</Text>
 
           <ScrollView ref={scrollRef} onContentSizeChange={() => scrollRef.current?.scrollToEnd({ animated: true })}
-            style={{ marginTop: 10 }} contentContainerStyle={{ gap: 8, paddingBottom: 4 }}>
+            style={{ marginTop: 10, flex: 1 }} contentContainerStyle={{ gap: 8, paddingBottom: 4 }} keyboardShouldPersistTaps="handled">
             {msgs.map((m, i) => (
               <View key={i} style={{
                 alignSelf: m.from === "me" ? "flex-end" : "flex-start", maxWidth: "92%",
@@ -210,36 +233,34 @@ export function OrthoAssistant({ visible, onClose }: { visible: boolean; onClose
             ))}
             {!!draft && (
               <View style={{ backgroundColor: colors.surfaceSecondary, borderWidth: 1, borderColor: colors.border, borderRadius: 12, padding: 10 }}>
-                <Text style={{ fontSize: 12, fontWeight: "800", color: colors.onSurface }}>Operation draft — review/edit, not saved</Text>
+                <Text style={{ fontSize: 12, fontWeight: "800", color: colors.onSurface }}>Draft — not saved</Text>
                 <TextInput value={draft} onChangeText={setDraft} multiline
                   style={{ fontSize: 13, lineHeight: 18, color: colors.onSurface, marginTop: 6, minHeight: 130, textAlignVertical: "top" }} />
                 <Pressable onPress={() => Share.share({ message: draft }).catch(() => {})}
                   style={{ alignSelf: "flex-start", marginTop: 6, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 999, backgroundColor: colors.brand }}>
-                  <Text style={{ color: colors.onBrand, fontSize: 12, fontWeight: "700" }}>Share / copy draft</Text>
+                  <Text style={{ color: colors.onBrand, fontSize: 12, fontWeight: "700" }}>Share draft</Text>
                 </Pressable>
               </View>
             )}
           </ScrollView>
 
           <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 8 }}>
-            {chip("How pending notes?", () => ask("how pending notes popup"))}
-            {chip("Google disconnect", () => ask("google disconnect"))}
-            {chip("Notifications", () => ask("notification bar"))}
-            {selected ? chip("Patient summary", () => ask("summary")) : null}
-            {selected ? chip("Operation draft", () => ask("operation draft")) : null}
-            {selected ? chip("Missing check", () => ask("missing check")) : null}
+            {chips.map((c) => chip(c, () => ask(c)))}
+            {selected ? chip("Summary", () => ask("summary")) : null}
+            {selected ? chip("Draft", () => ask("draft")) : null}
+            {selected ? chip("Missing", () => ask("missing check")) : null}
           </View>
 
           <View style={{ flexDirection: "row", gap: 6, marginTop: 8, alignItems: "center" }}>
             <TextInput testID="ortho-assistant-patient-search" value={patientQuery} onChangeText={setPatientQuery}
-              placeholder="Search patient name / MR for summary, draft, missing"
+              placeholder="Patient name / MR"
               placeholderTextColor={colors.muted}
               style={{ flex: 1, borderWidth: 1, borderColor: colors.border, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8, fontSize: 13, color: colors.onSurface }} />
             <Pressable onPress={async () => {
               if (!patientQuery.trim()) return;
               const found = await searchPatients(patientQuery).catch(() => []);
               setResults(found);
-              if (!found.length) say("ai", "No patient found on this device with that name/MR. Check spelling or sync first (internet).");
+              if (!found.length) say("ai", "No patient found. Check spelling / sync.");
             }} style={{ paddingHorizontal: 12, paddingVertical: 9, borderRadius: 10, backgroundColor: colors.brand }}>
               <Text style={{ color: colors.onBrand, fontWeight: "700", fontSize: 13 }}>Find</Text>
             </Pressable>
@@ -265,8 +286,9 @@ export function OrthoAssistant({ visible, onClose }: { visible: boolean; onClose
               <Ionicons name={listening ? "stop" : "mic"} size={19} color={listening ? "#FFFFFF" : colors.onBrandTertiary} />
             </Pressable>
             <TextInput testID="ortho-assistant-input" value={input} onChangeText={setInput}
-              placeholder="Ask Ortho… e.g. how to write note"
+              placeholder="Ask…"
               placeholderTextColor={colors.muted} returnKeyType="send"
+              onFocus={() => setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 250)}
               onSubmitEditing={() => { if (input.trim()) { ask(input); setInput(""); } }}
               style={{ flex: 1, borderWidth: 1, borderColor: colors.border, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 9, fontSize: 14, color: colors.onSurface }} />
             <Pressable onPress={() => { if (input.trim()) { ask(input); setInput(""); } }}

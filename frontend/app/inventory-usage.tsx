@@ -133,7 +133,6 @@ export default function InventoryUsage() {
           </Pressable>
           <View style={{ flex: 1 }}>
             <Text style={styles.title}>Inventory Usage</Text>
-            <Text style={styles.subtitle}>Usage history and annual item requirements</Text>
           </View>
         </View>
         <View style={styles.segment}>
@@ -198,7 +197,7 @@ export default function InventoryUsage() {
         )}
       </> : (
         <>
-          <View style={styles.requirementNote}><Text style={styles.noteText}>Calculated from patient implant usage for the selected calendar year, with a 10% buffer. Every size is listed separately. You can edit each quantity; minimum is 3.</Text></View>
+          <View style={styles.requirementNote}><Text style={styles.noteText}>Year usage + 10% buffer. Edit quantity, min 3.</Text></View>
           {requirementsQuery.isLoading ? <View style={styles.center}><ActivityIndicator size="large" color={colors.brandPrimary} /></View> : requirementsQuery.isError ? <View style={styles.center}><Text style={styles.title}>Could not load yearly requirements.</Text></View> : (
             <FlatList initialNumToRender={8} maxToRenderPerBatch={6} updateCellsBatchingPeriod={50} windowSize={5} removeClippedSubviews={true} data={requirementsQuery.data || []} keyExtractor={x=>x.id} refreshControl={<RefreshControl refreshing={requirementsQuery.isRefetching} onRefresh={requirementsQuery.refetch}/>}
               contentContainerStyle={{padding:spacing.lg,paddingBottom:insets.bottom+spacing.xl,flexGrow:1}}
