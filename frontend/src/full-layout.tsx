@@ -76,6 +76,7 @@ function LowStockAlertBootstrap() {
     let running = false;
     const run = async () => {
       if (running || AppState.currentState !== "active") return;
+      if (typeof document !== "undefined" && document.hidden) return;
       running = true;
       let checkAndSendImmediateLowStockAlerts: any = null;
       try {
@@ -103,7 +104,7 @@ function LowStockAlertBootstrap() {
       }
     };
     void run();
-    const timer = setInterval(() => { void run(); }, 60_000);
+    const timer = setInterval(() => { void run(); }, 300_000) // Safari lag fix: was every minute;
     const subscription = AppState.addEventListener("change", state => {
       if (state === "active") void run();
     });
@@ -117,7 +118,8 @@ function LowStockAlertBootstrap() {
 }
 
 /** Undone-note email clock: while the app/web tab is open, check
- * every minute so Mon/Wed/Fri/Sun 21:00 PKT sends without reopening.
+ * every 5 minutes so Mon/Wed/Fri/Sun 21:00 PKT sends without reopening
+ * (within 5 minutes of the slot; manual send is instant as before).
  * The 9pm gate itself lives in dept-logic/dept-email. */
 function UndoneEmailBootstrap() {
   const { user } = useAuth();
@@ -126,6 +128,7 @@ function UndoneEmailBootstrap() {
     let running = false;
     const run = async () => {
       if (running || AppState.currentState !== "active") return;
+      if (typeof document !== "undefined" && document.hidden) return;
       running = true;
       try {
         const deptUser = { id: user.id, email: user.email, name: user.name || "User", role: user.role };
@@ -136,7 +139,7 @@ function UndoneEmailBootstrap() {
       } catch {} finally { running = false; }
     };
     void run();
-    const timer = setInterval(() => { void run(); }, 60_000);
+    const timer = setInterval(() => { void run(); }, 300_000) // Safari lag fix: was every minute;
     const sub = AppState.addEventListener("change", (st) => { if (st === "active") void run(); });
     return () => { clearInterval(timer); sub.remove(); };
   }, [user?.id, user?.email, user?.name, user?.role]);

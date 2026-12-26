@@ -1609,17 +1609,55 @@ export function listUnifiedNotePages(patientId: string): DeptRecord[] {
   return pages.sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
 }
 
+// Safari/iPhone lag fix (1.6.90): the undone scan used to re-parse every
+// note-page payload (pen strokes included) and filter operations/admissions
+// per patient on EVERY call — pending popup every 20s, email clock every
+// minute, Dept screen every focus. With ~646 undone notes that blocked the
+// main thread for seconds on iPhone Safari. Now: records are grouped by
+// patient once, and the result is cached against a cheap data signature
+// (row counts + newest update) with a short TTL, so repeat calls while
+// nothing changed return instantly. Any sync/write changes the signature.
+function groupByPatient(records: DeptRecord[]): Map<string, DeptRecord[]> {
+  const map = new Map<string, DeptRecord[]>();
+  for (const record of records) {
+    const list = map.get(record.patientId) || [];
+    list.push(record); map.set(record.patientId, list);
+  }
+  return map;
+}
+
+let undoneScanCache: { signature: string; at: number; ids: Set<string> } | null = null;
+
+function undoneDataSignature(): string {
+  try {
+    const row = db.getFirstSync<any>(
+      `SELECT (SELECT COUNT(*) FROM dept_records WHERE deleted_at IS NULL) AS dc,
+              (SELECT COALESCE(MAX(updated_at),'') FROM dept_records) AS du,
+              (SELECT COUNT(*) FROM patients) AS pc,
+              (SELECT COALESCE(MAX(updated_at),'') FROM patients) AS pu`,
+    );
+    return `${row?.dc}|${row?.du}|${row?.pc}|${row?.pu}`;
+  } catch {
+    return "";
+  }
+}
+
 /** Patient ids whose procedure is done but Operation Note is undone. */
 export function operationNoteUndonePatientIds(role: string | null | undefined): Set<string> {
   const out = new Set<string>();
   const r = String(role || "").trim().toLowerCase();
   if (r !== "doctor" && r !== "admin") return out;
   initializeDatabase();
+  const signature = undoneDataSignature();
+  if (signature && undoneScanCache && undoneScanCache.signature === signature
+      && Date.now() - undoneScanCache.at < 30_000) {
+    return new Set(undoneScanCache.ids);
+  }
   const columns = db.getAllSync<any>("PRAGMA table_info(patients)").map((c: any) => String(c.name));
   const proc2 = columns.includes("procedure_ii") ? "procedure_ii" : "'' AS procedure_ii";
   const patients = db.getAllSync<any>(`SELECT id, procedure, ${proc2} FROM patients`);
-  const operations = listDeptRecords("operation");
-  const admissions = listDeptRecords("admission");
+  const operationsByPatient = groupByPatient(listDeptRecords("operation"));
+  const admissionsByPatient = groupByPatient(listDeptRecords("admission"));
   const notesByPatient = new Map<string, DeptRecord[]>();
   for (const kind of ["note_page", "followup", "visit_note"]) {
     for (const record of listDeptRecords(kind)) {
@@ -1627,25 +1665,29 @@ export function operationNoteUndonePatientIds(role: string | null | undefined): 
       list.push(record); notesByPatient.set(record.patientId, list);
     }
   }
-  const byPatient = (records: DeptRecord[], id: string) => records.filter((x) => x.patientId === id);
+  const legacyPostOp = (id: string) =>
+    (admissionsByPatient.get(id) || []).map((a) => String(a.payload.postOp || "")).join(" ");
+  const seen = new Set<string>();
   for (const patient of patients) {
     const id = String(patient.id);
+    seen.add(id);
     if (operationNoteUndone({
       role: r, procedure: patient.procedure, procedureII: patient.procedure_ii,
-      operations: byPatient(operations, id),
+      operations: operationsByPatient.get(id) || [],
       notePages: notesByPatient.get(id) || [],
-      legacyPostOp: byPatient(admissions, id).map((a) => String(a.payload.postOp || "")).join(" "),
+      legacyPostOp: legacyPostOp(id),
     })) out.add(id);
   }
   // Operation done for a patient row not in the logbook list query above.
-  for (const op of operations) {
-    if (!op.patientId || out.has(op.patientId)) continue;
+  for (const id of operationsByPatient.keys()) {
+    if (!id || seen.has(id) || out.has(id)) continue;
     if (operationNoteUndone({
-      role: r, operations: byPatient(operations, op.patientId),
-      notePages: notesByPatient.get(op.patientId) || [],
-      legacyPostOp: byPatient(admissions, op.patientId).map((a) => String(a.payload.postOp || "")).join(" "),
-    })) out.add(op.patientId);
+      role: r, operations: operationsByPatient.get(id) || [],
+      notePages: notesByPatient.get(id) || [],
+      legacyPostOp: legacyPostOp(id),
+    })) out.add(id);
   }
+  if (signature) undoneScanCache = { signature, at: Date.now(), ids: new Set(out) };
   return out;
 }
 
@@ -1663,17 +1705,26 @@ export function listUndoneOperationNotes(
   if (!ids.size) return [];
   initializeDatabase();
   const out: UndoneOperationNote[] = [];
-  const operations = listDeptRecords("operation");
-  const admissions = listDeptRecords("admission");
+  const operationsByPatient = groupByPatient(listDeptRecords("operation"));
+  const admissionsByPatient = groupByPatient(listDeptRecords("admission"));
+  const columns = db.getAllSync<any>("PRAGMA table_info(patients)").map((c: any) => String(c.name));
+  const proc2 = columns.includes("procedure_ii") ? "procedure_ii" : "'' AS procedure_ii";
+  const rowsById = new Map<string, any>();
+  const idList = [...ids];
+  for (let off = 0; off < idList.length; off += 400) {
+    const batch = idList.slice(off, off + 400);
+    const placeholders = batch.map(() => "?").join(",");
+    for (const row of db.getAllSync<any>(
+      `SELECT id,mr_no,name,procedure,${proc2},date,created_at FROM patients WHERE id IN (${placeholders})`,
+      batch,
+    )) rowsById.set(String(row.id), row);
+  }
   for (const id of ids) {
-    const hasProc2 = db.getAllSync<any>("PRAGMA table_info(patients)")
-      .some((c: any) => String(c.name) === "procedure_ii");
-    const row = db.getFirstSync<any>(
-      `SELECT id,mr_no,name,procedure,${hasProc2 ? "procedure_ii" : "'' AS procedure_ii"},date,created_at FROM patients WHERE id=? LIMIT 1`, [id]);
-    const doneOps = operations.filter((op) => op.patientId === id &&
+    const row = rowsById.get(id);
+    const doneOps = (operationsByPatient.get(id) || []).filter((op) =>
       ["done", "completed", "complete", "operated"].includes(
         String(op.payload?.status || op.summary || "").trim().toLowerCase()));
-    const admission = admissions.find((a) => a.patientId === id);
+    const admission = (admissionsByPatient.get(id) || [])[0];
     const sinceIso = String(
       doneOps.map((op) => String(op.payload?.operationDate || op.eventDate || op.createdAt || ""))
         .filter(Boolean).sort()[0] ||

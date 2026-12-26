@@ -129,7 +129,11 @@ export default function PatientForm() {
   const isEdit = !!id;
   const [implantSearch, setImplantSearch] = useState("");
 
-  const { data: patientsRaw } = useQuery<Patient[]>({ queryKey: ["patients"], queryFn: () => api.get("/patients") });
+  // Safari lag fix: opening Edit/New Patient used to load ALL ~647 full
+  // patient records (custom data parsed for every row) although this
+  // screen only needs id/name/MR/procedure + operation counts. Lite list
+  // opens instantly from local data, no internet, no full-record parse.
+  const { data: patientsRaw } = useQuery<Patient[]>({ queryKey: ["patients", "lite"], queryFn: () => api.get("/patients?lite=1"), staleTime: 30_000 });
   // Legacy backups and older API deployments can contain null rows. Normalize at
   // the boundary so render-time selectors never dereference an absent record.
   const patients = useMemo(() => (Array.isArray(patientsRaw) ? patientsRaw : []).filter((value): value is Patient => !!value && typeof value === "object"), [patientsRaw]);

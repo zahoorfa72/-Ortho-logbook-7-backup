@@ -94,6 +94,10 @@ export default function DepartmentScreen() {
   const [settingsPinOpen, setSettingsPinOpen] = useState(false);
   const [selectedUndone, setSelectedUndone] = useState<string[]>([]);
   const [undoneSort, setUndoneSort] = useState<"newest" | "oldest">("newest");
+  // Safari lag fix: rendering all ~646 undone rows in a ScrollView
+  // froze Dept -> Alerts on iPhone. Window the list; Select all and
+  // Done selected still act on the full list exactly as before.
+  const [undoneVisibleCount, setUndoneVisibleCount] = useState(50);
   const [qrDetail, setQrDetail] = useState<QrPoolItem | null>(null);
   const [cameraPermission, requestCameraPermission] = useCameraPermissions();
   const scanLock = useRef(false);
@@ -602,7 +606,7 @@ export default function DepartmentScreen() {
                         </Pressable>
                       ))}
                     </View>
-                    {sortedUndoneNotes.map((u) => {
+                    {sortedUndoneNotes.slice(0, undoneVisibleCount).map((u) => {
                       const checked = selectedUndone.includes(u.patientId);
                       return (
                         <Pressable key={u.patientId} testID={`dept-opnote-select-${u.patientId}`}
@@ -613,6 +617,15 @@ export default function DepartmentScreen() {
                         </Pressable>
                       );
                     })}
+                    {sortedUndoneNotes.length > undoneVisibleCount && (
+                      <Pressable testID="dept-opnote-show-more"
+                        onPress={() => setUndoneVisibleCount((n) => n + 50)}
+                        style={{ paddingVertical: 10, alignItems: "center" }}>
+                        <Text style={{ color: colors.brandPrimary, fontWeight: "700" }}>
+                          Show more ({undoneVisibleCount} of {sortedUndoneNotes.length} shown)
+                        </Text>
+                      </Pressable>
+                    )}
                   </View>
                 )}
                 <PrimaryButton

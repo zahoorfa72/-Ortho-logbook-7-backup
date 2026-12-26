@@ -1,7 +1,7 @@
 import assert from "node:assert"; import fs from "node:fs";
 const pop=fs.readFileSync(new URL("../frontend/src/components/pending-notes-popup.tsx",import.meta.url),"utf8");
 assert.ok(pop.includes("result.queue.length"),"popup starts when web queue arrives");
-assert.ok(pop.includes("visibilitychange")&&pop.includes("setInterval(refresh, 20000)"),"web popup refresh");
+assert.ok(pop.includes("visibilitychange")&&pop.includes("60000")&&pop.includes("document.hidden"),"web popup refresh");
 const ui=fs.readFileSync(new URL("../frontend/app/(tabs)/department.tsx",import.meta.url),"utf8");
 for(const s of ["Undone note email setup (admin)","Email days (select multiple)","Patients limit in one email","Count now"]) assert.ok(ui.includes(s),s);
 const {undoneEmailDueAt,normalizePendingNoteSettings,undoneReminderPlan}=await import("../frontend/src/department/dept-logic.ts");

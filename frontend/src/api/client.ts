@@ -1095,6 +1095,25 @@ export const api = {
             : "date-desc",
         })) as any;
       }
+      if (params.get("lite") === "1") {
+        // Lite patient list for form opening: only the columns the form
+        // uses, no custom-data/photo parsing for hundreds of rows.
+        const me = await currentUserRow();
+        if (!me) return [] as any;
+        return db.getAllSync<any>(
+          `SELECT id, mr_no, name, procedure, procedure_ii,
+             CASE WHEN TRIM(COALESCE(name,''))='' OR TRIM(COALESCE(mr_no,''))='' THEN 1
+               ELSE ROW_NUMBER() OVER (PARTITION BY LOWER(TRIM(name)), LOWER(TRIM(mr_no)) ORDER BY date ASC, created_at ASC, id ASC) END AS operation_count,
+             CASE WHEN TRIM(COALESCE(name,''))='' OR TRIM(COALESCE(mr_no,''))='' THEN 1
+               ELSE COUNT(*) OVER (PARTITION BY LOWER(TRIM(name)), LOWER(TRIM(mr_no))) END AS total_operations
+           FROM patients ORDER BY date DESC, created_at DESC`,
+        ).map((r: any) => ({
+          id: String(r.id), mrNo: String(r.mr_no || ""), name: String(r.name || ""),
+          procedure: String(r.procedure || ""), procedureII: String(r.procedure_ii || ""),
+          operationCount: Number(r.operation_count || 1),
+          totalOperations: Number(r.total_operations || 1),
+        })) as any;
+      }
       return (await listPatients({ includePhotos: false })) as any;
     }
     if (normalizedPath === "/patients-detail") {
