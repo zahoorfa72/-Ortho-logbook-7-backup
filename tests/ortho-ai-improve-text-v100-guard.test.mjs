@@ -7,7 +7,7 @@ const comp=read("frontend/src/components/ortho-assistant.tsx");
 const layout=read("frontend/src/full-layout.tsx");
 const logic=await import("../frontend/src/assistant/ortho-assistant-logic.ts");
 
-test("version 1.6.93",()=>assert.equal(app.version,"1.6.93"));
+test("version 1.6.93",()=>assert.equal(app.version,"1.6.94"));
 
 test("exact screenshot question answers purpose",()=>{
   const a=logic.answerHelp("What the purpose of this ap");
@@ -51,7 +51,7 @@ test("zero Supabase, no fetch/key, lazy, no wake word",()=>{
 
 test("AI screen text removed/shortened, keyboard safe",()=>{
   assert.doesNotMatch(comp,/Local assistant · works offline · no Supabase space · chat not stored/);
-  assert.match(comp,/Offline · doctor final/);
+  assert.match(comp,/Offline help · online medicine\/implant · doctor final/);
   assert.doesNotMatch(comp,/Search patient name \/ MR for summary, draft, missing/);
   assert.match(comp,/height: "92%"/);
   assert.match(comp,/scrollToEnd/);

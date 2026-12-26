@@ -1,15 +1,16 @@
 // Ortho AI assistant sheet (1.6.91) — lazy-loaded ONLY on icon tap
 // from full-layout, so startup/options never pay for it (no lag).
-// Local only: no Supabase space, no Drive storage, no network, chat
-// lives in memory and clears on close. Tap icon opens it; voice
-// inside is optional where supported. Works offline for help,
-// summary, draft and missing check from local data.
+// Help/summary/draft/missing: offline local. Medicine/operation/
+// implant/dose info: online only when asked (term only, never
+// patient name/MR), cached on this device only. Zero Supabase
+// space ever, no Drive storage, chat in memory clears on close.
 import React, { useEffect, useRef, useState } from "react";
 import {
-  KeyboardAvoidingView, Modal, Platform, Pressable,
+  KeyboardAvoidingView, Linking, Modal, Platform, Pressable,
   ScrollView, Share, Text, TextInput, View,
 } from "react-native";
 import Ionicons from "@react-native-vector-icons/ionicons";
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useAuth } from "@/src/auth/AuthContext";
 import { HoldVoiceMic } from "@/src/components/hold-voice-mic";
 import { useTheme } from "@/src/theme";
@@ -17,8 +18,11 @@ import {
   answerHelpDetailed, dataIntent, missingCheck, operationNoteDraft, patientSummary,
   type AssistantExtras, type AssistantPatient,
 } from "@/src/assistant/ortho-assistant-logic";
+import {
+  answerOnline, parseOnlineIntent, ONLINE_CACHE_KEY, type OnlineIntent,
+} from "@/src/assistant/ortho-online-logic";
 
-type Msg = { from: "me" | "ai"; text: string };
+type Msg = { from: "me" | "ai"; text: string; sourceName?: string; sourceUrl?: string; fetchedAt?: string; cached?: boolean };
 
 async function searchPatients(q: string): Promise<AssistantPatient[]> {
   const { db } = await import("@/src/db/database");
@@ -83,12 +87,41 @@ export function OrthoAssistant({ visible, onClose }: { visible: boolean; onClose
   const [results, setResults] = useState<AssistantPatient[]>([]);
   const [selected, setSelected] = useState<{ patient: AssistantPatient; extras: AssistantExtras } | null>(null);
   const [draft, setDraft] = useState("");
-  const [chips, setChips] = useState<string[]>(["Purpose?", "Pending notes", "Google"]);
+  const [chips, setChips] = useState<string[]>(["Purpose?", "Pending notes", "Paracetamol dose 20 kg", "DHS implant"]);
   const lastTopicRef = useRef("");
   const scrollRef = useRef<ScrollView>(null);
 
-  const say = (from: Msg["from"], text: string) =>
-    setMsgs((m) => [...m.slice(-30), { from, text }]);
+  const say = (from: Msg["from"], text: string, extra?: Partial<Msg>) =>
+    setMsgs((m) => [...m.slice(-30), { from, text, ...extra }]);
+  const [busy, setBusy] = useState(false);
+  const [showDose, setShowDose] = useState(false);
+  const [doseMed, setDoseMed] = useState("");
+  const [doseWeight, setDoseWeight] = useState("");
+  const [doseAge, setDoseAge] = useState("");
+  const [doseConc, setDoseConc] = useState("");
+  const [doseStrength, setDoseStrength] = useState("");
+
+  const clearOnlineCache = async () => {
+    await AsyncStorage.removeItem(ONLINE_CACHE_KEY).catch(() => {});
+    say("ai", "Online cache cleared from this device.");
+  };
+  const answerOnlineAsync = async (intent: OnlineIntent) => {
+    const cacheKey = [intent.kind, intent.term, intent.weightKg || "", intent.concentrationMgPerMl || "", intent.strengthMg || ""].join("|");
+    let cache: Record<string, any> = {};
+    try { cache = JSON.parse((await AsyncStorage.getItem(ONLINE_CACHE_KEY)) || "{}"); } catch {}
+    setBusy(true); say("ai", "Searching online…");
+    try {
+      const a = await answerOnline(intent);
+      cache[cacheKey] = a;
+      const keys = Object.keys(cache); if (keys.length > 40) delete cache[keys[0]];
+      AsyncStorage.setItem(ONLINE_CACHE_KEY, JSON.stringify(cache)).catch(() => {});
+      say("ai", a.text, { sourceName: a.sourceName, sourceUrl: a.sourceUrl, fetchedAt: a.fetchedAt });
+    } catch {
+      const hit = cache[cacheKey];
+      if (hit) say("ai", hit.text, { sourceName: hit.sourceName, sourceUrl: hit.sourceUrl, fetchedAt: hit.fetchedAt, cached: true });
+      else say("ai", "No internet / source not found. App help still works offline. Try exact medicine, operation or implant name.");
+    } finally { setBusy(false); }
+  };
 
   useEffect(() => {
     if (visible && msgs.length === 0) {
@@ -105,6 +138,8 @@ export function OrthoAssistant({ visible, onClose }: { visible: boolean; onClose
     if (selected && /summary|sumary/.test(q)) { say("ai", patientSummary(selected.patient, selected.extras)); return; }
     if (selected && /missing|check/.test(q)) { say("ai", missingCheck(selected.patient, selected.extras)); return; }
     if (selected && /draft/.test(q)) { setDraft(operationNoteDraft(selected.patient)); say("ai", "Draft below — review/edit. Not saved."); return; }
+    const online = parseOnlineIntent(command);
+    if (online) { void answerOnlineAsync(online); return; }
     const intent = dataIntent(command);
     if (intent) { void answerData(intent); return; }
     const r = answerHelpDetailed(command, user?.role, lastTopicRef.current);
@@ -146,11 +181,14 @@ export function OrthoAssistant({ visible, onClose }: { visible: boolean; onClose
           <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
             <Ionicons name="sparkles" size={20} color={colors.brand} />
             <Text style={{ flex: 1, fontSize: 16, fontWeight: "800", color: colors.onSurface }}>Ortho AI</Text>
+            <Pressable testID="ortho-assistant-clear-cache" onPress={clearOnlineCache} style={{ padding: 6 }}>
+              <Ionicons name="trash-outline" size={18} color={colors.muted} />
+            </Pressable>
             <Pressable testID="ortho-assistant-close" onPress={onClose} style={{ padding: 6 }}>
               <Ionicons name="close" size={22} color={colors.onSurface} />
             </Pressable>
           </View>
-          <Text style={{ fontSize: 11, color: colors.muted, marginTop: 2 }}>Offline · doctor final</Text>
+          <Text style={{ fontSize: 11, color: colors.muted, marginTop: 2 }}>Offline help · online medicine/implant · doctor final</Text>
 
           <ScrollView ref={scrollRef} onContentSizeChange={() => scrollRef.current?.scrollToEnd({ animated: true })}
             style={{ marginTop: 10, flex: 1 }} contentContainerStyle={{ gap: 8, paddingBottom: 4 }} keyboardShouldPersistTaps="handled">
@@ -161,6 +199,13 @@ export function OrthoAssistant({ visible, onClose }: { visible: boolean; onClose
                 borderRadius: 12, paddingHorizontal: 10, paddingVertical: 8,
               }}>
                 <Text style={{ fontSize: 13, lineHeight: 18, color: m.from === "me" ? colors.onBrand : colors.onSurface }}>{m.text}</Text>
+                {!!m.sourceUrl && (
+                  <Pressable onPress={() => Linking.openURL(m.sourceUrl!).catch(() => {})}>
+                    <Text style={{ fontSize: 11, marginTop: 4, color: colors.brand, fontWeight: "700" }}>
+                      Source: {m.sourceName} · {m.fetchedAt}{m.cached ? " · cached" : ""} ↗
+                    </Text>
+                  </Pressable>
+                )}
               </View>
             ))}
             {!!draft && (
@@ -181,7 +226,41 @@ export function OrthoAssistant({ visible, onClose }: { visible: boolean; onClose
             {selected ? chip("Summary", () => ask("summary")) : null}
             {selected ? chip("Draft", () => ask("draft")) : null}
             {selected ? chip("Missing", () => ask("missing check")) : null}
+            {chip("Dose calc", () => setShowDose((v) => !v))}
           </View>
+          {showDose && (
+            <View style={{ marginTop: 8, gap: 6 }}>
+              <View style={{ flexDirection: "row", gap: 6 }}>
+                <TextInput value={doseMed} onChangeText={setDoseMed} placeholder="Medicine"
+                  placeholderTextColor={colors.muted}
+                  style={{ flex: 2, borderWidth: 1, borderColor: colors.border, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8, fontSize: 13, color: colors.onSurface }} />
+                <TextInput value={doseWeight} onChangeText={setDoseWeight} placeholder="Weight kg" keyboardType="numeric"
+                  placeholderTextColor={colors.muted}
+                  style={{ flex: 1, borderWidth: 1, borderColor: colors.border, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8, fontSize: 13, color: colors.onSurface }} />
+                <TextInput value={doseAge} onChangeText={setDoseAge} placeholder="Age" keyboardType="numeric"
+                  placeholderTextColor={colors.muted}
+                  style={{ flex: 1, borderWidth: 1, borderColor: colors.border, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8, fontSize: 13, color: colors.onSurface }} />
+              </View>
+              <View style={{ flexDirection: "row", gap: 6, alignItems: "center" }}>
+                <TextInput value={doseConc} onChangeText={setDoseConc} placeholder="Syrup mg/ml e.g. 32" keyboardType="numeric"
+                  placeholderTextColor={colors.muted}
+                  style={{ flex: 1, borderWidth: 1, borderColor: colors.border, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8, fontSize: 13, color: colors.onSurface }} />
+                <TextInput value={doseStrength} onChangeText={setDoseStrength} placeholder="Tablet mg" keyboardType="numeric"
+                  placeholderTextColor={colors.muted}
+                  style={{ flex: 1, borderWidth: 1, borderColor: colors.border, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8, fontSize: 13, color: colors.onSurface }} />
+                <Pressable disabled={busy} onPress={() => {
+                  if (!doseMed.trim()) { say("ai", "Write medicine name first."); return; }
+                  const q = doseMed + " dose " + (doseWeight ? doseWeight + " kg " : "")
+                    + (doseAge ? doseAge + " years " : "")
+                    + (doseConc ? doseConc + " mg/ml " : "")
+                    + (doseStrength ? doseStrength + " mg tablet" : "");
+                  ask(q);
+                }} style={{ paddingHorizontal: 12, paddingVertical: 9, borderRadius: 10, backgroundColor: colors.brand, opacity: busy ? 0.5 : 1 }}>
+                  <Text style={{ color: colors.onBrand, fontWeight: "700", fontSize: 13 }}>Calculate</Text>
+                </Pressable>
+              </View>
+            </View>
+          )}
 
           <View style={{ flexDirection: "row", gap: 6, marginTop: 8, alignItems: "center" }}>
             <TextInput testID="ortho-assistant-patient-search" value={patientQuery} onChangeText={setPatientQuery}
