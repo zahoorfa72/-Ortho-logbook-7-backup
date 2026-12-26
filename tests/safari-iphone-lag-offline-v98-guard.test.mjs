@@ -9,7 +9,7 @@ const form=read("frontend/app/patient-form.tsx");
 const client=read("frontend/src/api/client.ts");
 const html=read("frontend/app/+html.tsx");
 const layout=read("frontend/src/full-layout.tsx");
-test("version 1.6.92",()=>assert.equal(app.version,"1.6.92"));
+test("version 1.6.93",()=>assert.equal(app.version,"1.6.93"));
 test("undone scan: grouped maps, no per-patient PRAGMA or filter scans",()=>{
   const ids=store.slice(store.indexOf("export function operationNoteUndonePatientIds"),store.indexOf("export function listUndoneOperationNotes"));
   assert.match(ids,/groupByPatient/);

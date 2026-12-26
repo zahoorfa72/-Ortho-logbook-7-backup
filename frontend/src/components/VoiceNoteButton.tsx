@@ -15,7 +15,7 @@ import {
 // Native module (local ortho-voice, Android SpeechRecognizer) is
 // lazy-required only on tap, never at startup. The earlier crash on open
 // was Auto theme sending null to Appearance (fixed PR71), not voice.
-function loadSpeechModule(): any | null {
+export function loadSpeechModule(): any | null {
   if (Platform.OS === "web") {
     const Recognition = (globalThis as any).SpeechRecognition || (globalThis as any).webkitSpeechRecognition;
     if (!Recognition) return null;
@@ -90,6 +90,10 @@ export function VoiceNoteButton({ onLive, onFinal, onStart, language: languagePr
   hideLanguages?: boolean;
 }) {
   const [listening, setListening] = useState(false);
+  const [locked, setLocked] = useState(false);
+  const startYRef = useRef(0);
+  const pressActiveRef = useRef(false);
+  const lockedRef = useRef(false);
   const [level, setLevel] = useState(0);
   const [languageState, setLanguageState] = useState<VoiceLanguageId>("english");
   const language = languageProp ?? languageState;
@@ -108,7 +112,7 @@ export function VoiceNoteButton({ onLive, onFinal, onStart, language: languagePr
   useEffect(() => () => { cleanup(); try { moduleRef.current?.abort?.(); } catch {} }, []);
 
   const finish = () => {
-    setListening(false); setLevel(0); cleanup();
+    setListening(false); setLocked(false); lockedRef.current = false; setLevel(0); cleanup();
     const transcript = (spokenRef.current.trim() || interimRef.current.trim());
     if (!transcript) { cbRef.current.onLive(""); return; }
     if (languageRef.current === "english") { cbRef.current.onFinal(transcript); return; }
@@ -116,12 +120,13 @@ export function VoiceNoteButton({ onLive, onFinal, onStart, language: languagePr
     setReview({ original: t.original, english: t.english });
   };
 
+  const stopVoice = () => { try { moduleRef.current?.stop(); } catch {} finish(); };
   const toggle = async () => {
-    if (listening) { try { moduleRef.current?.stop(); } catch {} finish(); return; }
+    if (listening) { stopVoice(); return; }
     if (moduleRef.current === undefined) moduleRef.current = loadSpeechModule();
     const speech = moduleRef.current;
     if (!speech) {
-      if (Platform.OS === "web") setNote("Voice is not supported in this browser. Tap a line and type, or open in Chrome.");
+      if (Platform.OS === "web") setNote("Mic not supported here (Safari). Type instead.");
       else Alert.alert("Voice", "Direct voice needs the new APK installed once. Tap a line and type until then.");
       return;
     }
@@ -187,6 +192,7 @@ export function VoiceNoteButton({ onLive, onFinal, onStart, language: languagePr
       }
       speech.start(String(picked.locale || "en-PK"));
       setListening(true);
+      if (!pressActiveRef.current && !lockedRef.current) stopVoice();
     } catch (e: any) {
       cleanup();
       const detail = String(e?.message || e || "");
@@ -200,11 +206,25 @@ export function VoiceNoteButton({ onLive, onFinal, onStart, language: languagePr
   return (
     <View style={{ gap: 6 }} testID="voice-note">
       <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }} testID="voice-language-selector">
-        <Pressable testID="voice-note-button" onPress={toggle}
-          accessibilityLabel={listening ? "Stop voice, words are typing on the page" : "Tap mic and talk, words type live on the page"}
+        <Pressable testID="voice-note-button"
+          onPressIn={(e) => {
+            if (lockedRef.current) { stopVoice(); return; }
+            pressActiveRef.current = true; startYRef.current = e.nativeEvent.pageY;
+            void toggle();
+          }}
+          onTouchMove={(e) => {
+            if (listening && startYRef.current - e.nativeEvent.pageY > 40 && !lockedRef.current) {
+              lockedRef.current = true; setLocked(true);
+            }
+          }}
+          onPressOut={() => {
+            pressActiveRef.current = false;
+            if (listening && !lockedRef.current) stopVoice();
+          }}
+          accessibilityLabel={locked ? "Voice locked, tap mic to stop" : listening ? "Listening, release to stop, swipe up to lock" : "Hold mic and talk, swipe up to lock, words type live on the page"}
           style={{ width: hideLanguages ? 44 : 38, height: hideLanguages ? 44 : 38, borderRadius: 22, alignItems: "center", justifyContent: "center",
-            backgroundColor: listening ? "#B3261E" : "#2F5D46" }}>
-          <Ionicons name={listening ? "stop" : "mic"} size={20} color="#fff" />
+            backgroundColor: listening ? "#B3261E" : "#2F5D46", transform: [{ scale: listening ? 1.12 : 1 }] }}>
+          <Ionicons name={locked ? "lock-closed" : listening ? "stop" : "mic"} size={20} color="#fff" />
         </Pressable>
         {!hideLanguages && VOICE_LANGUAGES.map((item) => {
           const active = language === item.id;
@@ -227,7 +247,7 @@ export function VoiceNoteButton({ onLive, onFinal, onStart, language: languagePr
           </View>
         )}
         {listening && <Text style={{ fontSize: 12, color: "#B3261E", flexShrink: 1 }}>
-          Listening {voiceLanguage(language).label}… tap mic to stop
+          {locked ? "Locked · tap mic to stop" : `Listening ${voiceLanguage(language).label}… release to stop · swipe ↑ lock`}
         </Text>}
       </View>
       {!!note && <Text testID="voice-language-fallback" style={{ fontSize: 12, color: "#8A5A00", ...(hideLanguages ? { position: "absolute", bottom: 52, right: 0, width: 240, backgroundColor: "#FFFDF4", borderWidth: 1, borderColor: "#D8DEC9", borderRadius: 10, padding: 8 } : {}) }}>{note}</Text>}
