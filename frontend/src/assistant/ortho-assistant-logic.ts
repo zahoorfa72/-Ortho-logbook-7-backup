@@ -60,7 +60,7 @@ export const HELP_TOPICS: Topic[] = [
   { id: "purpose", keys: ["purpose","what is this app","why app","app for","use of app","about app"], title: "Purpose",
     steps: ["Ortho Logbook is the digital orthopaedic department: patient records, operation notes, admitted file, QR/DC, inventory, Drive backup.", "Doctors get pending notes by specialty; admin sees department work. Web + Android, same data."] },
   { id: "capabilities", keys: ["what can you do","help me","help","your work","you do","options"], title: "I can help",
-    steps: ["Ask how to use any option — pending notes, Google, backup, notifications, QR, settings.", "Search patient name/MR for summary, operation draft, missing check.", "I work offline on this device. Doctor final decision."] },
+    steps: ["Ask how to use any option — pending notes, Google, backup, notifications, QR, settings.", "Search patient name/MR for summary, operation draft, missing check.", "Medicine/dose/implant/operation info online with source. Doctor final decision."] },
   { id: "pending", keys: ["pending","popup","undone","note due","my notes","pending count","how many pending","notes"], title: "Pending notes",
     steps: ["Open app — popup shows your specialty patients 1/5, 2/5. Write note in popup; help details are not saved in note.", "Small Save at top → next patient auto. Skip / Do later / Shift as needed.", "Minimize keeps drafts. + Tab = another patient, ✕ closes tab."] },
   { id: "note", keys: ["operation note","write note","note page","save note","pen","type","handwriting","write"], title: "Write a note",
