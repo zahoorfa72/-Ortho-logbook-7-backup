@@ -33,7 +33,7 @@ for (const s of ["Mobile notification bar setup (admin)", "Send notification now
 const pop = fs.readFileSync(new URL("../frontend/src/components/pending-notes-popup.tsx", import.meta.url), "utf8");
 for (const s of ["syncMobileBarAlerts", "listManualMobileBarForUser", "markManualMobileBarShown"]) assert.ok(pop.includes(s), s);
 const app = JSON.parse(fs.readFileSync(new URL("../frontend/app.json", import.meta.url), "utf8"));
-assert.strictEqual(app.expo.version, "1.6.88");
+assert.strictEqual(app.expo.version, "1.6.89");
 assert.ok(app.expo.plugins.includes("expo-notifications"), "plugin for new APK");
 assert.ok(app.expo.android.permissions.includes("android.permission.POST_NOTIFICATIONS"));
 const pkg = JSON.parse(fs.readFileSync(new URL("../frontend/package.json", import.meta.url), "utf8"));

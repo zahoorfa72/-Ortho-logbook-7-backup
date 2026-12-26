@@ -4,7 +4,7 @@ const popup=fs.readFileSync("frontend/src/components/pending-notes-popup.tsx","u
 const store=fs.readFileSync("frontend/src/department/dept-store.ts","utf8");
 const help=fs.readFileSync("frontend/src/components/patient-help-details.tsx","utf8");
 const app=JSON.parse(fs.readFileSync("frontend/app.json","utf8")).expo;
-test("version 1.6.88",()=>assert.equal(app.version,"1.6.88"));
+test("version 1.6.89",()=>assert.equal(app.version,"1.6.89"));
 test("note written directly in popup, no patient-file route for note",()=>{
   assert.match(popup,/pending-notes-direct-editor/);
   assert.match(popup,/addNotePage\(/);

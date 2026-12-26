@@ -120,10 +120,15 @@ export async function showMobileBarNotification(
       const reg = await (globalThis as any).navigator?.serviceWorker
         ?.getRegistration?.().catch(() => null);
       if (reg?.showNotification) {
-        await reg.showNotification(title, { body, tag });
+        await reg.showNotification(title, {
+          body, tag, data: { url: (globalThis as any).location?.href || "/" },
+        });
         return true;
       }
-      new N(title, { body, tag });
+      const note = new N(title, { body, tag });
+      note.onclick = () => {
+        try { (globalThis as any).focus?.(); note.close?.(); } catch {}
+      };
       return true;
     } catch { return false; }
   }
@@ -173,8 +178,12 @@ export function syncMobileBarAlerts(
   // every 20s wasted battery and raced itself. Signature includes
   // the PKT day so the 7-day window still rolls forward daily, and
   // count/caption/hours/enabled so any real change reschedules.
+  // Web bug fix 1.6.89: signature MUST include the due slot. Before,
+  // a tab opened before 1pm set the signature, and at 1pm the same
+  // signature skipped sync forever, so the web alert never fired.
+  const slot = Platform.OS === "web" ? mobileBarSlotDue(settings, now) : "";
   const signature = [
-    now.toISOString().slice(0, 10), settings.mobileBarEnabled,
+    now.toISOString().slice(0, 10), slot, settings.mobileBarEnabled,
     settings.mobileBarHour1, settings.mobileBarHour2,
     settings.mobileBarTitle, settings.mobileBarCaption,
     info.doctorName, info.count, info.patients.join("|"),
@@ -242,6 +251,23 @@ async function syncMobileBarAlertsInner(
       }
     }
   } catch {}
+}
+
+/** Android: tapping a bar notification opens the pending popup.
+ * Old APK has no native module: returns a no-op unsubscribe. */
+export function addMobileBarTapListener(onTap: () => void): () => void {
+  const N = nativeNotifications();
+  if (!N?.addNotificationResponseReceivedListener) return () => {};
+  try {
+    const sub = N.addNotificationResponseReceivedListener(() => {
+      try { onTap(); } catch {}
+    });
+    // App was closed and opened BY the tap: deliver once.
+    N.getLastNotificationResponseAsync?.()
+      .then((r: any) => { if (r) try { onTap(); } catch {} })
+      .catch(() => {});
+    return () => { try { sub?.remove?.(); } catch {} };
+  } catch { return () => {}; }
 }
 
 /** Admin manual sends not yet shown on this device (dedupe by id). */
