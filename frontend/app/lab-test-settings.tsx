@@ -240,7 +240,7 @@ export default function LabTestSettingsScreen() {
       <Text style={styles.title}>Lab Test Reference Ranges</Text><View style={styles.back}/>
     </View>
     <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: spacing.lg, paddingBottom: insets.bottom + spacing.xxl }}>
-      <Text style={styles.help}>For strongest automatic results, add each test your lab reports, enter its alternate labels/abbreviations, assign its branch, and save the correct male/female limits and unit. These admin definitions are used first when matching OCR labels and deciding abnormal results. The scanner will leave uncertain results unclassified rather than invent a value.</Text>
+      <Text style={styles.help}>Add tests, aliases, branch, male/female limits. Uncertain results stay unclassified.</Text>
 
       <Text style={styles.section}>Online OCR for clearer lab scans</Text>
       <Text style={styles.help}>Optional table-aware OCR for small text and lab columns. The API key is stored securely on this device and is not included in backups or source code. Enabling online OCR sends the selected lab image to OCR.space for processing. Only enable this if you have permission to send patient images to this service. If online OCR fails, the scanner falls back to on-device OCR.</Text>
@@ -252,7 +252,7 @@ export default function LabTestSettingsScreen() {
       <Pressable disabled={onlineOcrBusy} onPress={saveOnlineOcrSettings} style={styles.action}><Text style={styles.actionText}>{onlineOcrBusy ? "Saving..." : "Save online OCR settings"}</Text></Pressable>
 
       <Text style={styles.section}>Patient form checkboxes</Text>
-      <Text style={styles.help}>Add or edit extra patient checkboxes here. They appear alongside HCV+, HBsAg, HIV, MP ICT and Dengue. Existing standard checkboxes are unchanged.</Text>
+      <Text style={styles.help}>Extra checkboxes beside HCV+/HBsAg/HIV/MP ICT/Dengue.</Text>
       <View style={styles.field}><Text style={styles.label}>{editingCustomScreeningId ? "Edit checkbox label" : "New checkbox label"}</Text><TextInput value={customScreeningLabel} onChangeText={setCustomScreeningLabel} placeholder="e.g. MRSA" placeholderTextColor={colors.muted} maxLength={40} style={styles.input}/></View>
       <Pressable onPress={saveCustomScreeningBox} style={styles.action}><Text style={styles.actionText}>{editingCustomScreeningId ? "Save checkbox changes" : "Add patient checkbox"}</Text></Pressable>
       {editingCustomScreeningId ? <Pressable onPress={() => { setEditingCustomScreeningId(""); setCustomScreeningLabel(""); }} style={styles.action}><Text style={styles.actionText}>Cancel edit</Text></Pressable> : null}
@@ -263,14 +263,14 @@ export default function LabTestSettingsScreen() {
       </View>)}
 
       <Text style={styles.section}>Warning threshold (%)</Text>
-      <Text style={styles.help}>If a result is outside the selected reference limit by this percentage or less, show WARNING. A larger difference shows ALERT. Example: at 10%, a result 5% above the upper limit is WARNING; 15% above is ALERT. Results inside the range are not flagged.</Text>
+      <Text style={styles.help}>Outside limit ≤ this % = WARNING, more = ALERT.</Text>
       <View style={styles.field}>
         <Text style={styles.label}>Threshold from 1% to 100%</Text>
         <TextInput value={warningPercent} onChangeText={setWarningPercent} keyboardType="number-pad" placeholder="10" placeholderTextColor={colors.muted} style={styles.input}/>
       </View>
       <Pressable disabled={thresholdBusy} onPress={saveWarningThreshold} style={styles.action}><Text style={styles.actionText}>{thresholdBusy ? "Saving…" : "Save warning threshold"}</Text></Pressable>
       <Text style={styles.section}>Old lab-result alert</Text>
-      <Text style={styles.help}>Show an OLD LAB RESULT alert outside the Patient Form when a report date is this many days or more before the patient was first added to this app. Example: 10 days. The report date and patient-added date are required.</Text>
+      <Text style={styles.help}>Alert if report is this many days older than patient added date.</Text>
       <View style={styles.field}>
         <Text style={styles.label}>Days before patient was added</Text>
         <TextInput value={oldResultDays} onChangeText={setOldResultDays} keyboardType="number-pad" selectTextOnFocus style={styles.input} placeholder="10" />
@@ -278,7 +278,7 @@ export default function LabTestSettingsScreen() {
       <Pressable disabled={oldDaysBusy} onPress={saveOldResultDays} style={styles.action}><Text style={styles.actionText}>{oldDaysBusy ? "Saving…" : "Save old-result alert"}</Text></Pressable>
 
       <Text style={styles.section}>Test branches</Text>
-      <Text style={styles.help}>Create clear groups such as CBC, LFT, RFT, Viral Markers, or any custom branch used by your laboratory. Select a branch before saving each test. Branches only organize tests; they do not replace or change the saved sex-specific reference ranges used by automatic lab scanning.</Text>
+      <Text style={styles.help}>Groups like CBC, LFT, RFT. Select branch before saving test.</Text>
       <View style={styles.branchCreate}>
         <TextInput value={newBranch} onChangeText={setNewBranch} placeholder="New branch name (e.g. CBC)" placeholderTextColor={colors.muted} autoCapitalize="words" style={[styles.input, { flex: 1 }]} />
         <Pressable onPress={addBranch} style={styles.branchAdd}><Text style={styles.primaryText}>Add</Text></Pressable>
@@ -316,9 +316,9 @@ export default function LabTestSettingsScreen() {
           </Pressable>
         </Pressable>
       </Modal>
-      <Text style={styles.help}>Each test belongs to the branch shown here. The scanner still matches test names/aliases and uses the saved male/female range first, regardless of branch.</Text>
+      <Text style={styles.help}>Scanner uses saved male/female range first.</Text>
       {field("Other report labels / OCR aliases", "aliases", "e.g. Hb, HGB, Haemoglobin (comma-separated)") }
-      <Text style={styles.help}>Enter all labels this laboratory may print for the same test (abbreviations, alternate spellings, and common OCR misspellings). Exact admin labels are preferred; the scanner can cautiously recover small spelling errors in longer configured names. Saved male/female ranges and the saved unit take priority over ranges read from the image. Do not add a different test as an alias.</Text>
+      <Text style={styles.help}>All printed labels/aliases for this test. Saved ranges win over image.</Text>
       <Text style={styles.section}>Male reference range</Text>
       <View style={styles.two}>{field("From (minimum)", "maleMin", "12")}{field("To (maximum)", "maleMax", "16")}</View>
       <Text style={styles.section}>Female reference range</Text>

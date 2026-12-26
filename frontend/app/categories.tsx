@@ -129,7 +129,7 @@ export default function InventoryCategories() {
           </Pressable>
           <View style={{ flex: 1 }}>
             <Text style={styles.title}>Inventory Categories</Text>
-            <Text style={styles.subtitle}>Create categories first, then keep all sizes/items inside them.</Text>
+            <Text style={styles.subtitle}>Categories, then sizes/items inside.</Text>
           </View>
           <Pressable testID="add-category-button" onPress={() => setShowAdd(v => !v)} style={styles.addBtn}>
             <Ionicons name="add" size={20} color={colors.onBrandPrimary} />

@@ -292,7 +292,7 @@ export default function DepartmentScreen() {
         <SideMenuButton onPress={() => setSideMenuOpen(true)} />
         <View style={{ flex: 1 }}>
           <Text style={styles.title}>Ortho Department</Text>
-          <Text style={styles.subtitle}>Digital ward · admitted patients · QR files</Text>
+          <Text style={styles.subtitle}>Admitted · QR · DC</Text>
         </View>
         <Pressable testID="dept-alerts-badge" onPress={() => setSection("Alerts")} style={styles.alertBtn}>
           <Ionicons name="notifications-outline" size={22} color={colors.brandPrimary} />
@@ -549,9 +549,7 @@ export default function DepartmentScreen() {
         {section === "QR Codes" && (
           <>
             <Text style={styles.help}>
-              The app generates 20 reusable QR codes. Allot one QR to an admitted patient.
-              The same QR can be used for another patient only after the first patient is
-              discharged. At discharge the patient gets a new unique DC QR and this QR becomes free.
+20 reusable QR. Free again after discharge; DC gets unique QR.
             </Text>
             <PrimaryButton
               title={data.pool.length ? "Print / share 20 QR codes" : "Generate 20 QR codes"}
@@ -681,8 +679,7 @@ export default function DepartmentScreen() {
         {section === "Reviews" && (
           <>
             <Text style={styles.help}>
-              Medical officer requests cardiac, anesthesia fitness or physician review from the
-              patient file. The selected doctor is notified here and replies on the file.
+Review requests from patient file. Selected doctor replies there.
             </Text>
             {data.pendingReviews.length === 0
               ? <EmptyState icon="fitness-outline" title="No pending reviews" />
@@ -729,7 +726,7 @@ export default function DepartmentScreen() {
         )}
         {section === "Ward Board" && (
           <>
-            <Text style={styles.help}>Live bed / ward board. Tap a patient to open the digital file. Transfer ward/bed from patient file Overview.</Text>
+            <Text style={styles.help}>Tap patient to open file.</Text>
             {data.admitted.length === 0
               ? <EmptyState icon="bed-outline" title="No admitted patients" />
               : [...data.admitted]
@@ -755,7 +752,7 @@ export default function DepartmentScreen() {
 
         {section === "Operations" && (
           <>
-            <Text style={styles.help}>Operation list from patient files (Operations section). Tap to open file.</Text>
+            <Text style={styles.help}>Tap to open file.</Text>
             {data.operations.length === 0
               ? <EmptyState icon="pulse-outline" title="No operations listed" subtitle="Add operation from a patient file." />
               : data.operations.map((r) => (
@@ -1038,9 +1035,7 @@ function PendingNotesSetup({ user, onChanged, openPatientFile }: {
     <View testID="pending-notes-setup">
       <Text style={styles.sectionTitle}>My pending notes{mine ? ` (${mine.queue.length})` : ""}</Text>
       <Text style={styles.help}>
-        Your specialty: {mine ? specialtyLabel(mine.specialty) : "—"}. Pending notes for
-        your specialty come as a popup when you open the app — 1/{settings.sessionLimit},
-        2/{settings.sessionLimit}… Do note now, Skip, Do later, or Shift to another doctor.
+Specialty: {mine ? specialtyLabel(mine.specialty) : "—"} · popup 1/{settings.sessionLimit}, 2/{settings.sessionLimit}…
       </Text>
       {mine?.queue.slice(0, 5).map((item) => (
         <Pressable key={item.key} testID={`pending-notes-mine-${item.key}`}
@@ -1070,8 +1065,7 @@ function PendingNotesSetup({ user, onChanged, openPatientFile }: {
         <>
           <Text style={styles.sectionTitle}>Pending notes setup (admin)</Text>
           <Text style={styles.help}>
-            Admin sets everything here. Every change saves and syncs to all doctors
-            on Android and web.
+Saves + syncs to all doctors.
           </Text>
           {toggle("enabled", "Pending notes feature", "Doctor specialty pending-notes queue on/off")}
           {toggle("popupOnOpen", "Popup on app open", "Doctor sees pending notes front, in sequence")}
@@ -1099,8 +1093,7 @@ function PendingNotesSetup({ user, onChanged, openPatientFile }: {
             (n) => save({ ...settings, snoozeHours: n }))}
           <Text style={styles.sectionTitle}>Undone note email setup (admin)</Text>
           <Text style={styles.help}>
-            Count now: {mine?.queue.length ?? 0} pending for you. Automatic email only on
-            selected days at selected Pakistan time. Default Mon/Wed/Fri/Sun 9pm.
+Count now: {mine?.queue.length ?? 0} pending for you. Default Mon/Wed/Fri/Sun 9pm PKT.
           </Text>
           <Text style={styles.cardTitle}>Email days (select multiple)</Text>
           <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginVertical: 4 }}>
@@ -1138,9 +1131,7 @@ function PendingNotesSetup({ user, onChanged, openPatientFile }: {
             (n) => save({ ...settings, emailPatientLimit: n }))}
           <Text style={styles.sectionTitle}>Mobile notification bar setup (admin)</Text>
           <Text style={styles.help}>
-            Automatic undone operation note alert twice daily in doctor phone
-            notification bar + web. Admin can also send manually anytime below
-            with modified caption. Placeholders: {"{doctor}"} {"{count}"} {"{patients}"}.
+Twice daily + manual send. Placeholders: {"{doctor}"} {"{count}"} {"{patients}"}.
           </Text>
           {toggle("mobileBarEnabled", "Mobile bar alerts", "Automatic twice-daily notification bar alert on/off")}
           <Text style={styles.cardTitle}>First alert time (Pakistan)</Text>
@@ -1228,9 +1219,7 @@ function PendingNotesSetup({ user, onChanged, openPatientFile }: {
             }} />
           <Text style={styles.sectionTitle}>Which specialty does which note (select multiple)</Text>
           <Text style={styles.help}>
-            Tick every specialty that should get this note — for example Operation Note:
-            Orthopaedic + General Physician. Pending note popup goes to doctors of ANY
-            ticked specialty. Keep at least one ticked.
+Tick specialties for this note (any ticked gets it). Keep ≥1.
           </Text>
           {PENDING_NOTE_TYPES.map((t) => {
             const current = settings.mapping[t.key] || [];
@@ -1265,7 +1254,7 @@ function PendingNotesSetup({ user, onChanged, openPatientFile }: {
           })}
           <Text style={styles.sectionTitle}>Doctor specialty</Text>
           <Text style={styles.help}>
-            Choose each doctor's specialty — tap to select MULTIPLE. It works from here — no need to remake the ID.
+            Tap specialties (multiple). No ID remake.
           </Text>
           {listDepartmentUsers()
             .filter((u) => (u.role === "doctor" || u.role === "admin") && u.email)
@@ -1322,7 +1311,7 @@ function NotificationToggles({ user, onChanged }: { user: DeptUser; onChanged: (
   return (
     <View>
       <Text style={styles.sectionTitle}>My notifications</Text>
-      <Text style={styles.help}>Turn each notification type on or off for yourself only.</Text>
+      <Text style={styles.help}>For yourself only.</Text>
       {PREF_LABELS.map(({ key, label, sub }) => (
         <View key={key} style={styles.toggleRow}>
           <View style={{ flex: 1 }}>
@@ -1344,10 +1333,7 @@ function NotificationToggles({ user, onChanged }: { user: DeptUser; onChanged: (
       ))}
       <Text style={styles.sectionTitle}>Email notifications</Text>
       <Text style={styles.help}>
-        Doctor is notified by email and in the app. Review email is ON by default,
-        undone operation note email starts after 2 days. Email goes to your app
-        login email ({user.email}), sent from the connected clinic Google
-        account — the same Gmail as low-stock alerts. No extra email setup.
+Email to {user.email} from clinic Gmail. No extra setup.
       </Text>
       {PREF_LABELS.map(({ key, label }) => (
         <View key={`email-${key}`} style={styles.toggleRow}>
@@ -1448,7 +1434,7 @@ function DeletePermissionPanel({ user, onChanged }: { user: DeptUser; onChanged:
     <View>
       <Text style={styles.sectionTitle}>Delete permission (admin only)</Text>
       <Text style={styles.help}>
-        Patient record and history can be deleted only by admin. Turn ON only for a user you approve to delete.
+        Admin only. Turn ON only for approved user.
       </Text>
       {users.length === 0
         ? <Text style={styles.help}>No other users on this phone yet.</Text>
@@ -1521,7 +1507,7 @@ function AdmitModal({ visible, user, initialQrRecordId, onClose, onDone }: {
       <View style={[styles.modal, { paddingTop: insets.top + spacing.lg }]}>
         <Text style={styles.title}>Admit patient</Text>
         <KeyboardAwareScrollView bottomOffset={90} keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingBottom: insets.bottom + 140 }}>
-          <Text style={styles.help}>{initialQrRecordId ? "QR scanned/tapped — this QR will be allotted to the patient you admit now." : "Admit from outdoor or ward. Scan/tap a free QR to allot it directly."}</Text>
+          <Text style={styles.help}>{initialQrRecordId ? "QR scanned/tapped — this QR will be allotted to the patient you admit now." : "Scan/tap free QR to admit."}</Text>
           <View style={styles.chipWrap}>
             {["Outdoor", "Emergency", "Ward", "Referral"].map((src) => (
               <Pressable key={src} style={[styles.chip, source === src && styles.chipActive]} onPress={() => setSource(src)}>
@@ -1561,7 +1547,7 @@ function AdmitModal({ visible, user, initialQrRecordId, onClose, onDone }: {
               <Field label="Admission date (YYYY-MM-DD)" value={date} onChangeText={setDate} testID="dept-admit-date" />
               <Text style={styles.sectionTitle}>Allot QR code</Text>
               {freeQrs.length === 0
-                ? <Text style={styles.help}>No free QR. Generate the 20 QR codes from QR Codes section, or discharge a patient to free one. You can still admit without QR.</Text>
+                ? <Text style={styles.help}>No free QR. Generate QR codes, or admit without QR.</Text>
                 : (
                   <View style={styles.chipWrap}>
                     <Pressable style={[styles.chip, !qrRecordId && styles.chipActive]} onPress={() => setQrRecordId("")}>

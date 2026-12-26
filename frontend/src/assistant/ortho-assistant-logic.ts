@@ -1,11 +1,6 @@
-// Ortho AI assistant logic (1.6.91) — LOCAL smart assistant.
-// User rules: ZERO Supabase space (no table/row/storage/history/key,
-// now or future), no lag, helps users run the app + simplify work.
-// Everything here is pure on-device text logic over data already on
-// this phone/browser. Nothing leaves the device, nothing is stored
-// anywhere by the assistant. It is NOT a cloud LLM and never decides
-// diagnosis/treatment — drafts are for doctor review only.
-
+// Ortho AI logic (1.6.92) — LOCAL assistant. Zero Supabase space,
+// no network, nothing stored, lazy-loaded on tap. Not a cloud LLM;
+// doctor final decision. Short answers, typo-tolerant.
 export type AssistantPatient = {
   id: string; mrNo: string; name: string; gender?: string; age?: string;
   diagnosis?: string; procedure?: string; procedureII?: string;
@@ -17,101 +12,166 @@ export type AssistantExtras = {
   discharged?: boolean; dischargeMedicines?: string; followUpDate?: string;
   lastNoteDate?: string; pendingForMe?: number;
 };
+export type AssistantAnswer = { text: string; chips: string[]; topic: string };
 
 const clean = (v?: string) => String(v || "").trim();
 const orDash = (v?: string) => clean(v) || "—";
 
-type Topic = { keys: string[]; title: string; steps: string[]; roles?: string[] };
-export const HELP_TOPICS: Topic[] = [
-  { keys: ["pending", "popup", "undone", "note due", "my notes"], title: "Pending notes popup",
-    steps: ["Open app — popup comes in front with your specialty patients, 1/5 then 2/5.", "Write note directly in popup. Diagnosis, Procedure, Implant used show only for help — not saved in note.", "Tap small Save at top — next patient opens automatically.", "Skip = next patient. Do later = snooze. Shift = send to same-specialty or any doctor.", "Minimize (—) keeps drafts in small bar. + Tab opens another patient; ✕ closes tab; drag corner or −/+ resizes."] },
-  { keys: ["operation note", "write note", "note page", "save note", "pen", "type"], title: "Write a note",
-    steps: ["Open patient — lined note page is at top. Operation Note is default.", "Only type letters is default; tap line and type. Pen is one tap if you want handwriting.", "Small Save is at top, above keyboard.", "Swipe moves pages in same category. New page only with +.", "Procedure done but no operation note = red undone badge. Image alone does not clear it — write/tick done and Save."] },
-  { keys: ["google", "connect", "disconnect", "renew"], title: "Google connect",
-    steps: ["Settings (gear) → Connect Google → choose your own Google, or same clinic Google.", "Admin shares Patient Image PDFs + Ortho Logbook Backups folders Editor to your Google — uploads go to admin Drive.", "Web: if Google expires it auto-retries; if session fully lapsed tap Renew once.", "Never disconnect unless changing account."] },
-  { keys: ["drive", "backup", "pdf not uploaded", "badge"], title: "Drive backup / PDF badge",
-    steps: ["All data backs up to Drive + phone automatically in background.", "Patient pictures live only in Drive PDF, one folder: Patient Image PDFs. Note images stay under note only.", "Red PDF badge = truly pending. Tap badge to retry. If PDF already in Drive, badge clears itself, no duplicate.", "Check Google connected first if backup fails; pill shows real reason."] },
-  { keys: ["notification", "alert bar", "1pm", "8pm", "manual send", "caption"], title: "Notification bar alerts",
-    steps: ["Automatic undone-note alerts: 1:00 PM and 8:00 PM PKT. Zero pending = no alert.", "Android closed app needs new APK installed once over old app (no uninstall, no clear data), then tap Allow notification bar alerts in popup.", "Admin manual send: Dept → Alerts, caption can use {doctor} {count} {patients}.", "Web: alert comes while tab/shortcut open with permission allowed."] },
-  { keys: ["email", "mail", "undone email"], title: "Undone-note email setup", roles: ["admin"],
-    steps: ["Dept → Alerts → Pending notes setup.", "Select email days (default Mon/Wed/Fri/Sun), time (default 9 PM PKT), start after undone days, patients per email.", "Manual send anytime: Dept → Alerts → Send undone operation note email to doctors now.", "Sent/failed/pending status shows in Dept → Alerts."] },
-  { keys: ["specialty", "designation", "which doctor", "mapping"], title: "Doctor specialty setup", roles: ["admin"],
-    steps: ["User Management → doctor → Designation + tick specialties (multiple allowed).", "Dept → Alerts → Pending notes setup → tick which specialties do which note type (multiple allowed).", "Cardiac doctor gets cardiac review, general physician gets general note, and so on."] },
-  { keys: ["qr", "admit", "admission", "discharge", "dc"], title: "QR admission / discharge",
-    steps: ["20 reusable admitted QR codes. Scan/tap free QR to admit; outdoor admission by free QR.", "QR is reusable only after discharge; discharge makes unique permanent DC QR.", "Doctors/admin admit + discharge; staff cannot."] },
-  { keys: ["edit patient", "add patient", "photo", "image", "x-ray", "xray"], title: "Edit Patient / images",
-    steps: ["Edit Patient: type details (no pen here). Photos: pinch zoom, drag, double-tap reset.", "Any user adds images to any patient; delete own only, admin any. Added-by shows.", "Adding 1 image merges with old Drive PDF — never replaces, never doubles.", "Note images show only under note, never in Edit Patient."] },
-  { keys: ["stats", "statistics", "report", "pdf report"], title: "Statistics",
-    steps: ["Statistics is department-wide for admin, doctor and staff, web + Android.", "Choose Monthly / Yearly / Custom From–To. PDF export is allowed."] },
-  { keys: ["settings", "theme", "dark", "password", "profile", "update"], title: "Settings / theme / password / update",
-    steps: ["Gear icon: Appearance Auto/Light/Dark, Automatic updates + manual check, Connect Google, Report a Problem.", "Profile setup: name, phone, designation, qualification — all roles.", "Change password: existing password only, eye button shows password.", "OTA updates download automatically and install on reopen — no reinstall."] },
-  { keys: ["offline", "internet", "airplane", "slow", "lag", "hang"], title: "Offline / slow",
-    steps: ["Options open from local data — no internet wait after login/load.", "Sync, Google and Drive work in background; offline work queues and sends when internet returns.", "First load, login and new sync still need internet."] },
-  { keys: ["delete", "remove patient", "remove note"], title: "Delete rules",
-    steps: ["Patient record delete: admin or admin-approved only, every section.", "Note page edit: writing doctor or admin. Notes/reviews delete: creator/adder or admin.", "Never test delete on a real patient — test records only."] },
-  { keys: ["inventory", "stock", "receive", "implant stock"], title: "Inventory / receive stock",
-    steps: ["Receive stock adds quantity; editing category/size moves item there; deleting receipt removes its quantity.", "Low-stock alerts go by Gmail from connected clinic Google; admin test: Dept → Alerts → Send test email to me."] },
-];
-
-export function answerHelp(query: string, role?: string): string {
-  const q = clean(query).toLowerCase();
-  if (!q) return "Ask me: pending notes, Google, backup, notifications, QR, settings… Or pick a patient below for summary, draft, missing check.";
-  if (/^(hi|hello|salam|assalam)/.test(q)) return "Hello! I help you run Ortho Logbook and simplify work. Ask: “how pending notes”, or pick a patient for summary / operation draft / missing check. I work on this device only — no internet, no Supabase space.";
-  let best: Topic | null = null; let bestScore = 0;
-  for (const topic of HELP_TOPICS) {
-    let score = 0;
-    for (const key of topic.keys) if (q.includes(key)) score += key.length;
-    if (score > bestScore) { bestScore = score; best = topic; }
-  }
-  if (!best) return "I did not understand fully. Try words like: pending, note, Google, backup, notification, email, QR, discharge, image, stats, settings, offline. Or pick a patient below.";
-  const roleNote = best.roles && role && !best.roles.includes(role)
-    ? "\n(Note: this setup is admin-only; ask admin to change it.)" : "";
-  return best.title + ":\n" + best.steps.map((s, i) => `${i + 1}. ${s}`).join("\n") + roleNote;
+// Common typos / short forms / Roman Urdu -> canonical word.
+const FIX: Record<string, string> = {
+  ap: "app", aap: "app", apps: "app", lake: "lag", tax: "text",
+  saaafari: "safari", safri: "safari", safary: "safari",
+  pendng: "pending", pnding: "pending", notifcation: "notification",
+  notifcations: "notifications", googl: "google", bakup: "backup",
+  disconect: "disconnect", disconected: "disconnect", emial: "email",
+  discharg: "discharge", setings: "settings", seting: "settings",
+  pateint: "patient", patint: "patient", mareez: "patient",
+  maqsad: "purpose", kis: "what", liye: "for", kya: "what",
+  kaise: "how", kese: "how", kahan: "where", madad: "help",
+  likhna: "write", likho: "write", batao: "tell", shukriya: "thanks",
+  salaam: "salam", assalamualaikum: "salam", pls: "please",
+  plz: "please", ur: "your", u: "you", wat: "what", wht: "what",
+  hw: "how", wrk: "work", wrks: "works", opn: "open",
+};
+export function normalizeQuery(raw: string): string {
+  return clean(raw).toLowerCase().replace(/[^a-z0-9\s]/g, " ")
+    .split(/\s+/).filter(Boolean).map((w) => FIX[w] || w).join(" ");
+}
+function editDist(a: string, b: string): number {
+  if (Math.abs(a.length - b.length) > 2) return 99;
+  const dp: number[][] = []; for (let i = 0; i <= a.length; i++) dp.push([i, ...Array(b.length).fill(0)]);
+  for (let j = 0; j <= b.length; j++) dp[0][j] = j;
+  for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++)
+    dp[i][j] = Math.min(dp[i-1][j]+1, dp[i][j-1]+1, dp[i-1][j-1] + (a[i-1] === b[j-1] ? 0 : 1));
+  return dp[a.length][b.length];
+}
+function wordMatch(word: string, key: string): number {
+  if (word === key) return 10;
+  if (key.length >= 4 && (key.startsWith(word) && word.length >= 4)) return 6;
+  if (word.length >= 4 && word.startsWith(key)) return 6;
+  const d = editDist(word, key);
+  if (key.length >= 8 && d <= 2) return 7;
+  if (key.length >= 5 && d <= 1) return 7;
+  return 0;
 }
 
-/** Operation note DRAFT from help details. Doctor must review/edit;
- *  assistant never saves it. Placeholders stay blank for doctor. */
+type Topic = { id: string; keys: string[]; title: string; steps: string[]; roles?: string[] };
+export const HELP_TOPICS: Topic[] = [
+  { id: "purpose", keys: ["purpose","what is this app","why app","app for","use of app","about app"], title: "Purpose",
+    steps: ["Ortho Logbook is the digital orthopaedic department: patient records, operation notes, admitted file, QR/DC, inventory, Drive backup.", "Doctors get pending notes by specialty; admin sees department work. Web + Android, same data."] },
+  { id: "capabilities", keys: ["what can you do","help me","help","your work","you do","options"], title: "I can help",
+    steps: ["Ask how to use any option — pending notes, Google, backup, notifications, QR, settings.", "Search patient name/MR for summary, operation draft, missing check.", "I work offline on this device. Doctor final decision."] },
+  { id: "pending", keys: ["pending","popup","undone","note due","my notes","pending count","how many pending","notes"], title: "Pending notes",
+    steps: ["Open app — popup shows your specialty patients 1/5, 2/5. Write note in popup; help details are not saved in note.", "Small Save at top → next patient auto. Skip / Do later / Shift as needed.", "Minimize keeps drafts. + Tab = another patient, ✕ closes tab."] },
+  { id: "note", keys: ["operation note","write note","note page","save note","pen","type","handwriting","write"], title: "Write a note",
+    steps: ["Open patient — note page on top, Operation Note default. Tap line, type (default) or pen.", "Small Save at top, above keyboard. New page only with +.", "Procedure done, no operation note = red badge. Image alone does not clear it."] },
+  { id: "google", keys: ["google","connect","disconnect","renew","account"], title: "Google",
+    steps: ["Settings (gear) → Connect Google → own or clinic Google.", "Web auto-retries; session fully lapsed → tap Renew once.", "Never disconnect unless changing account."] },
+  { id: "backup", keys: ["drive","backup","pdf not uploaded","badge","upload"], title: "Backup / PDF",
+    steps: ["Data backs up to Drive + phone in background. Pictures only in Drive PDF, one folder.", "Red PDF badge = pending; tap to retry. Already in Drive → badge clears, no duplicate.", "Backup fail: check Google; pill shows real reason."] },
+  { id: "notification", keys: ["notification","alert bar","1pm","8pm","manual send","caption","bell"], title: "Notifications",
+    steps: ["Automatic 1:00 PM + 8:00 PM PKT. Zero pending = no alert.", "Android closed app: new APK once over old app + Allow in popup.", "Admin manual: Dept → Alerts. Web: tab/shortcut open + permission."] },
+  { id: "email", keys: ["email","mail","undone email"], title: "Email setup", roles: ["admin"],
+    steps: ["Dept → Alerts → Pending notes setup: days, time, start day, patients/email.", "Manual send anytime in Dept → Alerts. Sent/failed/pending shows there."] },
+  { id: "specialty", keys: ["specialty","designation","which doctor","mapping","cardiac doctor"], title: "Specialty setup", roles: ["admin"],
+    steps: ["User Management → doctor → designation + tick specialties (multiple).", "Dept → Alerts setup → tick which specialties do which note (multiple)."] },
+  { id: "qr", keys: ["qr","admit","admission","discharge","dc","bed","ward"], title: "QR / discharge",
+    steps: ["20 reusable QR codes. Scan/tap free QR to admit.", "Reusable only after discharge; DC gets unique permanent QR.", "Doctors/admin admit + discharge; staff cannot."] },
+  { id: "patient", keys: ["edit patient","add patient","photo","image","xray","patient summary","summary"], title: "Patient / images",
+    steps: ["Edit Patient: type details. Photos pinch/drag/double-tap.", "Any user adds images; delete own only, admin any. New image merges into Drive PDF.", "Note images only under note. Search name/MR here for summary."] },
+  { id: "stats", keys: ["stats","statistics","report"], title: "Statistics",
+    steps: ["Department-wide, all roles, web + Android. Monthly / Yearly / Custom + PDF."] },
+  { id: "settings", keys: ["settings","theme","dark","password","profile","update","appearance"], title: "Settings",
+    steps: ["Gear: Appearance, updates, Connect Google, Report a Problem.", "Profile: name/phone/designation/qualification. Password: existing only + eye.", "OTA updates auto-download, install on reopen."] },
+  { id: "offline", keys: ["offline","internet","airplane","slow","lag","hang","safari","iphone"], title: "Offline / slow",
+    steps: ["Options open from local data — no internet wait after login.", "Sync/Google/Drive run in background; offline work queues.", "First load/login/new sync need internet."] },
+  { id: "delete", keys: ["delete","remove patient","remove note"], title: "Delete rules",
+    steps: ["Patient delete: admin or admin-approved only.", "Note edit: writer/admin. Note delete: creator/admin.", "Test delete only on test records."] },
+  { id: "stock", keys: ["inventory","stock","receive","low stock","implant stock"], title: "Stock",
+    steps: ["Receive adds quantity; edit category/size moves it; delete receipt removes quantity.", "Ask me “low stock” for items at/below minimum on this device."] },
+  { id: "today", keys: ["today","follow up due","followup","discharge ready","ot list","ward round"], title: "Today work",
+    steps: ["Ask me “today” for local counts, or open Dept for ward/admitted work.", "Pending popup shows your due notes first."] },
+];
+
+const DEFAULT_CHIPS = ["Pending notes", "Google", "Notifications"];
+function topicAnswer(t: Topic, role?: string): AssistantAnswer {
+  const roleNote = t.roles && role && !t.roles.includes(role) ? "\nAdmin-only setup — ask admin." : "";
+  return { text: t.title + ":\n" + t.steps.map((s, i) => `${i + 1}. ${s}`).join("\n") + roleNote,
+    chips: DEFAULT_CHIPS.filter((c) => !t.title.startsWith(c.split(" ")[0])).slice(0, 3), topic: t.id };
+}
+
+export function answerHelpDetailed(query: string, role?: string, lastTopic?: string): AssistantAnswer {
+  const q = normalizeQuery(query);
+  if (!q) return { text: "Ask me, or tap:", chips: DEFAULT_CHIPS, topic: "" };
+  if (/^(hi|hello|salam|hey|aoa)\b/.test(q))
+    return { text: "Hello! Ask how to use the app, or search a patient.", chips: ["Purpose?", ...DEFAULT_CHIPS].slice(0, 3), topic: "capabilities" };
+  if (/\b(thanks|thank|great|good|ok thanks)\b/.test(q))
+    return { text: "Welcome! Anything else?", chips: DEFAULT_CHIPS, topic: lastTopic || "" };
+  if (/\b(who are you|your name)\b/.test(q))
+    return { text: "I am Ortho AI — offline helper inside this app. I explain options and simplify patient work; doctor decides.", chips: DEFAULT_CHIPS, topic: "capabilities" };
+  if (/^(more|and then|then|phir|aur|next|continue)\b/.test(q) && lastTopic) {
+    const t = HELP_TOPICS.find((x) => x.id === lastTopic);
+    if (t) return { text: "More — " + t.title + ":\n" + t.steps.join("\n"), chips: DEFAULT_CHIPS, topic: t.id };
+  }
+  if (/\b(purpose|why|use|about)\b/.test(q) && /\bapp\b/.test(q))
+    return topicAnswer(HELP_TOPICS[0], role);
+  const words = q.split(" ");
+  const scored = HELP_TOPICS.map((t) => {
+    let score = 0;
+    for (const key of t.keys) {
+      if (key.includes(" ")) { if (q.includes(key)) score += 25; continue; }
+      for (const w of words) score += wordMatch(w, key);
+    }
+    return { t, score };
+  }).sort((a, b) => b.score - a.score);
+  if (scored[0].score >= 6) return topicAnswer(scored[0].t, role);
+  const chips = scored.slice(0, 3).map((s) => s.t.title);
+  return { text: "Not sure. Tap one, or search patient name/MR:", chips, topic: "" };
+}
+export function answerHelp(query: string, role?: string, lastTopic?: string): string {
+  return answerHelpDetailed(query, role, lastTopic).text;
+}
+/** Data intent the sheet answers from local DB (lite/cached queries). */
+export function dataIntent(query: string): "pending" | "today" | "stock" | null {
+  const q = normalizeQuery(query);
+  if (/\b(how many|count|total)\b/.test(q) && /\b(pending|undone)\b/.test(q)) return "pending";
+  if (/^(today|today work|aaj)\b/.test(q)) return "today";
+  if (/\b(low stock|stock low|stock khatam)\b/.test(q)) return "stock";
+  return null;
+}
+
 export function operationNoteDraft(p: AssistantPatient): string {
   const proc = [clean(p.procedure), clean(p.procedureII)].filter(Boolean).join(" + ") || "________";
   const implant = clean(p.implantsText) || [clean(p.implant), clean(p.implantII)].filter(Boolean).join(", ") || "________";
-  return [
-    "Operation Note (DRAFT — doctor please review and edit)",
-    `Diagnosis: ${orDash(p.diagnosis)}`,
-    `Procedure: ${proc}`,
-    `Implant used: ${implant}`,
-    "Anaesthesia: ________",
-    "Findings: ________",
-    "Procedure done: ________",
-    "Closure: ________",
-    "Post-op instructions: ________",
-  ].join("\n");
+  return ["Operation Note (DRAFT — review/edit)",
+    `Diagnosis: ${orDash(p.diagnosis)}`, `Procedure: ${proc}`, `Implant used: ${implant}`,
+    "Anaesthesia: ________", "Findings: ________", "Procedure done: ________",
+    "Closure: ________", "Post-op: ________"].join("\n");
 }
-
 export function patientSummary(p: AssistantPatient, x: AssistantExtras = {}): string {
   const lines = [
     `${p.name || "Patient"} (MR ${orDash(p.mrNo)})${p.age ? `, ${p.age}` : ""}${p.gender ? `, ${p.gender}` : ""}`,
     `Diagnosis: ${orDash(p.diagnosis)}`,
     `Procedure: ${orDash([clean(p.procedure), clean(p.procedureII)].filter(Boolean).join(" + "))}`,
-    `Implant used: ${orDash(clean(p.implantsText) || [clean(p.implant), clean(p.implantII)].filter(Boolean).join(", "))}`,
+    `Implant: ${orDash(clean(p.implantsText) || [clean(p.implant), clean(p.implantII)].filter(Boolean).join(", "))}`,
   ];
   if (p.date) lines.push(`Date: ${p.date}`);
-  if (x.admitted) lines.push("Status: Admitted");
-  if (x.discharged) lines.push("Status: Discharged (DC done)");
-  if (typeof x.noteCount === "number") lines.push(`Note pages: ${x.noteCount}${x.lastNoteDate ? `, last ${x.lastNoteDate}` : ""}`);
-  lines.push(`Operation note: ${x.operationNoteDone ? "done" : "PENDING / not found"}`);
+  if (x.admitted) lines.push("Admitted");
+  if (x.discharged) lines.push("Discharged");
+  if (typeof x.noteCount === "number") lines.push(`Notes: ${x.noteCount}${x.lastNoteDate ? `, last ${x.lastNoteDate}` : ""}`);
+  lines.push(`Operation note: ${x.operationNoteDone ? "done" : "PENDING"}`);
   if (clean(x.followUpDate)) lines.push(`Follow-up: ${clean(x.followUpDate)}`);
   return lines.join("\n");
 }
-
 export function missingCheck(p: AssistantPatient, x: AssistantExtras = {}): string {
   const missing: string[] = [];
-  if (!clean(p.diagnosis)) missing.push("Diagnosis missing");
-  if (!clean(p.procedure)) missing.push("Procedure missing");
+  if (!clean(p.diagnosis)) missing.push("Diagnosis");
+  if (!clean(p.procedure)) missing.push("Procedure");
   const implant = clean(p.implantsText) || clean(p.implant) || clean(p.implantII);
-  if (clean(p.procedure) && !implant) missing.push("Implant used missing (procedure is written)");
+  if (clean(p.procedure) && !implant) missing.push("Implant used");
   if (clean(p.procedure) && !x.operationNoteDone) missing.push("Operation note pending");
-  if (x.discharged && !clean(x.dischargeMedicines)) missing.push("Discharge medicines not found");
-  if (x.discharged && !clean(x.followUpDate)) missing.push("Follow-up date not found");
-  if (!missing.length) return `Missing check — ${p.name} (MR ${orDash(p.mrNo)}): nothing missing in checked items. Doctor final check still needed.`;
-  return `Missing check — ${p.name} (MR ${orDash(p.mrNo)}):\n` + missing.map((m) => "• " + m).join("\n");
+  if (x.discharged && !clean(x.dischargeMedicines)) missing.push("Discharge medicines");
+  if (x.discharged && !clean(x.followUpDate)) missing.push("Follow-up date");
+  if (!missing.length) return `${p.name} (MR ${orDash(p.mrNo)}): nothing missing. Doctor final check.`;
+  return `${p.name} (MR ${orDash(p.mrNo)}) missing:\n` + missing.map((m) => "• " + m).join("\n");
 }
