@@ -23,8 +23,10 @@ import {
   type DeptUser,
 } from "@/src/department/dept-store";
 import {
-  markManualMobileBarShown, showMobileBarNotification,
-  syncMobileBarAlerts, unseenManualMobileBarIds,
+  addMobileBarTapListener, markManualMobileBarShown,
+  mobileBarPermissionStatus, requestMobileBarPermission,
+  showMobileBarNotification, syncMobileBarAlerts,
+  unseenManualMobileBarIds,
 } from "@/src/utils/operation-note-bar";
 import {
   normalizeSpecialties, pendingSequenceLabel, specialtyLabel,
@@ -52,6 +54,7 @@ export function PendingNotesPopup() {
   const [activeKey, setActiveKey] = useState("");
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [minimized, setMinimized] = useState(false);
+  const [barPermission, setBarPermission] = useState("");
   const [size, setSize] = useState({ w: 0.97, h: 0.94 });
   const sessionStartedRef = useRef(false);
   const sizeRef = useRef(size);
@@ -111,6 +114,24 @@ export function PendingNotesPopup() {
     if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisible);
     return () => { clearTimeout(t); clearTimeout(t2); clearInterval(interval); sub.remove();
       if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisible); };
+  }, [refresh]);
+
+  // Notification-bar permission was buried in Dept setup; doctors
+  // never tapped it, so alerts silently never fired (web + Android).
+  // Check here and show Allow in the popup itself. Tap on a bar
+  // notification reopens this popup.
+  useEffect(() => {
+    let live = true;
+    const check = () => {
+      void mobileBarPermissionStatus()
+        .then((st) => { if (live) setBarPermission(st); }).catch(() => {});
+    };
+    check();
+    const iv = setInterval(check, 30000);
+    const off = addMobileBarTapListener(() => {
+      setDismissed(false); setMinimized(false); refresh();
+    });
+    return () => { live = false; clearInterval(iv); off(); };
   }, [refresh]);
 
   const visible = useMemo(
@@ -354,6 +375,36 @@ export function PendingNotesPopup() {
             diagnosis={context.diagnosis} procedure={context.procedure}
             implant={context.implant} detail={current.detail}
           />
+          {settings.mobileBarEnabled && barPermission && barPermission !== "granted" && (
+            <View testID="pending-notes-bar-permission" style={{
+              marginTop: 8, borderRadius: 12, padding: 10,
+              backgroundColor: colors.surfaceSecondary,
+              borderWidth: 1, borderColor: colors.border,
+            }}>
+              <Text style={{ color: colors.onSurface, fontSize: 13, fontWeight: "700" }}>
+                {barPermission === "needs-new-apk"
+                  ? "Notification bar alerts need the new APK installed over the old app (do not uninstall)."
+                  : barPermission === "denied"
+                    ? "Notification bar is blocked. Allow it in phone/browser settings for this app/site, then reopen."
+                    : "Allow notification bar alerts for undone operation notes (1pm + 8pm)."}
+              </Text>
+              {barPermission !== "needs-new-apk" && barPermission !== "denied" && (
+                <Pressable testID="pending-notes-allow-bar"
+                  onPress={() => {
+                    void requestMobileBarPermission().then((st) => {
+                      setBarPermission(st);
+                      if (st === "granted") {
+                        setNotice("Notification bar allowed.");
+                        refresh();
+                      }
+                    }).catch(() => {});
+                  }}
+                  style={{ ...btn(true), alignSelf: "flex-start", marginTop: 8 }}>
+                  <Text style={btnText(true)}>Allow notification bar alerts</Text>
+                </Pressable>
+              )}
+            </View>
+          )}
           {notice ? <Text style={{ color: colors.brandPrimary, marginTop: 6, fontSize: 12, fontWeight: "700" }}>{notice}</Text> : null}
           {error ? <Text style={{ color: "#B3261E", marginTop: 6, fontSize: 12, fontWeight: "700" }}>{error}</Text> : null}
 

@@ -20,5 +20,5 @@ assert((g.match(/cancelGoogleTimers\(\)/g) || []).length >= 3, "cancel on signOu
 assert(g.includes("autoRetryTimer"), "auto-retry timer tracked for cancellation");
 
 const app = JSON.parse(fs.readFileSync("frontend/app.json", "utf8")).expo;
-assert.equal(app.version, "1.6.88");
+assert.equal(app.version, "1.6.89");
 console.log("v94 stability/google/notifications guard pass");
