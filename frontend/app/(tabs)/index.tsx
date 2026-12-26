@@ -1,4 +1,5 @@
 import { RouteErrorBoundary } from "@/src/components/error-boundary";
+import { HoldVoiceMic } from "@/src/components/hold-voice-mic";
 export const ErrorBoundary = RouteErrorBoundary;
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { router, useFocusEffect } from "expo-router";
@@ -1359,6 +1360,7 @@ export default function Logbook() {
             placeholderTextColor={colors.muted}
             style={styles.searchInput}
           />
+          <HoldVoiceMic testID="logbook-search-mic" size={34} onText={setQuery} />
           {query.length > 0 && (
             <Pressable onPress={() => setQuery("")} hitSlop={8}>
               <Ionicons name="close-circle" size={18} color={colors.muted} />

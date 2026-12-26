@@ -1,7 +1,10 @@
 import React, { useEffect, useState } from "react";
 import { useFonts, loadAsync as loadFontAsync } from "expo-font";
 import { Stack } from "expo-router";
-import { Appearance, AppState, InteractionManager, KeyboardAvoidingView, LogBox, Platform, Pressable, StatusBar, Text, View } from "react-native";
+import { Appearance, AppState, InteractionManager, Keyboard, KeyboardAvoidingView, LogBox, Platform, Pressable, StatusBar, Text, View } from "react-native";
+import { LinearGradient } from "expo-linear-gradient";
+import Ionicons from "@react-native-vector-icons/ionicons";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { GestureHandlerRootView } from "@/src/components/gesture-root";
 import { KeyboardProvider } from "@/src/components/keyboard";
 import { SafeAreaProvider } from "react-native-safe-area-context";
@@ -189,10 +192,17 @@ function DeferredPendingNotesPopup() {
 // no wake word. Local only, zero Supabase space.
 function OrthoAssistantLauncher() {
   const { user } = useAuth();
-  const { colors } = useTheme();
+  const { scheme } = useTheme();
+  const insets = useSafeAreaInsets();
   const [Comp, setComp] = useState<any>(null);
   const [open, setOpen] = useState(false);
-  if (!user) return null;
+  const [keyboardOpen, setKeyboardOpen] = useState(false);
+  useEffect(() => {
+    const show = Keyboard.addListener("keyboardDidShow", () => setKeyboardOpen(true));
+    const hide = Keyboard.addListener("keyboardDidHide", () => setKeyboardOpen(false));
+    return () => { show.remove(); hide.remove(); };
+  }, []);
+  if (!user || keyboardOpen) return null;
   return (
     <>
       <Pressable
@@ -205,13 +215,21 @@ function OrthoAssistantLauncher() {
             .catch(() => {});
         }}
         style={{
-          position: "absolute", right: 14, bottom: 96, zIndex: 998, elevation: 11,
-          width: 46, height: 46, borderRadius: 23, alignItems: "center", justifyContent: "center",
-          backgroundColor: colors.brand, shadowColor: "#000", shadowOpacity: 0.2, shadowRadius: 6,
-          shadowOffset: { width: 0, height: 2 },
+          // Left side, above bottom nav — New Patient FAB is bottom-right,
+          // so AI and + never overlap. Hidden while keyboard is open.
+          position: "absolute", left: 14, bottom: insets.bottom + 92, zIndex: 998, elevation: 11,
+          borderRadius: 999, shadowColor: "#14532D", shadowOpacity: 0.35, shadowRadius: 8,
+          shadowOffset: { width: 0, height: 3 },
         }}
       >
-        <Text style={{ color: colors.onBrand, fontSize: 13, fontWeight: "900" }}>AI</Text>
+        <LinearGradient
+          colors={scheme === "dark" ? ["#34D399", "#0F766E", "#155E75"] : ["#22C55E", "#15803D", "#0E7490"]}
+          start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }}
+          style={{ flexDirection: "row", alignItems: "center", gap: 5, paddingHorizontal: 13, paddingVertical: 9, borderRadius: 999, borderWidth: 1, borderColor: "rgba(255,255,255,0.55)" }}
+        >
+          <Ionicons name="sparkles" size={16} color="#FFFFFF" />
+          <Text style={{ color: "#FFFFFF", fontSize: 13, fontWeight: "900", letterSpacing: 0.4 }}>AI</Text>
+        </LinearGradient>
       </Pressable>
       {Comp ? <Comp visible={open} onClose={() => setOpen(false)} /> : null}
     </>

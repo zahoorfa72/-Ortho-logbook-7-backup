@@ -1,4 +1,5 @@
 import { RouteErrorBoundary } from "@/src/components/error-boundary";
+import { HoldVoiceMic } from "@/src/components/hold-voice-mic";
 export const ErrorBoundary = RouteErrorBoundary;
 import { useCallback, useMemo, useRef, useState } from "react";
 import {
@@ -423,9 +424,14 @@ export default function DepartmentScreen() {
                 <Ionicons name="search-outline" size={18} color={colors.brandPrimary} />
                 <Text style={styles.proHeadTitle}>Search everything</Text>
               </View>
-              <Field label="Name, MR, bed, ward, diagnosis, procedure"
-                value={globalSearch} onChangeText={setGlobalSearch} placeholder="e.g. Azeema, 1614, Bed 12, femur"
-                testID="search-everything" />
+              <View style={{ flexDirection: "row", alignItems: "flex-end", gap: 6 }}>
+                <View style={{ flex: 1 }}>
+                  <Field label="Name, MR, bed, ward, diagnosis, procedure"
+                    value={globalSearch} onChangeText={setGlobalSearch} placeholder="e.g. Azeema, 1614, Bed 12, femur"
+                    testID="search-everything" />
+                </View>
+                <HoldVoiceMic testID="dept-search-mic" size={36} onText={setGlobalSearch} />
+              </View>
               {!!globalSearch.trim() && (
                 <View testID="search-everything-results">
                   {searchResults.map((patient: any) => (

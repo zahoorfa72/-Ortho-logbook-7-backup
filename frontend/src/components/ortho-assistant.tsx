@@ -6,11 +6,12 @@
 // summary, draft and missing check from local data.
 import React, { useEffect, useRef, useState } from "react";
 import {
-  KeyboardAvoidingView, Modal, PermissionsAndroid, Platform, Pressable,
+  KeyboardAvoidingView, Modal, Platform, Pressable,
   ScrollView, Share, Text, TextInput, View,
 } from "react-native";
 import Ionicons from "@react-native-vector-icons/ionicons";
 import { useAuth } from "@/src/auth/AuthContext";
+import { HoldVoiceMic } from "@/src/components/hold-voice-mic";
 import { useTheme } from "@/src/theme";
 import {
   answerHelpDetailed, dataIntent, missingCheck, operationNoteDraft, patientSummary,
@@ -18,41 +19,6 @@ import {
 } from "@/src/assistant/ortho-assistant-logic";
 
 type Msg = { from: "me" | "ai"; text: string };
-
-function loadSpeech(): any | null {
-  if (Platform.OS === "web") {
-    const Recognition = (globalThis as any).SpeechRecognition || (globalThis as any).webkitSpeechRecognition;
-    if (!Recognition) return null;
-    let recognition: any = null; let want = false;
-    const listeners: Record<string, ((e: any) => void)[]> = {};
-    const emit = (n: string, e: any) => (listeners[n] || []).forEach((f) => { try { f(e); } catch {} });
-    return {
-      addListener: (n: string, f: (e: any) => void) => {
-        (listeners[n] = listeners[n] || []).push(f);
-        return { remove: () => { listeners[n] = (listeners[n] || []).filter((x) => x !== f); } };
-      },
-      start: (lang: string) => {
-        want = true; recognition = new Recognition();
-        recognition.lang = lang || "en-PK"; recognition.interimResults = false; recognition.continuous = true;
-        recognition.onresult = (ev: any) => {
-          for (let i = ev.resultIndex; i < ev.results.length; i++) {
-            const t = String(ev.results[i][0]?.transcript || "").trim();
-            if (t && ev.results[i].isFinal) emit("result", { isFinal: true, results: [{ transcript: t }] });
-          }
-        };
-        recognition.onerror = (ev: any) => { if (String(ev?.error) !== "no-speech") want = false; emit("error", { error: String(ev?.error || "unknown") }); };
-        recognition.onend = () => { if (want) { try { recognition.start(); return; } catch {} } emit("end", {}); };
-        recognition.start();
-      },
-      stop: () => { want = false; try { recognition?.stop(); } catch {} },
-      abort: () => { want = false; try { recognition?.abort(); } catch {} },
-    };
-  }
-  try {
-    const { requireOptionalNativeModule } = require("expo-modules-core");
-    return requireOptionalNativeModule("OrthoVoice") || null;
-  } catch { return null; }
-}
 
 async function searchPatients(q: string): Promise<AssistantPatient[]> {
   const { db } = await import("@/src/db/database");
@@ -117,11 +83,8 @@ export function OrthoAssistant({ visible, onClose }: { visible: boolean; onClose
   const [results, setResults] = useState<AssistantPatient[]>([]);
   const [selected, setSelected] = useState<{ patient: AssistantPatient; extras: AssistantExtras } | null>(null);
   const [draft, setDraft] = useState("");
-  const [listening, setListening] = useState(false);
   const [chips, setChips] = useState<string[]>(["Purpose?", "Pending notes", "Google"]);
   const lastTopicRef = useRef("");
-  const speechRef = useRef<any>(undefined);
-  const subsRef = useRef<{ remove: () => void }[]>([]);
   const scrollRef = useRef<ScrollView>(null);
 
   const say = (from: Msg["from"], text: string) =>
@@ -131,7 +94,6 @@ export function OrthoAssistant({ visible, onClose }: { visible: boolean; onClose
     if (visible && msgs.length === 0) {
       say("ai", `Hi ${user?.name?.split(" ")[0] || "doctor"}! Ask, or search patient.`);
     }
-    if (!visible) { stopVoice(); }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visible]);
 
@@ -169,36 +131,6 @@ export function OrthoAssistant({ visible, onClose }: { visible: boolean; onClose
         say("ai", `Today: ${pats?.c || 0} new patient(s). Admitted records: ${adm?.c || 0}. Ask “how many pending” for due notes.`);
       }
     } catch { say("ai", "Could not read local data. Open Dept to check."); }
-  };
-
-  const stopVoice = () => {
-    subsRef.current.forEach((s) => { try { s.remove(); } catch {} });
-    subsRef.current = [];
-    try { speechRef.current?.stop?.(); } catch {}
-    setListening(false);
-  };
-
-  const toggleVoice = async () => {
-    if (listening) { stopVoice(); return; }
-    if (speechRef.current === undefined) speechRef.current = loadSpeech();
-    const speech = speechRef.current;
-    if (!speech) {
-      say("ai", Platform.OS === "web" ? "Mic not supported here (Safari). Type instead." : "Mic needs new APK once. Type instead.");
-      return;
-    }
-    if (Platform.OS === "android") {
-      const r = await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.RECORD_AUDIO,
-        { title: "Microphone permission", message: "Allow Ortho Logbook mic for assistant voice.", buttonPositive: "Allow", buttonNegative: "Cancel" });
-      if (r !== PermissionsAndroid.RESULTS.GRANTED) { say("ai", "Mic not allowed. Type instead."); return; }
-    }
-    subsRef.current.push(speech.addListener("result", (e: any) => {
-      const t = String(e?.results?.[0]?.transcript || "").trim();
-      if (t) ask(t);
-    }));
-    subsRef.current.push(speech.addListener("error", () => stopVoice()));
-    subsRef.current.push(speech.addListener("end", () => setListening(false)));
-    try { speech.start("en-PK"); setListening(true); say("ai", "Listening…"); }
-    catch { say("ai", "Mic failed. Type instead."); }
   };
 
   const chip = (label: string, onPress: () => void) => (
@@ -256,6 +188,7 @@ export function OrthoAssistant({ visible, onClose }: { visible: boolean; onClose
               placeholder="Patient name / MR"
               placeholderTextColor={colors.muted}
               style={{ flex: 1, borderWidth: 1, borderColor: colors.border, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8, fontSize: 13, color: colors.onSurface }} />
+            <HoldVoiceMic testID="ortho-assistant-patient-mic" size={36} onText={setPatientQuery} />
             <Pressable onPress={async () => {
               if (!patientQuery.trim()) return;
               const found = await searchPatients(patientQuery).catch(() => []);
@@ -281,10 +214,7 @@ export function OrthoAssistant({ visible, onClose }: { visible: boolean; onClose
           )}
 
           <View style={{ flexDirection: "row", gap: 6, marginTop: 8, alignItems: "center" }}>
-            <Pressable testID="ortho-assistant-mic" onPress={toggleVoice}
-              style={{ width: 40, height: 40, borderRadius: 20, alignItems: "center", justifyContent: "center", backgroundColor: listening ? colors.error : colors.brandTertiary }}>
-              <Ionicons name={listening ? "stop" : "mic"} size={19} color={listening ? "#FFFFFF" : colors.onBrandTertiary} />
-            </Pressable>
+            <HoldVoiceMic testID="ortho-assistant-mic" size={40} onText={setInput} onFinal={(t) => { ask(t); setInput(""); }} />
             <TextInput testID="ortho-assistant-input" value={input} onChangeText={setInput}
               placeholder="Ask…"
               placeholderTextColor={colors.muted} returnKeyType="send"
