@@ -57,6 +57,7 @@ export function PendingNotesPopup() {
   const [barPermission, setBarPermission] = useState("");
   const [size, setSize] = useState({ w: 0.97, h: 0.94 });
   const sessionStartedRef = useRef(false);
+  const queueSignatureRef = useRef("");
   const sizeRef = useRef(size);
   sizeRef.current = size;
 
@@ -71,8 +72,16 @@ export function PendingNotesPopup() {
         id: user.id, email: user.email, name: user.name || "User",
         role: user.role, designation: user.designation,
       });
-      setSettings(result.settings);
-      setQueue(result.queue);
+      // Safari lag fix: refresh runs on a timer; pushing a brand-new
+      // queue array every time re-rendered the whole popup even when
+      // nothing changed. Skip state updates when signature is same.
+      const signature = result.queue.map((i) => i.key).join("|")
+        + "#" + JSON.stringify(result.settings);
+      if (signature !== queueSignatureRef.current) {
+        queueSignatureRef.current = signature;
+        setSettings(result.settings);
+        setQueue(result.queue);
+      }
       const operationItems = result.queue.filter((i) => i.noteType === "operation");
       void syncMobileBarAlerts(result.settings, {
         doctorName: user.name || "Doctor",
@@ -106,7 +115,13 @@ export function PendingNotesPopup() {
   useEffect(() => {
     const t = setTimeout(refresh, 1200);
     const t2 = setTimeout(refresh, 5000);
-    const interval = setInterval(refresh, 20000);
+    // 60s, and never while the tab is hidden: the old 20s full rescan
+    // blocked iPhone Safari's main thread again and again. Slot/manual
+    // alerts still arrive via visibility return + this minute check.
+    const interval = setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      refresh();
+    }, 60000);
     const sub = AppState.addEventListener("change", (st) => {
       if (st === "active") refresh();
     });
@@ -127,7 +142,10 @@ export function PendingNotesPopup() {
         .then((st) => { if (live) setBarPermission(st); }).catch(() => {});
     };
     check();
-    const iv = setInterval(check, 30000);
+    const iv = setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      check();
+    }, 60000);
     const off = addMobileBarTapListener(() => {
       setDismissed(false); setMinimized(false); refresh();
     });
