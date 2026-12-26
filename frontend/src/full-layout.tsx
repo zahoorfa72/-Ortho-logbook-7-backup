@@ -184,6 +184,40 @@ function DeferredPendingNotesPopup() {
   return Comp ? <Comp /> : null;
 }
 
+// Ortho AI assistant (1.6.91): small tap icon only. Assistant code
+// lazy-loads on first tap — zero startup cost, no lag, no polling,
+// no wake word. Local only, zero Supabase space.
+function OrthoAssistantLauncher() {
+  const { user } = useAuth();
+  const { colors } = useTheme();
+  const [Comp, setComp] = useState<any>(null);
+  const [open, setOpen] = useState(false);
+  if (!user) return null;
+  return (
+    <>
+      <Pressable
+        testID="ortho-assistant-icon"
+        accessibilityLabel="Open Ortho AI assistant"
+        onPress={() => {
+          if (Comp) { setOpen(true); return; }
+          import("@/src/components/ortho-assistant")
+            .then(m => { setComp(() => m.OrthoAssistant); setOpen(true); })
+            .catch(() => {});
+        }}
+        style={{
+          position: "absolute", right: 14, bottom: 96, zIndex: 998, elevation: 11,
+          width: 46, height: 46, borderRadius: 23, alignItems: "center", justifyContent: "center",
+          backgroundColor: colors.brand, shadowColor: "#000", shadowOpacity: 0.2, shadowRadius: 6,
+          shadowOffset: { width: 0, height: 2 },
+        }}
+      >
+        <Text style={{ color: colors.onBrand, fontSize: 13, fontWeight: "900" }}>AI</Text>
+      </Pressable>
+      {Comp ? <Comp visible={open} onClose={() => setOpen(false)} /> : null}
+    </>
+  );
+}
+
 function DeferredApprovalAlert() {
   const [Comp, setComp] = useState<any>(null);
   useEffect(() => {
@@ -425,6 +459,7 @@ export default function RootLayout({ onBootStage, progressive }: { onBootStage?:
         </Stack>
       </KeyboardAvoidingView>
       <StatusOverlay />
+      <OrthoAssistantLauncher />
       <WebAlertHost />
     </>
   );
