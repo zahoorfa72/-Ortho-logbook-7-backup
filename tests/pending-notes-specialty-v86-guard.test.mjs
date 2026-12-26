@@ -122,7 +122,7 @@ test("wiring: popup, admin setup, store kinds, version", () => {
   assert.match(store, /doctor_specialty/);
   assert.match(store, /shiftPendingNote/);
   assert.match(store, /snoozePendingNote/);
-  assert.equal(app.version, "1.6.90");
+  assert.equal(app.version, "1.6.91");
 });
 
 test("easy find patient notes + doctor comment any note", () => {
