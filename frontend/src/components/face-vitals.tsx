@@ -1,4 +1,4 @@
-// Live Face Vitals inside Ortho AI (1.6.96, experimental).
+// Live Face Vitals inside Ortho AI (1.6.97, experimental).
 // Web: camera frames processed on device in memory only — no face
 // image/video stored in Supabase/Drive/local. Android APK has no frame
 // processor module and OTA cannot add native code, so Android shows
@@ -8,9 +8,9 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Platform, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { useTheme } from "@/src/theme";
-import { estimateBpTrend, estimateFaceVitals, FACE_VITALS_SOURCE, parseBpMeasurement, type FaceResult, type FaceSample } from "@/src/assistant/face-vitals-logic";
+import { estimateBpTrend, estimateFaceVitals, FACE_MAX_SECONDS, FACE_MEASURE_SECONDS, FACE_VITALS_SOURCE, parseBpMeasurement, type FaceResult, type FaceSample } from "@/src/assistant/face-vitals-logic";
 
-const MEASURE_SECONDS = 45;
+const MEASURE_SECONDS = FACE_MEASURE_SECONDS; // 20s, hard max 30s
 export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
   user: any; selectedPatient: any | null; onClose: () => void;
 }) {
@@ -87,18 +87,18 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
             eyeDark: eyes.darkRatio, mouthDark: mouth.darkRatio, browDark: brow.darkRatio,
           });
         } catch {}
-        if (elapsed >= MEASURE_SECONDS) {
+        if (elapsed >= MEASURE_SECONDS || elapsed >= FACE_MAX_SECONDS) {
           stop();
           const r = estimateFaceVitals(samples);
           setResult(r);
           if (r.ok) { setPulseEdit(String(r.pulse || "")); setRrEdit(String(r.breathing || "")); }
         }
-      }, 100);
+      }, 50); // ~20fps sampling, finer pulse lag
     } catch (e: any) {
       stop();
       setError(e?.name === "NotAllowedError"
-        ? "Camera permission denied. Browser settings me camera Allow karen."
-        : "Camera start fail. Dusri app camera use kar rahi ho to band karen, repeat.");
+        ? "Camera permission denied. Allow camera in browser settings."
+        : "Camera start failed. Close other camera apps, repeat.");
     }
   };
 
@@ -113,48 +113,48 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
         user,
       });
       setSaved(true);
-    } catch { setError("Save fail. Patient file Vitals me manual save karen."); }
+    } catch { setError("Save failed. Save manually in patient Vitals."); }
   };
 
   const saveCuff = async () => {
     const sys = Number(cuffSys), dia = Number(cuffDia);
-    if (!selectedPatient) { setError("Cuff BP save ke liye pehle AI me patient Find/select karen."); return; }
-    if (!(sys >= 60 && sys <= 260 && dia >= 30 && dia <= 160 && dia < sys)) { setError("Cuff BP sahi likhen, e.g. 120 / 80."); return; }
+    if (!selectedPatient) { setError("To save cuff BP, first Find/select patient in AI."); return; }
+    if (!(sys >= 60 && sys <= 260 && dia >= 30 && dia <= 160 && dia < sys)) { setError("Enter correct cuff BP, e.g. 120 / 80."); return; }
     try {
       const { addVitals } = await import("@/src/department/dept-store");
       addVitals({ patient: selectedPatient, bp: `${sys}/${dia}`, pulse: (cuffPulse || manualPulse || "").trim(),
         temp: "", spo2: "", respiratoryRate: "", painScore: "",
         note: "Source: cuff (doctor measured, accurate BP).", user });
       setCuffSaved(true);
-    } catch { setError("Cuff BP save fail. Patient file Vitals me save karen."); }
+    } catch { setError("Cuff BP save failed. Save in patient Vitals."); }
   };
   const connectBluetoothCuff = async () => {
     const nav: any = (globalThis as any).navigator;
     if (Platform.OS !== "web" || !nav?.bluetooth?.requestDevice) {
-      setBtStatus("Bluetooth cuff is device/browser me supported nahi. Android app me BLE module new APK se aayega; abhi Chrome web + Bluetooth cuff, ya manual cuff entry use karen.");
+      setBtStatus("Bluetooth cuff not supported here. Android BLE needs a new APK; use Chrome web + Bluetooth cuff, or manual cuff entry.");
       return;
     }
     try {
-      setBtStatus("Bluetooth cuff dhundh raha hai — cuff par Bluetooth/start dabayen…");
+      setBtStatus("Searching Bluetooth cuff — press Bluetooth/start on cuff…");
       const device = await nav.bluetooth.requestDevice({ filters: [{ services: [0x1810] }] });
       const server = await device.gatt.connect();
       const service = await server.getPrimaryService(0x1810);
       const ch = await service.getCharacteristic(0x2a35);
       await ch.startNotifications();
-      setBtStatus("Cuff connected ✓ Ab cuff se BP measure karen, result yahan aayega.");
+      setBtStatus("Cuff connected ✓ Measure BP on cuff; result will show here.");
       ch.addEventListener("characteristicvaluechanged", (ev: any) => {
         const parsed = parseBpMeasurement(ev.target.value);
         if (parsed) {
           setCuffSys(String(parsed.sys)); setCuffDia(String(parsed.dia));
           if (parsed.pulse) setCuffPulse(String(parsed.pulse));
           setCuffMins("0");
-          setBtStatus(`Bluetooth cuff BP: ${parsed.sys}/${parsed.dia}${parsed.pulse ? " · pulse " + parsed.pulse : ""}. Check karke Save cuff BP dabayen.`);
+          setBtStatus(`Bluetooth cuff BP: ${parsed.sys}/${parsed.dia}${parsed.pulse ? " · pulse " + parsed.pulse : ""}. Check, then tap Save cuff BP.`);
         }
       });
     } catch (e: any) {
       setBtStatus(e?.name === "NotFoundError"
-        ? "Bluetooth cuff nahi mila. Cuff Bluetooth on/pairing mode me rakhen, Chrome web use karen. Har cuff model support nahi karta."
-        : "Bluetooth connect fail. Manual cuff entry use karen.");
+        ? "Bluetooth cuff not found. Keep cuff in pairing mode, use Chrome web. Not every cuff model is supported."
+        : "Bluetooth connect failed. Use manual cuff entry.");
     }
   };
   const btn = (label: string, onPress: () => void, disabled = false, testID?: string) => (
@@ -170,23 +170,22 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
     <ScrollView style={{ flex: 1 }} contentContainerStyle={{ gap: 8, paddingBottom: 8 }} keyboardShouldPersistTaps="handled">
       <Text style={{ fontSize: 15, fontWeight: "800", color: colors.onSurface }}>Live face vitals (experimental)</Text>
       <Text style={{ fontSize: 12, lineHeight: 17, color: colors.muted }}>
-        Pulse + breathing estimate + expression observation only. BP, SpO2, temperature face se nahi ho sakta.
-        Ye monitor ka replacement nahi. Quality low ho to result refuse hoga — fake number nahi.
-        Face photo/video kahin save nahi hota (no Supabase, no Drive); processing isi device par.
+        Pulse + breathing estimate + expression only. Cannot measure BP, SpO2, temperature from face.
+        Not a monitor replacement. Low quality = no result, never a fake number.
+        Face photo/video is never saved (no Supabase, no Drive); processing on this device.
       </Text>
       <View testID="face-vitals-accurate-bp" style={{ backgroundColor: colors.surfaceTertiary, borderRadius: 12, padding: 10, gap: 6 }}>
         <Text style={{ fontSize: 13, fontWeight: "800", color: colors.onSurface }}>Accurate BP options</Text>
         <Text style={{ fontSize: 12, color: colors.muted }}>
-          1) Manual cuff BP (doctor measured) — accurate, source: cuff. 2) Bluetooth cuff connect (Chrome web supported ho to).
-          Face BP sirf calibrated estimate hai.
+          1) Manual cuff BP — accurate. 2) Bluetooth cuff (supported Chrome web). Face BP is estimate only.
         </Text>
-        <View style={{ flexDirection: "row", gap: 6 }}>
+        <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap" }}>
           <TextInput value={cuffSys} onChangeText={setCuffSys} keyboardType="numeric" placeholder="Cuff sys"
-            placeholderTextColor={colors.muted} style={{ flex: 1, borderWidth: 1, borderColor: colors.border, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8, fontSize: 13, color: colors.onSurface }} />
+            placeholderTextColor={colors.muted} style={{ flex: 1, flexBasis: "30%", minWidth: 88, borderWidth: 1, borderColor: colors.border, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8, fontSize: 13, color: colors.onSurface }} />
           <TextInput value={cuffDia} onChangeText={setCuffDia} keyboardType="numeric" placeholder="Cuff dia"
-            placeholderTextColor={colors.muted} style={{ flex: 1, borderWidth: 1, borderColor: colors.border, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8, fontSize: 13, color: colors.onSurface }} />
+            placeholderTextColor={colors.muted} style={{ flex: 1, flexBasis: "30%", minWidth: 88, borderWidth: 1, borderColor: colors.border, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8, fontSize: 13, color: colors.onSurface }} />
           <TextInput value={cuffPulse} onChangeText={setCuffPulse} keyboardType="numeric" placeholder="Pulse"
-            placeholderTextColor={colors.muted} style={{ flex: 1, borderWidth: 1, borderColor: colors.border, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8, fontSize: 13, color: colors.onSurface }} />
+            placeholderTextColor={colors.muted} style={{ flex: 1, flexBasis: "30%", minWidth: 88, borderWidth: 1, borderColor: colors.border, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8, fontSize: 13, color: colors.onSurface }} />
         </View>
         <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap" }}>
           {cuffSaved
@@ -195,40 +194,39 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
           {btn("Bluetooth cuff connect", connectBluetoothCuff, false, "face-vitals-bluetooth")}
         </View>
         {!!btStatus && <Text style={{ fontSize: 12, color: colors.onSurface }}>{btStatus}</Text>}
-        {!selectedPatient && <Text style={{ fontSize: 12, color: colors.muted }}>Save ke liye pehle AI me patient Find/select karen.</Text>}
+        {!selectedPatient && <Text style={{ fontSize: 12, color: colors.muted }}>To save, first Find/select patient in AI.</Text>}
       </View>
       {Platform.OS !== "web" ? (
         <Text testID="face-vitals-android-note" style={{ fontSize: 13, lineHeight: 19, color: colors.onSurface }}>
-          Android app me live face measure ke liye new APK chahiye (camera frame module OTA se add nahi hota).
-          Abhi web app (Chrome) me ye chalega, ya patient file Vitals me manual pulse/RR likhen.
-          New APK aane par Android me bhi same screen chalegi.
+          Android live face measure needs a new APK (camera module cannot come by OTA).
+          Use web app (Chrome) now, or enter manual pulse/RR in patient Vitals.
         </Text>
       ) : (
         <>
-          <View style={{ alignSelf: "center", width: 260, height: 200, borderRadius: 14, overflow: "hidden", backgroundColor: "#111" }}>
+          <View style={{ alignSelf: "center", width: "100%", maxWidth: 320, height: 230, borderRadius: 14, overflow: "hidden", backgroundColor: "#1a1a1a" }}>
             {React.createElement("video" as any, {
               ref: videoRef, autoPlay: true, muted: true, playsInline: true,
-              style: { width: 260, height: 200, objectFit: "cover", transform: "scaleX(-1)" },
+              style: { width: "100%", height: "100%", objectFit: "cover", transform: "scaleX(-1)" },
             })}
             <View pointerEvents="none" style={{
-              position: "absolute", left: 65, top: 15, width: 130, height: 170,
+              position: "absolute", left: "50%", marginLeft: -65, top: 20, width: 130, height: 190,
               borderWidth: 2, borderColor: running ? "#35d07f" : "#ffffff", borderRadius: 70,
             }} />
           </View>
           <Text style={{ fontSize: 12, textAlign: "center", color: colors.muted }}>
-            Face oval guide me centre, light face par, phone/face still, baat nahi — {MEASURE_SECONDS} seconds.
+            Centre face in oval, light on face, keep still, do not talk — {MEASURE_SECONDS} seconds.
           </Text>
           <Pressable testID="face-vitals-consent" onPress={() => setConsent((v) => !v)}
             style={{ flexDirection: "row", gap: 8, alignItems: "center" }}>
             <Text style={{ fontSize: 16 }}>{consent ? "☑" : "☐"}</Text>
             <Text style={{ flex: 1, fontSize: 12, color: colors.onSurface }}>
-              Patient consent: camera sirf measure ke liye, face save nahi hoga.
+              Patient consent: camera for measure only, face not saved.
             </Text>
           </Pressable>
           <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap" }}>
             {!running
-              ? btn(result ? "Repeat measure" : "Start 45s measure", start, !consent, "face-vitals-start")
-              : btn(`Measuring… ${left}s — Cancel`, () => { stop(); setError("Measure cancel. Result nahi banaya."); }, false, "face-vitals-cancel")}
+              ? btn(result ? "Repeat measure" : "Start 20s measure", start, !consent, "face-vitals-start")
+              : btn(`Measuring… ${left}s — Cancel`, () => { stop(); setError("Measure cancelled. No result made."); }, false, "face-vitals-cancel")}
             {btn("Close", () => { stop(); onClose(); })}
           </View>
         </>
@@ -247,11 +245,11 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
             Pulse estimate: {result.pulse}/min (range {result.pulseRange?.[0]}–{result.pulseRange?.[1]})
           </Text>
           <Text style={{ fontSize: 13, color: colors.onSurface }}>
-            {result.breathing ? `Breathing estimate: ${result.breathing}/min (range ${result.breathingRange?.[0]}–${result.breathingRange?.[1]})` : "Breathing: clear nahi — manual count karen."}
+            {result.breathing ? `Breathing estimate: ${result.breathing}/min (range ${result.breathingRange?.[0]}–${result.breathingRange?.[1]})` : "Breathing: not clear — count manually."}
           </Text>
           <Text style={{ fontSize: 12, color: colors.muted }}>
-            Quality {result.quality}/100 · confidence {result.confidence} · {result.seconds}s · 3 windows median.
-            Manual pulse se compare karen; farq zyada ho to manual/monitor value use karen.
+            Quality {result.quality}/100 · confidence {result.confidence} · {result.seconds}s · windows median.
+            Compare with manual pulse; if very different, use manual/monitor value.
           </Text>
           {result.expression.map((e, i) => <Text key={i} style={{ fontSize: 12, color: colors.onSurface }}>{e}</Text>)}
           {(() => {
@@ -264,19 +262,19 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
                 <Text style={{ fontSize: 12, fontWeight: "700", color: colors.onSurface }}>
                   BP estimate only — confirm with cuff, do not treat from this.
                 </Text>
-                <View style={{ flexDirection: "row", gap: 6 }}>
+                <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap" }}>
                   <TextInput value={cuffSys} onChangeText={setCuffSys} keyboardType="numeric" placeholder="Cuff sys"
-                    placeholderTextColor={colors.muted} style={{ flex: 1, borderWidth: 1, borderColor: colors.border, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8, fontSize: 13, color: colors.onSurface }} />
+                    placeholderTextColor={colors.muted} style={{ flex: 1, flexBasis: "30%", minWidth: 88, borderWidth: 1, borderColor: colors.border, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8, fontSize: 13, color: colors.onSurface }} />
                   <TextInput value={cuffDia} onChangeText={setCuffDia} keyboardType="numeric" placeholder="Cuff dia"
-                    placeholderTextColor={colors.muted} style={{ flex: 1, borderWidth: 1, borderColor: colors.border, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8, fontSize: 13, color: colors.onSurface }} />
+                    placeholderTextColor={colors.muted} style={{ flex: 1, flexBasis: "30%", minWidth: 88, borderWidth: 1, borderColor: colors.border, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8, fontSize: 13, color: colors.onSurface }} />
                   <TextInput value={cuffMins} onChangeText={setCuffMins} keyboardType="numeric" placeholder="Mins ago"
-                    placeholderTextColor={colors.muted} style={{ flex: 1, borderWidth: 1, borderColor: colors.border, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8, fontSize: 13, color: colors.onSurface }} />
+                    placeholderTextColor={colors.muted} style={{ flex: 1, flexBasis: "30%", minWidth: 88, borderWidth: 1, borderColor: colors.border, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8, fontSize: 13, color: colors.onSurface }} />
                   <TextInput value={cuffPulse} onChangeText={setCuffPulse} keyboardType="numeric" placeholder="Pulse then"
-                    placeholderTextColor={colors.muted} style={{ flex: 1, borderWidth: 1, borderColor: colors.border, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8, fontSize: 13, color: colors.onSurface }} />
+                    placeholderTextColor={colors.muted} style={{ flex: 1, flexBasis: "30%", minWidth: 88, borderWidth: 1, borderColor: colors.border, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8, fontSize: 13, color: colors.onSurface }} />
                 </View>
                 <Text style={{ fontSize: 12, color: colors.onSurface }}>
                   {bp.ok
-                    ? `BP trend range: ${bp.sysRange?.[0]}–${bp.sysRange?.[1]} / ${bp.diaRange?.[0]}–${bp.diaRange?.[1]} mmHg · confidence ${bp.confidence}. Cuff se confirm lazmi.`
+                    ? `BP trend range: ${bp.sysRange?.[0]}–${bp.sysRange?.[1]} / ${bp.diaRange?.[0]}–${bp.diaRange?.[1]} mmHg · confidence ${bp.confidence}. Confirm with cuff.`
                     : bp.reason}
                 </Text>
               </View>
@@ -285,31 +283,31 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
           <View style={{ flexDirection: "row", gap: 6 }}>
             <TextInput value={manualPulse} onChangeText={setManualPulse} keyboardType="numeric"
               placeholder="Manual pulse (compare)" placeholderTextColor={colors.muted}
-              style={{ flex: 1, borderWidth: 1, borderColor: colors.border, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8, fontSize: 13, color: colors.onSurface }} />
+              style={{ flex: 1, flexBasis: "30%", minWidth: 88, borderWidth: 1, borderColor: colors.border, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8, fontSize: 13, color: colors.onSurface }} />
             {manualDiff !== null && (
               <Text style={{ alignSelf: "center", fontSize: 12, color: colors.onSurface }}>
-                Farq: {manualDiff}/min{manualDiff > 10 ? " — manual value use karen" : ""}
+                Difference: {manualDiff}/min{manualDiff > 10 ? " — use manual value" : ""}
               </Text>
             )}
           </View>
           {selectedPatient ? (
             <>
               <Text style={{ fontSize: 12, color: colors.muted }}>
-                Save to: {selectedPatient.name} (MR {selectedPatient.mrNo}) — values edit kar sakte hain.
+                Save to: {selectedPatient.name} (MR {selectedPatient.mrNo}) — you can edit values.
               </Text>
               <View style={{ flexDirection: "row", gap: 6 }}>
                 <TextInput value={pulseEdit} onChangeText={setPulseEdit} keyboardType="numeric" placeholder="Pulse"
                   placeholderTextColor={colors.muted}
-                  style={{ flex: 1, borderWidth: 1, borderColor: colors.border, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8, fontSize: 13, color: colors.onSurface }} />
+                  style={{ flex: 1, flexBasis: "30%", minWidth: 88, borderWidth: 1, borderColor: colors.border, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8, fontSize: 13, color: colors.onSurface }} />
                 <TextInput value={rrEdit} onChangeText={setRrEdit} keyboardType="numeric" placeholder="Breathing /min"
                   placeholderTextColor={colors.muted}
-                  style={{ flex: 1, borderWidth: 1, borderColor: colors.border, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8, fontSize: 13, color: colors.onSurface }} />
+                  style={{ flex: 1, flexBasis: "30%", minWidth: 88, borderWidth: 1, borderColor: colors.border, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8, fontSize: 13, color: colors.onSurface }} />
               </View>
               <Pressable testID="face-vitals-confirm" onPress={() => setConfirm((v) => !v)}
                 style={{ flexDirection: "row", gap: 8, alignItems: "center" }}>
                 <Text style={{ fontSize: 16 }}>{confirm ? "☑" : "☐"}</Text>
                 <Text style={{ flex: 1, fontSize: 12, color: colors.onSurface }}>
-                  Doctor confirm: value check ki, source “face estimate” save ho.
+                  Doctor confirm: value checked, save with source “face estimate”.
                 </Text>
               </Pressable>
               {saved
@@ -318,7 +316,7 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
             </>
           ) : (
             <Text style={{ fontSize: 12, color: colors.muted }}>
-              Save ke liye pehle AI me patient Find karke select karen, phir repeat measure.
+              To save, first Find/select patient in AI, then repeat measure.
             </Text>
           )}
         </View>

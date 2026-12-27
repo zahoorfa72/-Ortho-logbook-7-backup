@@ -10,6 +10,7 @@ import {
   ScrollView, Share, Text, TextInput, View,
 } from "react-native";
 import Ionicons from "@react-native-vector-icons/ionicons";
+import { LinearGradient } from "expo-linear-gradient";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useAuth } from "@/src/auth/AuthContext";
 import { HoldVoiceMic } from "@/src/components/hold-voice-mic";
@@ -147,7 +148,7 @@ export function OrthoAssistant({ visible, onClose }: { visible: boolean; onClose
     if (selected && /summary|sumary/.test(q)) { say("ai", patientSummary(selected.patient, selected.extras)); return; }
     if (selected && /missing|check/.test(q)) { say("ai", missingCheck(selected.patient, selected.extras)); return; }
     if (selected && /draft/.test(q)) { setDraft(operationNoteDraft(selected.patient)); say("ai", "Draft below — review/edit. Not saved."); return; }
-    if (/face vitals|live vitals|face pulse/.test(q)) { setShowFace(true); say("ai", "Live face vitals open. Consent tick, face guide me, 45s still."); return; }
+    if (/face vitals|live vitals|face pulse/.test(q)) { setShowFace(true); say("ai", "Live face vitals open. Tick consent, face in guide, keep still 20s."); return; }
     if (isWhoAmI(command)) { say("ai", answerWhoAmI(user)); return; }
     const intent = dataIntent(command);
     if (intent) { void answerData(intent); return; }
@@ -260,7 +261,15 @@ export function OrthoAssistant({ visible, onClose }: { visible: boolean; onClose
             {selected ? chip("Draft", () => ask("draft")) : null}
             {selected ? chip("Missing", () => ask("missing check")) : null}
             {chip("Dose calc", () => setShowDose((v) => !v))}
-            {chip("Live face vitals", () => setShowFace((v) => !v))}
+            <Pressable testID="ortho-assistant-face-vitals" onPress={() => setShowFace((v) => !v)}
+              style={{ borderRadius: 999, overflow: "hidden", shadowColor: "#0f766e", shadowOpacity: 0.35, shadowRadius: 6, elevation: 3 }}>
+              <LinearGradient colors={["#0f766e", "#14b8a6", "#f59e0b"]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }}
+                style={{ flexDirection: "row", alignItems: "center", gap: 5, paddingHorizontal: 13, paddingVertical: 8 }}>
+                <Ionicons name="heart" size={14} color="#ffffff" />
+                <Text style={{ color: "#ffffff", fontSize: 12, fontWeight: "800" }}>Live face vitals</Text>
+                <Ionicons name="pulse" size={14} color="#ffffff" />
+              </LinearGradient>
+            </Pressable>
           </View>
           {showDose && (
             <View style={{ marginTop: 8, gap: 6 }}>

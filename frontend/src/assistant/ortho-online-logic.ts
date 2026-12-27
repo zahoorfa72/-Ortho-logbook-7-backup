@@ -169,6 +169,15 @@ async function fetchJson(fetchFn: FetchFn, url: string, timeoutMs = 9000): Promi
     throw new OnlineError("offline", String(e?.message || e));
   } finally { if (timer) clearTimeout(timer); }
 }
+// 1.6.97: one retry on transient source/offline failure (slow LTE).
+async function fetchJsonRetry(fetchFn: FetchFn, url: string, timeoutMs = 7000): Promise<any> {
+  try { return await fetchJson(fetchFn, url, timeoutMs); }
+  catch (e: any) {
+    if (e?.code === "notfound") throw e;
+    await new Promise((r) => setTimeout(r, 600));
+    return fetchJson(fetchFn, url, timeoutMs);
+  }
+}
 const firstText = (v: any) => Array.isArray(v) ? clean(v.join(" ")) : clean(v);
 function sentences(text: string): string[] {
   return clean(text).split(/(?<=[.!?])\s+(?=[A-Z0-9(])/).map(clean).filter((s) => s.length > 12);
@@ -257,7 +266,7 @@ export async function fetchCommonsImage(term: string, fetchFn: FetchFn = fetch a
   const url = "https://commons.wikimedia.org/w/api.php?action=query&format=json&formatversion=2&origin=*"
     + "&generator=search&gsrnamespace=6&gsrlimit=10&gsrsearch=" + encodeURIComponent(q)
     + "&prop=imageinfo&iiprop=url%7Cmime%7Cextmetadata&iiurlwidth=640";
-  const data = await fetchJson(fetchFn, url, 8000);
+  const data = await fetchJsonRetry(fetchFn, url, 7000);
   const pages: any[] = data?.query?.pages || [];
   const words = term.toLowerCase().split(/\s+/).filter((w) => w.length > 3);
   const scored = pages.map((p) => {
@@ -282,21 +291,47 @@ export async function fetchCommonsImage(term: string, fetchFn: FetchFn = fetch a
 }
 export async function fetchTopic(intent: OnlineIntent, fetchFn: FetchFn = fetch as any): Promise<OnlineAnswer> {
   const term = intent.term;
-  const search = await fetchJson(fetchFn,
-    "https://en.wikipedia.org/w/api.php?action=opensearch&limit=3&namespace=0&format=json&origin=*&search=" + encodeURIComponent(term));
-  const titles: string[] = search?.[1] || [];
-  if (!titles.length) throw new OnlineError("notfound", "topic not found");
-  const words = term.toLowerCase().split(/\s+/).filter((w) => w.length > 3);
-  const title = titles.slice().sort((a, b) =>
-    words.filter((w) => b.toLowerCase().includes(w)).length - words.filter((w) => a.toLowerCase().includes(w)).length)[0];
-  const [sum, img] = await Promise.all([
-    fetchJson(fetchFn, "https://en.wikipedia.org/api/rest_v1/page/summary/" + encodeURIComponent(String(title).replace(/ /g, "_"))),
-    fetchCommonsImage(term, fetchFn).catch(() => null),
-  ]);
+  // 1.6.97: picture + text in PARALLEL (was sequential: slow LTE timed
+  // out on text first, picture fallback never tried -> "source busy").
+  const imgP = fetchCommonsImage(term, fetchFn).catch(() => null);
+  const summaryUrl = (t: string) =>
+    "https://en.wikipedia.org/api/rest_v1/page/summary/" + encodeURIComponent(t.replace(/ /g, "_"));
+  const guesses = [titleCase(term)];
+  if (/femur fracture/.test(term)) guesses.push("Femoral fracture");
+  if (/tibia fracture/.test(term)) guesses.push("Tibial fracture");
+  const direct = guesses.map((g) => fetchJsonRetry(fetchFn, summaryUrl(g), 7000));
+  const viaSearch = (async () => {
+    const search = await fetchJsonRetry(fetchFn,
+      "https://en.wikipedia.org/w/api.php?action=opensearch&limit=3&namespace=0&format=json&origin=*&search=" + encodeURIComponent(term), 7000);
+    const titles: string[] = search?.[1] || [];
+    if (!titles.length) throw new OnlineError("notfound", "topic not found");
+    const words = term.toLowerCase().split(/\s+/).filter((w) => w.length > 3);
+    const title = titles.slice().sort((a, b) =>
+      words.filter((w) => b.toLowerCase().includes(w)).length - words.filter((w) => a.toLowerCase().includes(w)).length)[0];
+    return fetchJsonRetry(fetchFn, summaryUrl(String(title)), 7000);
+  })();
+  let sum: any;
+  try {
+    sum = await Promise.any([...direct, viaSearch]);
+  } catch (e: any) {
+    // Picture-only fallback: user asked picture, text source slow.
+    const img = await imgP;
+    if (img && intent.wantsPicture) {
+      return {
+        text: titleCase(term) + " picture below.\nDoctor final — check source before treatment.",
+        sourceName: "Wikimedia Commons", sourceUrl: img.imageSourceUrl,
+        fetchedAt: new Date().toISOString().slice(0, 10), ...img,
+      };
+    }
+    const errs = e?.errors || [e];
+    throw errs.find((x: any) => x?.code === "offline") || errs.find((x: any) => x?.code === "source") || errs[0];
+  }
+  const img = await imgP;
+  const title = clean(sum?.title) || titleCase(term);
   const extract = clean(sum?.extract);
   if (!extract) throw new OnlineError("notfound", "topic not found");
   const ss = sentences(extract);
-  const lines = [`${clean(sum?.title) || title}${sum?.description ? " — " + clean(sum.description) : ""}`,
+  const lines = [`${title}${sum?.description ? " — " + clean(sum.description) : ""}`,
     "What: " + clip(ss.slice(0, 2).join(" ") || extract, 420)];
   if (ss.length > 2) lines.push("More: " + clip(ss.slice(2, 4).join(" "), 340));
   if (intent.kind === "implant") lines.push("Check parts/size + fixation plan in source + company guide. Doctor final.");
@@ -304,13 +339,13 @@ export async function fetchTopic(intent: OnlineIntent, fetchFn: FetchFn = fetch 
   else lines.push("Doctor final — check full source before treatment.");
   const ans: OnlineAnswer = {
     text: lines.join("\n"), sourceName: "Wikipedia",
-    sourceUrl: clean(sum?.content_urls?.desktop?.page) || "https://en.wikipedia.org/wiki/" + encodeURIComponent(String(title).replace(/ /g, "_")),
+    sourceUrl: clean(sum?.content_urls?.desktop?.page) || "https://en.wikipedia.org/wiki/" + encodeURIComponent(title.replace(/ /g, "_")),
     fetchedAt: new Date().toISOString().slice(0, 10),
   };
   const thumb = clean(sum?.thumbnail?.source);
   if (img) Object.assign(ans, img);
   else if (/^https:\/\/upload\.wikimedia\.org\//.test(thumb)) {
-    ans.imageUrl = thumb; ans.imageCaption = clean(sum?.title) || title; ans.imageSourceUrl = ans.sourceUrl;
+    ans.imageUrl = thumb; ans.imageCaption = title; ans.imageSourceUrl = ans.sourceUrl;
   }
   if (intent.kind === "picture" && !ans.imageUrl)
     ans.text += "\nPicture not found in Wikimedia for this. Text above is from source.";

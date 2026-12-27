@@ -9,7 +9,7 @@ const m=await import("../frontend/src/assistant/ortho-online-logic.ts");
 const logic=await import("../frontend/src/assistant/ortho-assistant-logic.ts");
 const fv=await import("../frontend/src/assistant/face-vitals-logic.ts");
 
-test("version 1.6.96",()=>assert.equal(app.version,"1.6.96"));
+test("version 1.6.97",()=>assert.equal(app.version,"1.6.97"));
 test("exact screenshot: Who iam in this app -> local who am i",()=>{
   assert.equal(logic.isWhoAmI("Who iam in this app"),true);
   const a=logic.answerWhoAmI({name:"Zahoor",role:"admin",designation:"HOD"});
@@ -98,8 +98,8 @@ test("face vitals in AI, consent, confirm save, no storage, honest limits",()=>{
   assert.match(face,/face-vitals-consent/);
   assert.match(face,/face-vitals-confirm/);
   assert.match(face,/FACE_VITALS_SOURCE/);
-  assert.match(face,/BP, SpO2, temperature face se nahi/);
-  assert.match(face,/new APK chahiye/);
+  assert.match(face,/Cannot measure BP, SpO2, temperature from face/);
+  assert.match(face,/needs a new APK/);
   assert.doesNotMatch(face,/AsyncStorage|localStorage|upload|INSERT INTO/i);
   assert.doesNotMatch(face,/110%|medical-grade accurate/i);
 });
@@ -121,5 +121,5 @@ test("accurate BP: manual cuff + bluetooth 0x1810 parse, android honest",()=>{
   assert.match(face,/Accurate BP options/);
   assert.match(face,/Source: cuff \(doctor measured/);
   assert.match(face,/0x1810/); assert.match(face,/0x2a35/);
-  assert.match(face,/BLE module new APK/);
+  assert.match(face,/Android BLE needs a new APK/);
 });
