@@ -8,7 +8,7 @@ const note=read("frontend/src/components/VoiceNoteButton.tsx");
 const pill=await import("../frontend/src/assistant/ai-pill-suggest-logic.ts");
 const voice=await import("../frontend/src/assistant/voice-autocorrect-logic.ts");
 
-test("version 1.7.3",()=>{ assert.equal(app.version,"1.7.4"); assert.equal(app.runtimeVersion,"1.7.4"); });
+test("version 1.7.3",()=>{ assert.equal(app.version,"1.7.5"); assert.equal(app.runtimeVersion,"1.7.5"); });
 
 test("AI pill grows after 2h, bubble 4s, not every open, tap opens",()=>{
   assert.equal(pill.shouldShowAiSuggestion(null,Date.now()),true); // 1.7.4 first open shows once;
