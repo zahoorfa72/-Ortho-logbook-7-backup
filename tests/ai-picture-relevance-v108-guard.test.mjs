@@ -6,7 +6,7 @@ const online=read("frontend/src/assistant/ortho-online-logic.ts");
 const m=await import("../frontend/src/assistant/ortho-online-logic.ts");
 
 test("version 1.7.1, combined APK native intact, no search engine",()=>{
-  assert.equal(app.version,"1.7.2"); assert.equal(app.runtimeVersion,"1.7.2");
+  assert.equal(app.version,"1.7.3"); assert.equal(app.runtimeVersion,"1.7.3");
   assert.ok(fs.existsSync("frontend/modules/ortho-face-vitals"));
   assert.ok(fs.existsSync("frontend/modules/ortho-ble-cuff"));
   assert.doesNotMatch(online,/googleapis|bing\.com|duckduckgo|customsearch/i);

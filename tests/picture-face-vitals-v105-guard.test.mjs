@@ -8,7 +8,7 @@ const face=read("frontend/src/components/face-vitals.tsx");
 const m=await import("../frontend/src/assistant/ortho-online-logic.ts");
 const fv=await import("../frontend/src/assistant/face-vitals-logic.ts");
 
-test("version 1.7.0",()=>{assert.equal(app.version,"1.7.2");assert.equal(app.runtimeVersion,"1.7.2");});
+test("version 1.7.0",()=>{assert.equal(app.version,"1.7.3");assert.equal(app.runtimeVersion,"1.7.3");});
 
 test("exact: Femur Fracture picture, slow text source -> picture fallback parallel",async()=>{
   const order=[];
