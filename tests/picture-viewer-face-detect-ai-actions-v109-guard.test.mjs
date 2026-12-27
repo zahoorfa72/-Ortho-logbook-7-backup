@@ -10,7 +10,7 @@ const logic=await import("../frontend/src/assistant/face-vitals-logic.ts");
 const actions=await import("../frontend/src/assistant/ai-actions-logic.ts");
 
 test("version 1.7.1 runtime, combined APK native intact",()=>{
-  assert.equal(app.version,"1.7.1"); assert.equal(app.runtimeVersion,"1.7.1");
+  assert.equal(app.version,"1.7.2"); assert.equal(app.runtimeVersion,"1.7.2");
   assert.ok(fs.existsSync("frontend/modules/ortho-face-vitals"));
   assert.ok(fs.existsSync("frontend/modules/ortho-ble-cuff"));
 });
@@ -73,7 +73,7 @@ test("live UI: detection feedback, countdown, quality meter, waveform, expressio
 
 test("AI actions exact: pending notes + change name, Roman Urdu, routes",()=>{
   const p=actions.resolveAiAction("pending notes kholo","doctor");
-  assert.equal(p.allowed,true); assert.equal(p.action.id,"pending-notes"); assert.equal(p.action.inAi,"pending-popup");
+  assert.equal(p.allowed,true); assert.equal(p.action.id,"pending-notes"); assert.equal(p.action.inAi,"notes");
   const n=actions.resolveAiAction("naam change karna hai","staff");
   assert.equal(n.allowed,true); assert.equal(n.action.id,"change-name");
   assert.equal(n.action.route,"/settings?focus=profile");

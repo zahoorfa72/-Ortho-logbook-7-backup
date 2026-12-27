@@ -4,16 +4,16 @@
 export type AiAction = {
   id: string; label: string; steps: string;
   route?: string; // expo-router path
-  inAi?: "face" | "dose" | "pending-popup";
+  inAi?: "face" | "dose" | "pending-popup" | "notes";
   adminOnly?: boolean; doctorOrAdmin?: boolean;
   guide: string; // banner shown on destination screen
 };
 export type AiActionResult = { action: AiAction; allowed: boolean; refusal?: string };
 
 export const AI_ACTIONS: AiAction[] = [
-  { id: "pending-notes", label: "Open pending notes", inAi: "pending-popup", doctorOrAdmin: true,
-    steps: "Pending notes popup opens here: write note in popup (no patient file), Save → next patient auto. Skip / Do later / Shift if needed.",
-    guide: "Pending notes: write in popup, Save → next." },
+  { id: "pending-notes", label: "Complete notes in AI", inAi: "notes", doctorOrAdmin: true,
+    steps: "Complete notes here in AI, small steps: 1 patient + help details, 2 your short words/voice, 3 check AI draft, Save → next patient 1/5 → 2/5. Skip / Do later / Shift. Never auto-saved.",
+    guide: "Complete notes in AI: short words → draft → Save." },
   { id: "pending-mail", label: "Open Dept Alerts (mail setup)", route: "/department?section=Alerts", adminOnly: true,
     steps: "Dept → Alerts → Pending notes setup: choose days, time (PKT), start after undone days, patients/email. Manual send + sent/failed status also there.",
     guide: "Dept → Alerts: Pending notes setup / mail days+time." },
@@ -68,10 +68,27 @@ export const AI_ACTIONS: AiAction[] = [
   { id: "dose-calc", label: "Open dose calc", inAi: "dose",
     steps: "Dose calc here in AI: medicine + weight kg (+ age / syrup mg/ml / tablet mg) → Calculate. Doctor checks.",
     guide: "Dose calc in AI." },
+  ...([
+    ["ward-round", "Today Ward Round", "Dept → Rounds & Lists → Today Ward Round: admitted list, tick Seen today."],
+    ["ot-list", "OT List Tomorrow", "Dept → Rounds & Lists → OT List Tomorrow: tomorrow operations in order."],
+    ["discharge-checklist", "Discharge Ready Checklist", "Dept → Rounds & Lists → Discharge Ready Checklist: tick all before DC."],
+    ["stock-low", "Implant / Stock Low Alert", "Dept → Rounds & Lists → Implant / Stock Low Alert: at/below minimum."],
+    ["followup-due", "Follow-up Due List", "Dept → Rounds & Lists → Follow-up Due List: overdue first."],
+    ["critical-lab", "Critical Lab Alert", "Dept → Rounds & Lists → Critical Lab Alert: abnormal results."],
+    ["doctor-report", "Doctor Work Report", "Dept → Rounds & Lists → Doctor Work Report: notes/operations/visits per doctor."],
+    ["timeline", "Patient Timeline Print", "Dept → Rounds & Lists → Patient Timeline Print: search patient, Print/PDF."],
+    ["bed-board", "Bed / Ward Board", "Dept → Rounds & Lists → Bed / Ward Board: ward-wise beds + free QR."],
+    ["handover", "Handover Note", "Dept → Rounds & Lists → Handover Note: Make draft, edit, Save."],
+  ] as const).map(([id, label, steps]) => ({
+    id: `feature-${id}`, label: `Open ${label}`,
+    route: `/department?section=Rounds%20%26%20Lists&feature=${id}`,
+    steps, guide: `👉 ${label}`,
+  })),
 ];
 
 const PATTERNS: [string, RegExp][] = [
   ["pending-mail", /\b(pending|undone).*(mail|email|setup|setting|alert setup)|mail setup|email setup|pending notes setup/],
+  ["pending-notes", /complete.*(patient|patients|pending)?.*notes?|notes? complete|pending notes? (complete|karo|kar do)/],
   ["pending-notes", /\bpending\b.*\b(note|notes|popup|kholo|open|dikhao|show)\b|\b(note|notes)\b.*\bpending\b|pending note|undone note|mera note|my pending/],
   ["change-name", /\b(change|badlo|badal|edit|update)\b.*\b(name|naam)\b|\b(name|naam)\b.*\b(change|badlo|badal)\b|profile.*(name|naam)|naam change/],
   ["change-password", /\b(password|pasword|passwrod)\b.*\b(change|badlo|badal|reset|new)\b|\b(change|badlo)\b.*\bpassword\b|password badlo/],
@@ -89,6 +106,16 @@ const PATTERNS: [string, RegExp][] = [
   ["report-problem", /\breport\b.*\b(problem|bug|issue)\b|problem report/],
   ["face-vitals", /\bface vitals\b|live vitals|face pulse/],
   ["dose-calc", /\bdose calc|dosage calc|dose calculator\b/],
+  ["feature-ward-round", /ward round|round list|aaj ka round/],
+  ["feature-ot-list", /ot list|operation list|tomorrow.*(operation|ot)|kal.*operation/],
+  ["feature-discharge-checklist", /discharge (ready|checklist)|dc checklist|discharge checklist/],
+  ["feature-stock-low", /implant.*(low|stock)|stock low alert|low implant/],
+  ["feature-followup-due", /follow ?up (due|list)|due follow/],
+  ["feature-critical-lab", /critical lab|abnormal lab|lab alert/],
+  ["feature-doctor-report", /doctor (work )?report|work report/],
+  ["feature-timeline", /timeline (print|pdf)|patient timeline/],
+  ["feature-bed-board", /bed board|ward board|beds? (free|khali)/],
+  ["feature-handover", /handover|hand over|shift note/],
   ["department", /\b(department|dept|ward board|admitted list)\b.*\b(open|kholo)?\b/],
 ];
 
@@ -96,7 +123,7 @@ export function resolveAiAction(raw: string, role?: string): AiActionResult | nu
   const q = " " + String(raw || "").toLowerCase().replace(/[^a-z0-9 ]+/g, " ").replace(/\s+/g, " ").trim() + " ";
   // Never hijack medical/picture questions.
   if (/\b(pictures?|images?|xray|x ray|dose of|mg|tablet|syrup|fracture|implant|operation note draft)\b/.test(q)
-      && !/\b(kholo|open|change|badlo|setup|setting)\b/.test(q)) return null;
+      && !/\b(kholo|open|change|badlo|setup|setting|low|alert|list|round|handover|timeline|checklist|report)\b/.test(q)) return null;
   for (const [id, re] of PATTERNS) {
     if (!re.test(q)) continue;
     // Bare "update/backup/notifications" alone is a help question, not

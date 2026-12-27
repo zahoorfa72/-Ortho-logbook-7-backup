@@ -46,8 +46,10 @@ import {
   hasNativeMobileBar, mobileBarPermissionStatus, requestMobileBarPermission,
 } from "@/src/utils/operation-note-bar";
 import { refreshOrthoCloudSync } from "@/src/utils/sync/supabase-local-sync";
+import { DeptFeatures } from "@/src/components/dept-features";
+import { FEATURES } from "@/src/department/dept-features-logic";
 
-const SECTIONS = ["Dashboard", "Admitted", "DC Patients", "Ward Board", "QR Codes", "Alerts", "Reviews", "Operations", "Tasks"] as const;
+const SECTIONS = ["Dashboard", "Admitted", "DC Patients", "Ward Board", "QR Codes", "Alerts", "Reviews", "Operations", "Tasks", "Rounds & Lists"] as const;
 type Section = (typeof SECTIONS)[number];
 
 const PREF_LABELS: { key: NotificationCategory; label: string; sub: string }[] = [
@@ -70,6 +72,8 @@ export default function DepartmentScreen() {
   const searchParams = useLocalSearchParams();
   const shortcutParam = String(searchParams.shortcut || "");
   const sectionParam = String(searchParams.section || "");
+  const featureParam = String(searchParams.feature || "");
+  const [featureKey, setFeatureKey] = useState("ward-round");
   const shortcutHandledRef = useRef("");
   useEffect(() => {
     if (!shortcutParam || shortcutHandledRef.current === shortcutParam) return;
@@ -82,7 +86,8 @@ export default function DepartmentScreen() {
   }, [shortcutParam]);
   useEffect(() => {
     if ((SECTIONS as readonly string[]).includes(sectionParam)) setSection(sectionParam as Section);
-  }, [sectionParam]);
+    if (featureParam) { setFeatureKey(featureParam); setSection("Rounds & Lists"); }
+  }, [sectionParam, featureParam]);
   const [sideMenuOpen, setSideMenuOpen] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const [search, setSearch] = useState("");
@@ -317,6 +322,9 @@ export default function DepartmentScreen() {
         { heading: "Work", label: "Reviews", icon: "fitness-outline", badge: data.pendingReviews.length || undefined, active: section === "Reviews", onPress: () => setSection("Reviews") },
         { heading: "Work", label: "Operations", icon: "pulse-outline", active: section === "Operations", onPress: () => setSection("Operations") },
         { heading: "Work", label: "Tasks", icon: "checkbox-outline", badge: data.tasks.length || undefined, active: section === "Tasks", onPress: () => setSection("Tasks") },
+        ...FEATURES.map((f) => ({ heading: "Rounds & Lists", label: f.label, icon: f.icon,
+          active: section === "Rounds & Lists" && featureKey === f.id,
+          onPress: () => { setFeatureKey(f.id); setSection("Rounds & Lists"); } })),
       ]} />
       {section !== "Dashboard" && (
         <View style={styles.sectionHead}>
@@ -754,6 +762,11 @@ Review requests from patient file. Selected doctor replies there.
               ))}
             </View>
           </>
+        )}
+
+        {section === "Rounds & Lists" && (
+          <DeptFeatures key={featureKey} user={deptUser} initial={featureKey}
+            onOpenPatient={(id) => openPatientFile(id)} />
         )}
 
         {section === "Operations" && (
