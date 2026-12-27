@@ -33,6 +33,8 @@ const FIX: Record<string, string> = {
   plz: "please", ur: "your", u: "you", wat: "what", wht: "what",
   hw: "how", wrk: "work", wrks: "works", opn: "open", iam: "i am",
   whoami: "who am i", mera: "my", naam: "name", kaun: "who", hun: "am",
+  kitne: "how many", kitna: "how many", kitni: "how many", docter: "doctor",
+  doctr: "doctor", doctrs: "doctors", drs: "doctors", mareezon: "patients",
 };
 export function normalizeQuery(raw: string): string {
   return clean(raw).toLowerCase().replace(/[^a-z0-9\s]/g, " ")
@@ -61,9 +63,9 @@ export const HELP_TOPICS: Topic[] = [
   { id: "purpose", keys: ["purpose","what is this app","why app","app for","use of app","about app"], title: "Purpose",
     steps: ["Ortho Logbook is the digital orthopaedic department: patient records, operation notes, admitted file, QR/DC, inventory, Drive backup.", "Doctors get pending notes by specialty; admin sees department work. Web + Android, same data."] },
   { id: "capabilities", keys: ["what can you do","help me","help","your work","you do","options"], title: "I can help",
-    steps: ["Ask how to use any option — pending notes, Google, backup, notifications, QR, settings.", "Search patient name/MR for summary, operation draft, missing check.", "Medicine/dose/condition/operation/implant + pictures online with source. Doctor final decision."] },
+    steps: ["App help, patient summary/draft, pending notes.", "Medicine/dose/implant + pictures online."] },
   { id: "pending", keys: ["pending","popup","undone","note due","my notes","pending count","how many pending","notes"], title: "Pending notes",
-    steps: ["Open app — popup shows your specialty patients 1/5, 2/5. Write note in popup; help details are not saved in note.", "Small Save at top → next patient auto. Skip / Do later / Shift as needed.", "Minimize keeps drafts. + Tab = another patient, ✕ closes tab."] },
+    steps: ["Popup on open: write note → Save → next. Skip / Later / Shift."] },
   { id: "note", keys: ["operation note","write note","note page","save note","pen","type","handwriting","write"], title: "Write a note",
     steps: ["Open patient — note page on top, Operation Note default. Tap line, type (default) or pen.", "Small Save at top, above keyboard. New page only with +.", "Procedure done, no operation note = red badge. Image alone does not clear it."] },
   { id: "google", keys: ["google","connect","disconnect","renew","account"], title: "Google",
@@ -118,7 +120,6 @@ export function answerWhoAmI(user?: AssistantUser | null): string {
     : role === "doctor"
       ? "Doctor can write notes, admit/discharge and do pending notes for your specialty."
       : "Staff can help with records and view work as allowed by admin.");
-  lines.push("This answer is from this device only — not sent online.");
   return lines.join("\n");
 }
 export function answerHelpDetailed(query: string, role?: string, lastTopic?: string): AssistantAnswer {
@@ -129,7 +130,7 @@ export function answerHelpDetailed(query: string, role?: string, lastTopic?: str
   if (/\b(thanks|thank|great|good|ok thanks)\b/.test(q))
     return { text: "Welcome! Anything else?", chips: DEFAULT_CHIPS, topic: lastTopic || "" };
   if (/\b(who are you|your name)\b/.test(q))
-    return { text: "I am Ortho AI — offline helper inside this app. I explain options and simplify patient work; doctor decides.", chips: DEFAULT_CHIPS, topic: "capabilities" };
+    return { text: "I am Ortho AI — app helper + medical search.", chips: DEFAULT_CHIPS, topic: "capabilities" };
   if (/^(more|and then|then|phir|aur|next|continue)\b/.test(q) && lastTopic) {
     const t = HELP_TOPICS.find((x) => x.id === lastTopic);
     if (t) return { text: "More — " + t.title + ":\n" + t.steps.join("\n"), chips: DEFAULT_CHIPS, topic: t.id };
@@ -152,6 +153,65 @@ export function answerHelpDetailed(query: string, role?: string, lastTopic?: str
 export function answerHelp(query: string, role?: string, lastTopic?: string): string {
   return answerHelpDetailed(query, role, lastTopic).text;
 }
+
+// 1.7.6 local counts: "How much dr. in app" / kitne doctor hain /
+// how many users/patients/staff/pending -> answered from THIS
+// device data only, never online/medical search.
+export type CountKind = "doctors" | "users" | "staff" | "patients" | "pending" | "admitted" | "all";
+export function countIntent(query: string): CountKind | null {
+  const raw = clean(query).toLowerCase();
+  const q = " " + normalizeQuery(query) + " ";
+  const asksCount = /\b(how many|how much|kitne|kitna|count|total|number of)\b/.test(raw + q)
+    || /\b(dr|doctor|doctors|user|users|staff|patient|patients|pending|admitted)\b.*\b(in app|in this app|app me|app mein|total)\b/.test(raw);
+  if (!asksCount) return null;
+  if (/\b(pending|undone)\b/.test(q)) return "pending";
+  if (/\b(admitted|admission|ward)\b/.test(q)) return "admitted";
+  if (/\b(dr|doctor|doctors)\b/.test(raw + q)) return "doctors";
+  if (/\bstaff\b/.test(q)) return "staff";
+  if (/\b(patient|patients|mareez)\b/.test(raw + q)) return "patients";
+  if (/\b(user|users|member|members|account|accounts)\b/.test(q)) return "users";
+  if (/\b(app|total|all)\b/.test(q)) return "all";
+  return null;
+}
+export type AppCounts = {
+  doctors: number; doctorNames?: string[]; staff: number; admins: number;
+  users: number; patients: number; admitted: number; pending: number;
+};
+export function formatCounts(kind: CountKind, c: AppCounts): string {
+  const names = (c.doctorNames || []).filter(Boolean).slice(0, 12);
+  if (kind === "doctors")
+    return `Doctors in app: ${c.doctors}` + (names.length ? `\n${names.join(", ")}` : "")
+      + `\nStaff: ${c.staff} · Admin: ${c.admins} · Total users: ${c.users}`;
+  if (kind === "staff") return `Staff in app: ${c.staff}\nDoctors: ${c.doctors} · Total users: ${c.users}`;
+  if (kind === "users") return `Users in app: ${c.users}\nDoctors: ${c.doctors} · Staff: ${c.staff} · Admin: ${c.admins}`;
+  if (kind === "patients") return `Patients in app: ${c.patients}\nAdmitted: ${c.admitted} · Pending notes: ${c.pending}`;
+  if (kind === "admitted") return `Admitted: ${c.admitted}\nPatients: ${c.patients} · Pending notes: ${c.pending}`;
+  if (kind === "pending") return c.pending ? `Pending operation notes: ${c.pending}` : "No operation notes pending ✓";
+  return `Doctors: ${c.doctors} · Staff: ${c.staff} · Users: ${c.users}\nPatients: ${c.patients} · Admitted: ${c.admitted} · Pending: ${c.pending}`;
+}
+
+
+// 1.7.6 bare name/MR/number ("M.ismail", "2121") = local patient
+// search first, NEVER online. Medical/app words are excluded.
+const NOT_NAME = /\b(fracture|pain|dose|dosage|medicine|tablet|syrup|injection|implant|plate|screw|nail|operation|surgery|picture|pictures|image|images|xray|pending|notes|note|google|backup|notification|settings|stock|inventory|patient|summary|draft|missing|help|purpose|today|ward|round|discharge|admit|google|email|update|theme|password|profile|qr|bone|joint|knee|hip|femur|tibia|shoulder|ankle|wrist|elbow|spine|infection|fever|swelling|cast|splint|vitamins?|calcium)\b/;
+export function barePatientQuery(raw: string): string | null {
+  const q = clean(raw);
+  if (!q || q.length > 40) return null;
+  if (/^\d{2,}$/.test(q)) return q; // bare MR number, e.g. 2121
+  if (/^(mr|m\.r\.?|opd)[\s#-]*\d+$/i.test(q)) return q.replace(/^(mr|m\.r\.?|opd)[\s#-]*/i, "");
+  const words = q.toLowerCase().replace(/[^a-z\s.]/g, " ").split(/[\s.]+/).filter(Boolean);
+  if (!words.length || words.length > 3) return null;
+  if (NOT_NAME.test(words.join(" "))) return null;
+  if (/^(hi|hello|salam|hey|thanks|ok|yes|no|more|next)$/.test(words.join(" "))) return null;
+  // Name-like: letters only, at least one word of 3+ letters
+  // (initials allowed: "M.ismail" -> m + ismail).
+  if (!words.some((w) => w.length >= 3)) return null;
+  return q;
+}
+export function isNotesAsk(raw: string): boolean {
+  return /^(notes?|pending notes?|mera notes?|my notes?)$/i.test(clean(raw));
+}
+
 /** Data intent the sheet answers from local DB (lite/cached queries). */
 export function dataIntent(query: string): "pending" | "today" | "stock" | null {
   const q = normalizeQuery(query);
@@ -193,6 +253,6 @@ export function missingCheck(p: AssistantPatient, x: AssistantExtras = {}): stri
   if (clean(p.procedure) && !x.operationNoteDone) missing.push("Operation note pending");
   if (x.discharged && !clean(x.dischargeMedicines)) missing.push("Discharge medicines");
   if (x.discharged && !clean(x.followUpDate)) missing.push("Follow-up date");
-  if (!missing.length) return `${p.name} (MR ${orDash(p.mrNo)}): nothing missing. Doctor final check.`;
+  if (!missing.length) return `${p.name} (MR ${orDash(p.mrNo)}): nothing missing ✓`;
   return `${p.name} (MR ${orDash(p.mrNo)}) missing:\n` + missing.map((m) => "• " + m).join("\n");
 }

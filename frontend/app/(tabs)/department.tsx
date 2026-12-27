@@ -1065,14 +1065,14 @@ Specialty: {mine ? specialtyLabel(mine.specialty) : "—"} · popup 1/{settings.
       ))}
       <Text style={styles.cardTitle}>Mobile notification bar</Text>
       <Text style={styles.help}>
-        Undone operation note alert in phone notification bar at{" "}
+        Bar alert at{" "}
         {settings.mobileBarHour1 > 12 ? `${settings.mobileBarHour1 - 12}pm` : `${settings.mobileBarHour1}am`} and{" "}
         {settings.mobileBarHour2 > 12 ? `${settings.mobileBarHour2 - 12}pm` : `${settings.mobileBarHour2}am`} Pakistan time.
         Permission: {barPermission || "checking"}.
         {Platform.OS !== "web" && !hasNativeMobileBar()
           ? " This phone needs the new APK installed over the old app for notification-bar alerts."
           : ""}
-        {Platform.OS === "web" ? " Web alert fires while tab/shortcut is open." : ""}
+        {Platform.OS === "web" ? " Web: tab open." : ""}
       </Text>
       <PrimaryButton testID="mobile-bar-permission" variant="secondary"
         title="Allow notification bar alerts"

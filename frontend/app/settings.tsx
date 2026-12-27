@@ -210,7 +210,7 @@ export default function SettingsScreen() {
         </Text>
         <Text style={styles.rowSub}>
           {updatePhase === "restart-failed"
-            ? "Update downloaded. Tap to close the app, then open it again to apply the update."
+            ? "Update ready — close + reopen app."
             : "Update check/download failed. Tap to try again."}
         </Text>
       </View>
@@ -230,7 +230,7 @@ export default function SettingsScreen() {
       <View style={{ flex: 1 }}>
         <Text style={styles.rowLabel}>Check for updates</Text>
         <Text style={styles.rowSub}>
-          {updateStatus || `${currentVersionLabel()} · only changes download, no whole new app`}
+          {updateStatus || `${currentVersionLabel()}`}
         </Text>
       </View>
       <Ionicons name="chevron-forward" size={20} color={colors.muted} />
@@ -245,8 +245,7 @@ export default function SettingsScreen() {
       <View style={{ flex: 1 }}>
         <Text style={styles.rowLabel}>Automatic updates</Text>
         <Text style={styles.rowSub}>
-          Check for updates automatically when the app opens. Only the changes
-          download; native changes still need a new APK.
+          On app open.
         </Text>
       </View>
       <Switch
