@@ -7,7 +7,7 @@ const comp=read("frontend/src/components/ortho-assistant.tsx");
 const layout=read("frontend/src/full-layout.tsx");
 const logic=await import("../frontend/src/assistant/ortho-assistant-logic.ts");
 
-test("version 1.6.93",()=>assert.equal(app.version,"1.6.96"));
+test("version 1.6.93",()=>assert.equal(app.version,"1.6.97"));
 
 test("exact screenshot question answers purpose",()=>{
   const a=logic.answerHelp("What the purpose of this ap");
