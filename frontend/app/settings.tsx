@@ -1,7 +1,7 @@
 import { RouteErrorBoundary } from "@/src/components/error-boundary";
 export const ErrorBoundary = RouteErrorBoundary;
-import { router } from "expo-router";
-import { useEffect, useState } from "react";
+import { router, useLocalSearchParams } from "expo-router";
+import { useEffect, useRef, useState } from "react";
 import { DeviceEventEmitter, Pressable, ScrollView, Text, View, Switch } from "react-native";
 import { Field } from "@/src/components/Field";
 import { PrimaryButton } from "@/src/components/PrimaryButton";
@@ -37,6 +37,27 @@ export default function SettingsScreen() {
   const insets = useSafeAreaInsets();
   const { user, changePassword, updateProfile } = useAuth();
   const toast = useToast();
+  // 1.7.1 AI Open now: /settings?focus=profile|password|appearance|update
+  const focusParam = String(useLocalSearchParams().focus || "");
+  const scrollRef = useRef<ScrollView>(null);
+  useEffect(() => {
+    if (!focusParam) return;
+    const y = focusParam === "profile" ? 0 : focusParam === "appearance" ? 430
+      : focusParam === "update" ? 760 : focusParam === "password" ? 1150 : 0;
+    const t = setTimeout(() => scrollRef.current?.scrollTo({ y, animated: true }), 450);
+    return () => clearTimeout(t);
+  }, [focusParam]);
+  const focusBanner = focusParam ? (
+    <View testID="settings-ai-focus" style={{ backgroundColor: colors.brandPrimary, borderRadius: 12, padding: 12, marginBottom: spacing.md }}>
+      <Text style={{ color: colors.onBrandPrimary, fontSize: 13, fontWeight: "800" }}>
+        {focusParam === "profile" ? "👉 Profile setup below: change Full name → Save profile."
+          : focusParam === "password" ? "👉 Change password below: existing + new + confirm."
+          : focusParam === "appearance" ? "👉 Appearance below: Auto / Light / Dark."
+          : focusParam === "update" ? "👉 Check for updates below."
+          : "👉 Settings option below."}
+      </Text>
+    </View>
+  ) : null;
   const [pinSet, setPinSet] = useState(false);
   const [labOcrEnabled, setLabOcrEnabled] = useState(false);
   const [labWarningsEnabled, setLabWarningsEnabled] = useState(true);
@@ -312,7 +333,8 @@ export default function SettingsScreen() {
           <Text style={styles.headerTitle}>Settings</Text>
           <View style={styles.headerBtn} />
         </View>
-        <ScrollView contentContainerStyle={{ padding: spacing.lg, paddingBottom: insets.bottom + spacing.xxl }}>
+        <ScrollView ref={scrollRef} contentContainerStyle={{ padding: spacing.lg, paddingBottom: insets.bottom + spacing.xxl }}>
+          {focusBanner}
           <Text style={[styles.rowSub, { marginBottom: spacing.md }]}>
             {user?.name || "User"} · {user?.role === "doctor" ? "Doctor" : "Staff"} settings for this phone
           </Text>
@@ -359,7 +381,8 @@ export default function SettingsScreen() {
         <Text style={styles.headerTitle}>Settings</Text>
         <View style={styles.headerBtn} />
       </View>
-      <ScrollView contentContainerStyle={{ padding: spacing.lg, paddingBottom: insets.bottom + spacing.xxl }}>
+      <ScrollView ref={scrollRef} contentContainerStyle={{ padding: spacing.lg, paddingBottom: insets.bottom + spacing.xxl }}>
+        {focusBanner}
         {profileCard}
         {appearanceCard}
         <View style={[styles.row, { marginBottom: spacing.md }]}>

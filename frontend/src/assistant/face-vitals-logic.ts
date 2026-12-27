@@ -7,6 +7,8 @@
 export type FaceSample = {
   t: number; green: number; brightness: number; motion: number;
   eyeDark: number; mouthDark: number; browDark: number;
+  // 1.7.1 live detection (optional; old samples/native still valid)
+  faceCx?: number; faceCy?: number; faceW?: number; faceH?: number; skinRatio?: number;
 };
 export type FaceResult = {
   ok: boolean; reason?: string;
@@ -208,4 +210,98 @@ export function parseBpMeasurement(view: { getUint8: (i: number) => number; getU
   if ((flags & 0x04) && view.byteLength >= offset + 2) pulse = parseSFloat(view.getUint16(offset, true));
   if (!(sys >= 40 && sys <= 300 && dia >= 20 && dia <= 200)) return null;
   return { sys: Math.round(sys), dia: Math.round(dia), map: Math.round(map), pulse: pulse ? Math.round(pulse) : undefined };
+}
+
+// ---- 1.7.1 live detection feedback (before + during measure) ----
+// Pure, guard-tested. Input comes from web canvas skin-centroid /
+// FaceDetector box, or Android CameraX native skin-centroid fields.
+// No face image is ever stored; only these numbers live in memory.
+export type FaceDetectionState =
+  | "no-face" | "too-far" | "too-close" | "move-left" | "move-right"
+  | "move-up" | "move-down" | "low-light" | "bright-light" | "moving" | "good";
+export type FaceFrameInput = {
+  brightness: number; motion: number;
+  // Normalised face box centre/size (0..1) when a face/skin blob is seen.
+  faceCx?: number; faceCy?: number; faceW?: number; faceH?: number;
+  skinRatio?: number; // skin-like pixels inside oval 0..1
+};
+export type FaceDetection = {
+  state: FaceDetectionState; message: string; quality: number;
+  faceFound: boolean; good: boolean;
+  light: "low" | "good" | "bright"; still: boolean;
+};
+export const FACE_GOOD_HOLD_MS = 2000; // good quality this long -> countdown
+export function detectFaceFrame(f: FaceFrameInput): FaceDetection {
+  const light = f.brightness < 45 ? "low" : f.brightness > 228 ? "bright" : "good";
+  const still = f.motion <= 8;
+  const hasBox = typeof f.faceCx === "number" && typeof f.faceW === "number" && (f.faceW || 0) > 0.03;
+  const skin = f.skinRatio ?? 0;
+  const faceFound = hasBox || skin >= 0.18;
+  const base = { faceFound, light, still } as const;
+  if (f.brightness < 28) return { ...base, faceFound: false, state: "no-face", good: false, quality: 5,
+    message: "Face not found — camera black. Allow camera, face in oval, good light." };
+  if (!faceFound) return { ...base, state: "no-face", good: false, quality: 15,
+    message: "Face not found — centre your face in the oval." };
+  if (light === "low") return { ...base, state: "low-light", good: false, quality: 30,
+    message: "Light low — face towards light." };
+  if (light === "bright") return { ...base, state: "bright-light", good: false, quality: 35,
+    message: "Light too strong — light from side, not behind." };
+  const w = f.faceW ?? 0.45;
+  if (w < 0.24) return { ...base, state: "too-far", good: false, quality: 40,
+    message: "Too far — move phone closer, face fill oval." };
+  if (w > 0.82) return { ...base, state: "too-close", good: false, quality: 40,
+    message: "Too close — move phone a little back." };
+  const cx = f.faceCx ?? 0.5, cy = f.faceCy ?? 0.45;
+  // Preview is mirrored: face left of centre on screen = move right.
+  if (cx < 0.38) return { ...base, state: "move-right", good: false, quality: 55, message: "Move face right — centre in oval." };
+  if (cx > 0.62) return { ...base, state: "move-left", good: false, quality: 55, message: "Move face left — centre in oval." };
+  if (cy < 0.30) return { ...base, state: "move-down", good: false, quality: 55, message: "Move face down — centre in oval." };
+  if (cy > 0.62) return { ...base, state: "move-up", good: false, quality: 55, message: "Move face up — centre in oval." };
+  if (!still) return { ...base, state: "moving", good: false, quality: 50,
+    message: "Movement — keep face and phone still." };
+  const centrePenalty = Math.round((Math.abs(cx - 0.5) + Math.abs(cy - 0.45)) * 60);
+  const sizePenalty = w < 0.34 || w > 0.68 ? 10 : 0;
+  const quality = Math.max(70, Math.min(95, 95 - centrePenalty - sizePenalty - Math.round(f.motion)));
+  return { ...base, state: "good", good: true, quality,
+    message: "Face found ✓ Good — keep still…" };
+}
+// Auto-start: good continuously for FACE_GOOD_HOLD_MS -> countdown.
+export function countdownReady(goodSinceMs: number | null, nowMs: number): boolean {
+  return goodSinceMs !== null && nowMs - goodSinceMs >= FACE_GOOD_HOLD_MS;
+}
+// Live pulse waveform points 0..1 from recent green samples (detrended).
+export function pulseWaveform(samples: FaceSample[], points = 42): number[] {
+  const recent = samples.slice(-160);
+  if (recent.length < 8) return Array.from({ length: points }, () => 0.5);
+  const green = recent.map((s) => s.green);
+  const x = detrend(green, Math.max(3, Math.round(green.length / 12)));
+  const max = Math.max(0.001, ...x.map((v) => Math.abs(v)));
+  const out: number[] = [];
+  for (let i = 0; i < points; i++) {
+    const v = x[Math.floor((i / points) * x.length)] || 0;
+    out.push(Math.max(0, Math.min(1, 0.5 + (v / max) * 0.48)));
+  }
+  return out;
+}
+// Heart-beat indicator: latest detrended green near a local peak.
+export function heartbeatNow(samples: FaceSample[]): boolean {
+  const w = pulseWaveform(samples.slice(-60), 30);
+  return w[w.length - 1] > 0.78;
+}
+// Live expression from one frame vs running baseline (observation only).
+export function liveExpression(s: { eyeDark: number; mouthDark: number; browDark: number },
+  base?: { eyeDark: number; mouthDark: number; browDark: number } | null): string {
+  const eyes = base && s.eyeDark > base.eyeDark + 0.05 ? "Eyes: blink/closed" : "Eyes: open";
+  const mouth = s.mouthDark > 0.16 ? "Mouth: open" : "Mouth: closed";
+  const brow = s.browDark > 0.14 ? "Brow: frown/shadow" : "Brow: relaxed";
+  return `${eyes} · ${mouth} · ${brow}`;
+}
+// Early finish: enough seconds + strong estimate -> finish before 20s.
+// Never past hard max 30s; low quality never early-finishes.
+export function earlyFinishResult(samples: FaceSample[]): FaceResult | null {
+  if (samples.length < 2) return null;
+  const seconds = (samples[samples.length - 1].t - samples[0].t) / 1000;
+  if (seconds < 16 || seconds > FACE_MAX_SECONDS) return null;
+  const r = estimateFaceVitals(samples);
+  return r.ok && r.quality >= 82 ? r : null;
 }

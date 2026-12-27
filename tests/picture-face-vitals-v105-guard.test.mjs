@@ -8,7 +8,7 @@ const face=read("frontend/src/components/face-vitals.tsx");
 const m=await import("../frontend/src/assistant/ortho-online-logic.ts");
 const fv=await import("../frontend/src/assistant/face-vitals-logic.ts");
 
-test("version 1.7.0",()=>{assert.equal(app.version,"1.7.0");assert.equal(app.runtimeVersion,"1.7.0");});
+test("version 1.7.0",()=>{assert.equal(app.version,"1.7.1");assert.equal(app.runtimeVersion,"1.7.1");});
 
 test("exact: Femur Fracture picture, slow text source -> picture fallback parallel",async()=>{
   const order=[];
@@ -71,7 +71,7 @@ test("black camera frames refuse, no number",()=>{
 
 test("duration: 20s default, hard max 30",()=>{
   assert.equal(fv.FACE_MEASURE_SECONDS,20); assert.equal(fv.FACE_MAX_SECONDS,30);
-  assert.match(face,/FACE_MEASURE_SECONDS/); assert.match(face,/Start 20s measure/);
+  assert.match(face,/FACE_MEASURE_SECONDS/); assert.match(face,/Start live detection/);
   assert.doesNotMatch(face,/45s|45 seconds|MEASURE_SECONDS = 45/);
   const long=fv.estimateFaceVitals(mk(72,69,10));
   assert.ok(long.seconds<=30,"capped "+long.seconds);

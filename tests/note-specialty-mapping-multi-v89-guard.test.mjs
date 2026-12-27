@@ -48,6 +48,6 @@ test("wiring: multi-select chips in Dept setup, version", () => {
   assert.match(dept, /pending-notes-map-\$\{t\.key\}-\$\{sp\.key\}/);
   assert.match(dept, /Keep at least one specialty for this note/);
   const popup = read("frontend/src/components/pending-notes-popup.tsx");
-  assert.match(popup, /settings\.mapping\[item\.noteType\][^\n]*\.some/);
-  assert.equal(app.version, "1.7.0");
+  assert.match(popup, /settingsSafe\.mapping\[item\.noteType\][^\n]*\.some/);
+  assert.equal(app.version, "1.7.1");
 });

@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { useFonts, loadAsync as loadFontAsync } from "expo-font";
 import { Stack } from "expo-router";
-import { Appearance, AppState, InteractionManager, Keyboard, KeyboardAvoidingView, LogBox, Platform, Pressable, StatusBar, Text, View } from "react-native";
+import { Appearance, AppState, DeviceEventEmitter, InteractionManager, Keyboard, KeyboardAvoidingView, LogBox, Platform, Pressable, StatusBar, Text, View } from "react-native";
 import { LinearGradient } from "expo-linear-gradient";
 import Ionicons from "@react-native-vector-icons/ionicons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -185,6 +185,39 @@ function DeferredPendingNotesPopup() {
     return () => { live = false; };
   }, []);
   return Comp ? <Comp /> : null;
+}
+
+
+// 1.7.1 AI guide banner: after AI "Open now", destination screen shows
+// exact next step on top (dismiss / auto-hide). Local event only.
+function AiGuideBanner() {
+  const insets = useSafeAreaInsets();
+  const [guide, setGuide] = useState<{ title: string; steps: string } | null>(null);
+  useEffect(() => {
+    let t: any = null;
+    const sub = DeviceEventEmitter.addListener("ortho_ai_guide", (g: any) => {
+      if (!g?.steps) return;
+      setGuide({ title: String(g.title || "AI guide"), steps: String(g.steps) });
+      if (t) clearTimeout(t);
+      t = setTimeout(() => setGuide(null), 14000);
+    });
+    return () => { sub.remove(); if (t) clearTimeout(t); };
+  }, []);
+  if (!guide) return null;
+  return (
+    <View testID="ai-guide-banner" style={{ position: "absolute", left: 12, right: 12, top: insets.top + 10, zIndex: 1001, elevation: 14,
+      backgroundColor: "#0f766e", borderRadius: 14, paddingHorizontal: 14, paddingVertical: 11, flexDirection: "row", gap: 10, alignItems: "center",
+      shadowColor: "#000", shadowOpacity: 0.25, shadowRadius: 8 }}>
+      <Ionicons name="sparkles" size={18} color="#ffffff" />
+      <View style={{ flex: 1 }}>
+        <Text style={{ color: "#ffffff", fontSize: 13, fontWeight: "900" }}>{guide.title}</Text>
+        <Text style={{ color: "#ffffff", fontSize: 12, lineHeight: 17 }}>{guide.steps}</Text>
+      </View>
+      <Pressable testID="ai-guide-close" onPress={() => setGuide(null)} style={{ padding: 6 }}>
+        <Ionicons name="close" size={20} color="#ffffff" />
+      </Pressable>
+    </View>
+  );
 }
 
 // Ortho AI assistant (1.6.91): small tap icon only. Assistant code
@@ -480,6 +513,7 @@ export default function RootLayout({ onBootStage, progressive }: { onBootStage?:
       </KeyboardAvoidingView>
       <StatusOverlay />
       <OrthoAssistantLauncher />
+      <AiGuideBanner />
       <WebAlertHost />
     </>
   );

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { BackHandler, Image, Modal, PanResponder, Platform, Pressable, Text, View, useWindowDimensions } from "react-native";
+import { ActivityIndicator, BackHandler, Image, Modal, PanResponder, Platform, Pressable, Text, View, useWindowDimensions } from "react-native";
 import Ionicons from "@react-native-vector-icons/ionicons";
 import { clampPan, clampZoom, doubleTapZoom, dragPan, isDoubleTap, pinchScale, swipeDirection, zoomBy } from "@/src/utils/image-zoom";
 
@@ -19,13 +19,20 @@ export type ZoomableImageAction = {
  * phone. PanResponder needs no worklets and cannot be stolen by a
  * ScrollView/Pressable because the surface captures every touch.
  */
-export function ZoomableImageViewer({ images, index, onIndex, onClose, actions }: {
+export function ZoomableImageViewer({ images, index, onIndex, onClose, actions, captions, sourceName, onSource }: {
   images: string[]; index: number | null;
   onIndex: (i: number) => void; onClose: () => void;
   actions?: ZoomableImageAction[];
+  // 1.7.1 AI pictures: caption + source shown IN APP; external link
+  // only from the separate small Source button (onSource), never tap.
+  captions?: string[]; sourceName?: string;
+  onSource?: (uri: string, index: number) => void;
 }) {
   const { width, height } = useWindowDimensions();
   const [scale, setScale] = useState(1);
+  const [imgLoading, setImgLoading] = useState(true);
+  const [imgError, setImgError] = useState(false);
+  const [retryKey, setRetryKey] = useState(0);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const gesture = useRef<{ mode: string; startScale: number; startDist: number; startPan: { x: number; y: number }; startX: number; startY: number; startAt: number } | null>(null);
   const lastTapAt = useRef(0);
@@ -67,7 +74,7 @@ export function ZoomableImageViewer({ images, index, onIndex, onClose, actions }
   const setZoomPan = (s: number, p2: { x: number; y: number }) => { scaleRef.current = s; panRef.current = p2; setScale(s); setPan(p2); };
   const reset = () => setZoomPan(1, { x: 0, y: 0 });
   // Opening a different image (thumbnail tap) always starts unzoomed.
-  useEffect(() => { reset(); lastTapAt.current = 0; }, [current, visible]);
+  useEffect(() => { reset(); lastTapAt.current = 0; setImgLoading(true); setImgError(false); }, [current, visible, retryKey]);
   const go = (dir: "prev" | "next") => {
     const cur = currentRef.current;
     const next = dir === "next" ? Math.min(imagesRef.current.length - 1, cur + 1) : Math.max(0, cur - 1);
@@ -140,14 +147,44 @@ export function ZoomableImageViewer({ images, index, onIndex, onClose, actions }
       <View style={{ flex: 1, backgroundColor: "rgba(0,0,0,0.96)" }} testID="zoomable-image-viewer">
         <View style={{ flex: 1, overflow: "hidden" }} testID="image-zoom-surface" {...responder.panHandlers}>
           <Image
+            key={images[current] + ":" + retryKey}
             source={{ uri: images[current] }}
-            style={{ width, height: height - 150, transform: [{ translateX: pan.x }, { translateY: pan.y }, { scale }] }}
+            style={{ width, height: height - 210, transform: [{ translateX: pan.x }, { translateY: pan.y }, { scale }] }}
             resizeMode="contain"
+            onLoadStart={() => { setImgLoading(true); setImgError(false); }}
+            onLoadEnd={() => setImgLoading(false)}
+            onError={() => { setImgLoading(false); setImgError(true); }}
           />
+          {imgLoading && !imgError && (
+            <View pointerEvents="none" style={{ position: "absolute", left: 0, right: 0, top: "40%", alignItems: "center" }}>
+              <ActivityIndicator size="large" color="#ffffff" testID="image-viewer-loading" />
+              <Text style={{ color: "#fff", marginTop: 8 }}>Loading picture…</Text>
+            </View>
+          )}
         </View>
+        {!!captions?.[current] && (
+          <Text testID="image-viewer-caption" style={{ color: "#fff", textAlign: "center", paddingHorizontal: 18, paddingTop: 6, fontSize: 13 }} numberOfLines={3}>
+            {captions[current]}{sourceName ? ` · ${sourceName}` : ""}
+          </Text>
+        )}
+        {imgError && (
+          <View style={{ alignItems: "center", paddingVertical: 4 }}>
+            <Text style={{ color: "#fff" }}>Picture could not load. Check internet.</Text>
+            <Pressable testID="image-viewer-retry" onPress={() => setRetryKey((k) => k + 1)}
+              style={{ marginTop: 6, paddingHorizontal: 16, paddingVertical: 8, borderRadius: 999, backgroundColor: "#0f766e" }}>
+              <Text style={{ color: "#fff", fontWeight: "700" }}>Retry</Text>
+            </Pressable>
+          </View>
+        )}
         <Text style={{ color: "#fff", textAlign: "center", paddingVertical: 6 }}>
-          Image {current + 1} of {images.length} · {Math.round(scale * 100)}% — pinch to zoom, drag to move, double-tap reset
+          Image {current + 1} of {images.length} · {Math.round(scale * 100)}% — pinch to zoom, drag to move, double-tap reset{images.length > 1 ? ", swipe for next" : ""}
         </Text>
+        {!!onSource && (
+          <Pressable testID="image-viewer-source" onPress={() => onSource(images[current], current)}
+            style={{ alignSelf: "center", marginBottom: 8, paddingHorizontal: 14, paddingVertical: 7, borderRadius: 999, borderWidth: 1, borderColor: "rgba(255,255,255,0.4)" }}>
+            <Text style={{ color: "#fff", fontSize: 12, fontWeight: "700" }}>Source{sourceName ? `: ${sourceName}` : ""} ↗</Text>
+          </Pressable>
+        )}
         {!!actions?.length && (
           <View style={{ flexDirection: "row", justifyContent: "center", flexWrap: "wrap", gap: 8, paddingHorizontal: 16, paddingBottom: 10 }}>
             {actions.map((a) => (

@@ -6,8 +6,8 @@ const online=read("frontend/src/assistant/ortho-online-logic.ts");
 const comp=read("frontend/src/components/ortho-assistant.tsx");
 const m=await import("../frontend/src/assistant/ortho-online-logic.ts");
 
-test("version 1.7.0, combined APK native intact",()=>{
-  assert.equal(app.version,"1.7.0"); assert.equal(app.runtimeVersion,"1.7.0");
+test("version 1.7.1, combined APK native intact",()=>{
+  assert.equal(app.version,"1.7.1"); assert.equal(app.runtimeVersion,"1.7.1");
   assert.ok(fs.existsSync("frontend/modules/ortho-face-vitals")||online.length>0);
   assert.doesNotMatch(online,/googleapis|bing\.com|duckduckgo|customsearch/i);
 });
