@@ -12,12 +12,17 @@ export type OnlineIntent = {
   pictureKind?: "xray" | "clinical";
   concentrationMgPerMl?: number; strengthMg?: number;
 };
-export type MedicalPicture = { imageUrl: string; imageCaption: string; imageSourceUrl: string };
+export type PictureType = "X-ray" | "Diagram" | "Implant photo" | "Clinical photo" | "Medical picture";
+export type MedicalPicture = {
+  imageUrl: string; imageCaption: string; imageSourceUrl: string;
+  imageType?: PictureType; imageDetail?: string; // what it shows, parts labelled
+};
+export type MedicalDiagram = { title: string; labels: string[]; note: string };
 export type OnlineAnswer = {
   text: string; sourceName: string; sourceUrl: string; fetchedAt: string;
   imageUrl?: string; imageCaption?: string; imageSourceUrl?: string;
   images?: MedicalPicture[]; sources?: { name: string; url: string }[];
-  pictureFailed?: boolean;
+  pictureFailed?: boolean; diagram?: MedicalDiagram;
 };
 export class OnlineError extends Error {
   code: "offline" | "notfound" | "source";
@@ -357,7 +362,7 @@ export async function fetchMedicine(intent: OnlineIntent, fetchFn: FetchFn = fet
   if (intent.wantsPicture) {
     const imgs = await fetchMedicalPictures(term, fetchFn, [], { pictureKind: intent.pictureKind }).catch(() => [] as MedicalPicture[]);
     if (imgs.length) { ans.images = imgs; Object.assign(ans, imgs[0]); }
-    else ans.pictureFailed = true;
+    else { ans.pictureFailed = true; ans.diagram = diagramFor(term); }
   }
   return ans;
 }
@@ -457,6 +462,74 @@ export function pictureRelevance(term: string, titleText: string,
   return score;
 }
 export const PICTURE_MIN_SCORE = 6;
+
+// 1.7.1 accurate picture details: type label + what it shows with
+// anatomy/implant parts named, so gallery/viewer caption is exact.
+export function pictureType(caption: string, term = ""): PictureType {
+  const c = (caption + " " + term).toLowerCase();
+  if (/diagram|illustration|smart-servier|drawing|schematic/.test(caption.toLowerCase())) return "Diagram";
+  if (/x-?ray|radiograph/.test(c)) return "X-ray";
+  if (/plate|screw|nail|fixator|prosthesis|implant|hardware|arthroplasty/.test(c)
+      && !/fracture/.test(caption.toLowerCase())) return "Implant photo";
+  if (/clinical|open fracture|wound/.test(c)) return "Clinical photo";
+  if (/fracture|bone|joint/.test(c)) return "X-ray";
+  return "Medical picture";
+}
+const PART_LABELS: [RegExp, string][] = [
+  [/femur|femoral|thigh bone/, "femur (thigh bone)"], [/tibia|tibial|shinbone/, "tibia (shin bone)"],
+  [/fibula|fibular/, "fibula"], [/humerus|humeral/, "humerus (arm bone)"],
+  [/radius|radial/, "radius"], [/ulna|ulnar/, "ulna"], [/clavicle/, "clavicle (collar bone)"],
+  [/patella/, "patella (knee cap)"], [/pelvis|pelvic|hip/, "pelvis / hip joint"],
+  [/ankle|malleol/, "ankle joint"], [/knee/, "knee joint"], [/shoulder/, "shoulder joint"],
+  [/wrist|colles/, "wrist"], [/spine|vertebra/, "spine vertebra"],
+  [/condylar screw|dcs/, "condylar screw + side plate (DCS)"],
+  [/hip screw|dhs/, "lag screw + side plate (DHS)"],
+  [/plate/, "plate"], [/screw/, "screws"], [/nail|rod/, "intramedullary nail/rod"],
+  [/fixator|ilizarov/, "external fixator frame + pins"],
+  [/arthroplasty|replacement|prosthesis/, "prosthesis (replacement joint parts)"],
+  [/fracture/, "fracture line / broken bone ends"],
+  [/osteoporosis/, "thin porous bone"], [/osteomyelitis/, "infected bone area"],
+];
+export function pictureDetail(term: string, caption: string): string {
+  const c = (term + " " + caption).toLowerCase();
+  const parts = [...new Set(PART_LABELS.filter(([re]) => re.test(c)).map(([, l]) => l))].slice(0, 4);
+  return parts.length ? "Shows: " + parts.join(", ") : "Shows: " + clip(caption, 80);
+}
+export function enrichPicture(term: string, p: MedicalPicture): MedicalPicture {
+  const type = pictureType(p.imageCaption, term);
+  return { ...p, imageType: type, imageDetail: pictureDetail(term, p.imageCaption),
+    imageCaption: clip(p.imageCaption, 110) };
+}
+// In-app labelled diagram ONLY when no suitable real picture exists.
+// Never a fake X-ray/photo — labelled clearly everywhere it shows.
+export function diagramFor(term: string): MedicalDiagram {
+  const t = clean(normalizeMedicalQuery(term)).toLowerCase();
+  const parts = [...new Set(PART_LABELS.filter(([re]) => re.test(t)).map(([, l]) => l))];
+  const labels = parts.length ? parts : [titleCase(t) || "Bone / joint"];
+  if (/fracture/.test(t) && !labels.some((l) => /fracture/.test(l))) labels.push("fracture line");
+  if (/plate/.test(t) && !labels.some((l) => /plate/.test(l))) labels.push("plate", "screws");
+  return { title: titleCase(t) + " — labelled diagram", labels: labels.slice(0, 5),
+    note: "Diagram — not a real X-ray/photo. For understanding only; doctor confirms with real X-ray." };
+}
+// Structured best answer sections from source sentences (easy English).
+export function structuredSections(kind: string, extract: string): string[] {
+  const ss = sentences(extract);
+  const pick = (re: RegExp, n = 2) => ss.filter((x) => re.test(x)).slice(0, n).join(" ");
+  const lines: string[] = [];
+  const what = clip(ss.slice(0, 2).join(" ") || extract, 400);
+  if (what) lines.push("What: " + what);
+  const cause = pick(/caused by|cause|due to|result of|trauma|fall|injury|infection|wear/i);
+  if (cause && !what.includes(cause.slice(0, 40))) lines.push("Cause: " + clip(cause, 260));
+  const signs = pick(/pain|swelling|symptom|sign|deform|unable|stiffness|fever|tenderness/i);
+  if (signs && !what.includes(signs.slice(0, 40))) lines.push("Signs: " + clip(signs, 260));
+  const treat = pick(/treatment|treated|surgery|surgical|fixation|reduction|cast|splint|physiotherapy|antibiotic|management/i);
+  if (treat) lines.push("Treatment options: " + clip(treat, 300));
+  if (kind === "implant") lines.push("Implant: check parts, size, side (left/right) + fixation plan in source + company guide.");
+  if (kind === "operation") lines.push("Operation: check indication, steps, anaesthesia, risks + post-op plan in full source.");
+  lines.push("⚠ Warning: general info only — check patient, X-ray, allergy/comorbidity. Doctor final decision.");
+  return lines;
+}
+
 function scorePicture(term: string, title: string, opts?: { pictureKind?: "xray" | "clinical" }): number {
   return pictureRelevance(term, title, opts);
 }
@@ -464,7 +537,7 @@ type PicOpts = { pictureKind?: "xray" | "clinical" };
 async function commonsSearch(query: string, fetchFn: FetchFn, term = query, opts?: PicOpts): Promise<MedicalPicture[]> {
   const url = "https://commons.wikimedia.org/w/api.php?action=query&format=json&formatversion=2&origin=*"
     + "&generator=search&gsrnamespace=6&gsrlimit=10&gsrsearch=" + encodeURIComponent(query)
-    + "&prop=imageinfo&iiprop=url%7Cmime%7Cextmetadata&iiurlwidth=640";
+    + "&prop=imageinfo&iiprop=url%7Cmime%7Cextmetadata&iiurlwidth=960";
   const data = await fetchJsonRetry(fetchFn, url, 12000);
   return (data?.query?.pages || []).map((p: any) => {
     const info = p?.imageinfo?.[0] || {};
@@ -486,7 +559,7 @@ async function commonsCategory(term: string, fetchFn: FetchFn, opts?: PicOpts): 
     try {
       const url = "https://commons.wikimedia.org/w/api.php?action=query&format=json&formatversion=2&origin=*"
         + "&generator=categorymembers&gcmtitle=" + encodeURIComponent("Category:" + cat)
-        + "&gcmtype=file&gcmlimit=10&prop=imageinfo&iiprop=url%7Cmime&iiurlwidth=640";
+        + "&gcmtype=file&gcmlimit=10&prop=imageinfo&iiprop=url%7Cmime&iiurlwidth=960";
       const data = await fetchJson(fetchFn, url, 9000);
       for (const p of data?.query?.pages || []) {
         const info = p?.imageinfo?.[0] || {}; const title = clean(p?.title).replace(/^File:/i, "");
@@ -502,7 +575,7 @@ async function wikipediaPageImages(titles: string[], fetchFn: FetchFn, term = ""
   if (!titles.length) return [];
   const url = "https://en.wikipedia.org/w/api.php?action=query&format=json&formatversion=2&origin=*&redirects=1"
     + "&titles=" + encodeURIComponent(titles.slice(0, 6).join("|"))
-    + "&prop=pageimages&piprop=thumbnail%7Coriginal%7Cname&pithumbsize=640";
+    + "&prop=pageimages&piprop=thumbnail%7Coriginal%7Cname&pithumbsize=960";
   const data = await fetchJsonRetry(fetchFn, url, 12000);
   return (data?.query?.pages || []).map((p: any) => {
     const u = stripUtm(p?.thumbnail?.source || p?.original?.source || "");
@@ -544,12 +617,26 @@ export async function fetchMedicalPictures(term: string, fetchFn: FetchFn = fetc
   // search API is busy on slow LTE.
   // Verified curated medical pictures rank first, always.
   all.push(...verifiedPictures(term).map((v, i) => ({ ...v, _s: 30 - i })));
-  const seen = new Set<string>(); const out: MedicalPicture[] = [];
+  // Accuracy ranking: exact term phrase first; asked X-ray -> real
+  // X-ray before diagram; implant -> hardware photo/X-ray first.
+  const termLow = clean(normalizeMedicalQuery(term)).toLowerCase();
+  for (const x of all) {
+    const cap = clean(x.imageCaption).toLowerCase();
+    if (termLow && cap.includes(termLow)) x._s = (x._s || 0) + 8;
+    const ty = pictureType(x.imageCaption, term);
+    if (opts?.pictureKind === "xray") x._s = (x._s || 0) + (ty === "X-ray" ? 6 : ty === "Diagram" ? -4 : 0);
+    if (/plate|screw|nail|implant|fixator/.test(termLow))
+      x._s = (x._s || 0) + (ty === "Implant photo" || ty === "X-ray" ? 4 : ty === "Diagram" ? -2 : 0);
+    if (cap.length < 8) x._s = (x._s || 0) - 3; // vague caption = less accurate
+  }
+  const seen = new Set<string>(); const seenCap = new Set<string>(); const out: MedicalPicture[] = [];
   for (const x of all.sort((a, b) => (b._s || 0) - (a._s || 0))) {
     const key = x.imageUrl.replace(/\/\d+px-/, "/");
     // Fewer correct pictures beat 4 wrong ones: strict threshold.
-    if (seen.has(key) || (x._s ?? 0) < PICTURE_MIN_SCORE) continue;
-    seen.add(key); out.push({ imageUrl: x.imageUrl, imageCaption: x.imageCaption, imageSourceUrl: x.imageSourceUrl });
+    const capKey = clean(x.imageCaption).toLowerCase();
+    if (seen.has(key) || seenCap.has(capKey) || (x._s ?? 0) < PICTURE_MIN_SCORE) continue;
+    seen.add(key); seenCap.add(capKey);
+    out.push(enrichPicture(term, { imageUrl: x.imageUrl, imageCaption: x.imageCaption, imageSourceUrl: x.imageSourceUrl }));
     if (out.length >= 4) break;
   }
   return out;
@@ -585,7 +672,7 @@ async function wikipediaCandidates(intent: OnlineIntent, fetchFn: FetchFn): Prom
   const jobs = queries.slice(0, 6).map(async (q) => {
     const url = "https://en.wikipedia.org/w/api.php?action=query&format=json&formatversion=2&origin=*"
       + "&generator=search&gsrlimit=5&gsrsearch=" + encodeURIComponent(q)
-      + "&prop=extracts%7Cpageimages%7Cdescription&exintro=1&explaintext=1&pithumbsize=640";
+      + "&prop=extracts%7Cpageimages%7Cdescription&exintro=1&explaintext=1&pithumbsize=960";
     const data = await fetchJsonRetry(fetchFn, url, 9000);
     return (data?.query?.pages || []) as any[];
   });
@@ -648,15 +735,10 @@ export async function fetchTopic(intent: OnlineIntent, fetchFn: FetchFn = fetch 
     }
     throw textError || new OnlineError("notfound", "topic not found");
   }
-  const ss = sentences(best.extract);
   const closest = best.score < 12;
   const lines = [`${best.title}${best.description ? " — " + best.description : ""}`];
   if (closest) lines.push(`Closest match for “${term}” from medical sources:`);
-  lines.push("What: " + clip(ss.slice(0, 2).join(" ") || best.extract, 420));
-  if (ss.length > 2) lines.push("More: " + clip(ss.slice(2, 4).join(" "), 340));
-  if (intent.kind === "implant") lines.push("Check parts/size + fixation plan in source + company guide. Doctor final.");
-  else if (intent.kind === "operation") lines.push("Check indication, steps, risks in full source. Doctor final.");
-  else lines.push("Doctor final — check full source before treatment.");
+  lines.push(...structuredSections(intent.kind, best.extract));
   const sources = candidates.slice(0, 3).map((c) => ({ name: "Wikipedia: " + c.title, url: c.url }));
   const ans: OnlineAnswer = {
     text: lines.join("\n"), sourceName: "Wikipedia", sourceUrl: best.url,
@@ -673,7 +755,8 @@ export async function fetchTopic(intent: OnlineIntent, fetchFn: FetchFn = fetch 
   if (imgs.length) { ans.images = imgs; Object.assign(ans, imgs[0]); }
   else if (intent.wantsPicture) {
     ans.pictureFailed = true;
-    ans.text += "\nNo suitable medical picture found. Tap Retry pictures.";
+    ans.diagram = diagramFor(term);
+    ans.text += "\nNo suitable real medical picture found — labelled diagram below (not a real X-ray/photo). Tap Retry pictures.";
   }
   return ans;
 }

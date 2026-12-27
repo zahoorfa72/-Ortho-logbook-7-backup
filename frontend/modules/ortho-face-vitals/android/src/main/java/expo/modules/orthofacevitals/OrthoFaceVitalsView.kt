@@ -114,6 +114,53 @@ class OrthoFaceVitalsView(context: Context, appContext: AppContext) : ExpoView(c
     return doubleArrayOf(green / n, bright / n, dark.toDouble() / n)
   }
 
+
+  // 1.7.1 live detection: skin-blob centroid/size/oval coverage in
+  // portrait-normalised coords. Numbers only — no frame stored/sent.
+  private fun skinBlob(image: ImageProxy): DoubleArray {
+    val w = image.width; val h = image.height
+    val rot = image.imageInfo.rotationDegrees
+    val yPlane = image.planes[0]; val uPlane = image.planes[1]; val vPlane = image.planes[2]
+    var sx = 0.0; var sy = 0.0; var sn = 0
+    var minX = 1.0; var maxX = 0.0; var minY = 1.0; var maxY = 0.0
+    var ovalSkin = 0; var ovalN = 0
+    var ny = 0.04
+    while (ny < 0.97) {
+      var nx = 0.03
+      while (nx < 0.98) {
+        val bx: Double; val by: Double
+        when (rot) {
+          90 -> { bx = ny; by = 1.0 - nx }
+          180 -> { bx = 1.0 - nx; by = 1.0 - ny }
+          270 -> { bx = 1.0 - ny; by = nx }
+          else -> { bx = nx; by = ny }
+        }
+        val px = (bx * (w - 1)).toInt().coerceIn(0, w - 1)
+        val py = (by * (h - 1)).toInt().coerceIn(0, h - 1)
+        val yv = (yPlane.buffer.get(py * yPlane.rowStride + px * yPlane.pixelStride).toInt() and 0xFF).toDouble()
+        val ux = (px / 2).coerceIn(0, w / 2 - 1); val uy = (py / 2).coerceIn(0, h / 2 - 1)
+        val uv = (uPlane.buffer.get(uy * uPlane.rowStride + ux * uPlane.pixelStride).toInt() and 0xFF) - 128.0
+        val vv = (vPlane.buffer.get(uy * vPlane.rowStride + ux * vPlane.pixelStride).toInt() and 0xFF) - 128.0
+        val r = yv + 1.402 * vv
+        val g = yv - 0.344 * uv - 0.714 * vv
+        val b = yv + 1.772 * uv
+        val skin = r > 60 && r > g && g >= b - 12 && r - b > 18 && r - g > 8 && r < 252
+        val dxo = (nx - 0.5) / 0.21; val dyo = (ny - 0.5) / 0.43
+        if (dxo * dxo + dyo * dyo <= 1.0) { ovalN++; if (skin) ovalSkin++ }
+        if (skin) {
+          sx += nx; sy += ny; sn++
+          if (nx < minX) minX = nx; if (nx > maxX) maxX = nx
+          if (ny < minY) minY = ny; if (ny > maxY) maxY = ny
+        }
+        nx += 0.02
+      }
+      ny += 0.02
+    }
+    if (sn < 25) return doubleArrayOf(-1.0, -1.0, 0.0, 0.0, if (ovalN > 0) ovalSkin.toDouble() / ovalN else 0.0)
+    return doubleArrayOf(sx / sn, sy / sn, maxX - minX, maxY - minY,
+      if (ovalN > 0) ovalSkin.toDouble() / ovalN else 0.0)
+  }
+
   private fun analyse(image: ImageProxy) {
     try {
       val now = System.currentTimeMillis()
@@ -127,6 +174,7 @@ class OrthoFaceVitalsView(context: Context, appContext: AppContext) : ExpoView(c
       val p = prev
       val motion = if (p == null) 0.0 else abs(cur[0] - p[0]) + abs(cur[1] - p[1]) + abs(cur[2] - p[2])
       prev = cur
+      val blob = skinBlob(image)
       post {
         if (running) onSample(mapOf(
           "t" to now.toDouble(),
@@ -135,7 +183,13 @@ class OrthoFaceVitalsView(context: Context, appContext: AppContext) : ExpoView(c
           "motion" to motion,
           "eyeDark" to eyes[2],
           "mouthDark" to mouth[2],
-          "browDark" to brow[2]
+          "browDark" to brow[2],
+          // 1.7.1 detection states for JS live feedback/countdown
+          "faceCx" to if (blob[0] >= 0) blob[0] else -1.0,
+          "faceCy" to if (blob[1] >= 0) blob[1] else -1.0,
+          "faceW" to blob[2],
+          "faceH" to blob[3],
+          "skinRatio" to blob[4]
         ))
       }
     } catch (_: Exception) {

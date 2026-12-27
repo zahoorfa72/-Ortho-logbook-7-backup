@@ -8,7 +8,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Platform, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { useTheme } from "@/src/theme";
-import { estimateBpTrend, estimateFaceVitals, FACE_MAX_SECONDS, FACE_MEASURE_SECONDS, FACE_VITALS_SOURCE, parseBpMeasurement, type FaceResult, type FaceSample } from "@/src/assistant/face-vitals-logic";
+import { countdownReady, detectFaceFrame, earlyFinishResult, estimateBpTrend, estimateFaceVitals, FACE_MAX_SECONDS, FACE_MEASURE_SECONDS, FACE_VITALS_SOURCE, heartbeatNow, liveExpression, parseBpMeasurement, pulseWaveform, type FaceDetection, type FaceResult, type FaceSample } from "@/src/assistant/face-vitals-logic";
 
 const MEASURE_SECONDS = FACE_MEASURE_SECONDS; // 20s, hard max 30s
 // Old-APK safe probes: requireOptionalNativeModule returns null when the
@@ -34,6 +34,13 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
   const { colors } = useTheme();
   const [consent, setConsent] = useState(false);
   const [running, setRunning] = useState(false);
+  // 1.7.1 live detection: detecting -> countdown -> measuring
+  const [phase, setPhase] = useState<"idle" | "detecting" | "countdown" | "measuring">("idle");
+  const [detection, setDetection] = useState<FaceDetection | null>(null);
+  const [countdown, setCountdown] = useState<number | null>(null);
+  const [wave, setWave] = useState<number[]>([]);
+  const [exprLive, setExprLive] = useState("");
+  const [beat, setBeat] = useState(false);
   const [left, setLeft] = useState(MEASURE_SECONDS);
   const [result, setResult] = useState<FaceResult | null>(null);
   const [error, setError] = useState("");
@@ -52,15 +59,89 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
   const androidSamplesRef = useRef<FaceSample[]>([]);
   const androidStartedRef = useRef(0);
   const bleSubRef = useRef<any[]>([]);
+  const phaseRef = useRef(phase); phaseRef.current = phase;
+  const samplesRef = useRef<FaceSample[]>([]);
+  const goodSinceRef = useRef<number | null>(null);
+  const countdownEndRef = useRef(0);
+  const measureStartRef = useRef(0);
+  const baselineRef = useRef<{ eyeDark: number; mouthDark: number; browDark: number } | null>(null);
+  const lastUiRef = useRef(0);
 
   const stop = () => {
     if (timerRef.current) clearInterval(timerRef.current);
     timerRef.current = null;
     try { streamRef.current?.getTracks?.().forEach((t: any) => t.stop()); } catch {}
-    streamRef.current = null; setRunning(false);
+    streamRef.current = null; setRunning(false); setPhase("idle"); setCountdown(null); goodSinceRef.current = null;
   };
   useEffect(() => stop, []);
 
+
+  const finishMeasure = (samples: FaceSample[], early?: FaceResult) => {
+    stop();
+    const r = early || estimateFaceVitals(samples);
+    setResult(r);
+    if (r.ok) { setPulseEdit(String(r.pulse || "")); setRrEdit(String(r.breathing || "")); }
+  };
+  // Shared live pipeline (web canvas + Android native samples).
+  const handleSample = (sample: FaceSample) => {
+    const ph = phaseRef.current;
+    if (ph === "idle") return;
+    const det = detectFaceFrame({
+      brightness: sample.brightness, motion: sample.motion,
+      faceCx: sample.faceCx, faceCy: sample.faceCy, faceW: sample.faceW, faceH: sample.faceH,
+      // Old native build without detection fields: brightness-only fallback
+      skinRatio: sample.skinRatio ?? (sample.faceCx === undefined && sample.brightness >= 45 && sample.brightness <= 228 ? 0.3 : 0),
+    });
+    const now = Date.now();
+    if (now - lastUiRef.current > 150) {
+      lastUiRef.current = now;
+      setDetection(det);
+      if (!baselineRef.current && det.good) baselineRef.current = { eyeDark: sample.eyeDark, mouthDark: sample.mouthDark, browDark: sample.browDark };
+      setExprLive(liveExpression(sample, baselineRef.current));
+      if (ph === "measuring") { setWave(pulseWaveform(samplesRef.current)); setBeat(heartbeatNow(samplesRef.current)); }
+    }
+    if (ph === "detecting") {
+      if (det.good) {
+        if (goodSinceRef.current === null) goodSinceRef.current = now;
+        if (countdownReady(goodSinceRef.current, now)) {
+          setPhase("countdown"); phaseRef.current = "countdown";
+          countdownEndRef.current = now + 3000; setCountdown(3);
+        }
+      } else goodSinceRef.current = null;
+      return;
+    }
+    if (ph === "countdown") {
+      if (!det.good) { // lost face/light/still -> back to detecting, no fake start
+        setPhase("detecting"); phaseRef.current = "detecting";
+        setCountdown(null); goodSinceRef.current = null; return;
+      }
+      const remain = Math.ceil((countdownEndRef.current - now) / 1000);
+      setCountdown(Math.max(1, remain));
+      if (now >= countdownEndRef.current) {
+        samplesRef.current = []; androidSamplesRef.current = [];
+        measureStartRef.current = now; baselineRef.current = null;
+        setPhase("measuring"); phaseRef.current = "measuring";
+        setCountdown(null); setLeft(MEASURE_SECONDS); setRunning(true);
+      }
+      return;
+    }
+    // measuring
+    samplesRef.current.push(sample);
+    const elapsed = (now - measureStartRef.current) / 1000;
+    setLeft(Math.max(0, Math.ceil(MEASURE_SECONDS - elapsed)));
+    if (elapsed >= 16 && Math.floor(elapsed * 2) !== Math.floor((elapsed - 0.06) * 2)) {
+      const early = earlyFinishResult(samplesRef.current);
+      if (early) { finishMeasure(samplesRef.current, early); return; }
+    }
+    if (elapsed >= FACE_MAX_SECONDS) { finishMeasure(samplesRef.current); return; }
+    if (elapsed >= MEASURE_SECONDS) {
+      const r = estimateFaceVitals(samplesRef.current);
+      // 20s default; only extend toward hard max 30s if signal is
+      // close (quality decent) — otherwise refuse honestly at 20s.
+      if (r.ok || r.quality < 55) finishMeasure(samplesRef.current, r.ok ? r : undefined);
+      else setLeft(0);
+    }
+  };
   const start = async () => {
     setError(""); setResult(null); setSaved(false); setConfirm(false);
     if (Platform.OS !== "web") return;
@@ -76,10 +157,10 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
       const doc: any = (globalThis as any).document;
       const canvas = doc.createElement("canvas"); canvas.width = 160; canvas.height = 120;
       const ctx = canvas.getContext("2d", { willReadFrequently: true });
-      const samples: FaceSample[] = [];
       let prev: number[] | null = null;
-      const started = Date.now();
-      setRunning(true); setLeft(MEASURE_SECONDS);
+      samplesRef.current = []; goodSinceRef.current = null; baselineRef.current = null;
+      setPhase("detecting"); phaseRef.current = "detecting";
+      setRunning(true); setLeft(MEASURE_SECONDS); setDetection(null); setWave([]);
       const zone = (data: Uint8ClampedArray, x0: number, x1: number, y0: number, y1: number) => {
         let g = 0, bright = 0, dark = 0, n = 0;
         for (let y = y0; y < y1; y += 2) for (let x = x0; x < x1; x += 2) {
@@ -90,8 +171,6 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
         return { green: g / n, brightness: bright / n, darkRatio: dark / n };
       };
       timerRef.current = setInterval(() => {
-        const elapsed = (Date.now() - started) / 1000;
-        setLeft(Math.max(0, Math.ceil(MEASURE_SECONDS - elapsed)));
         try {
           ctx.drawImage(video, 0, 0, 160, 120);
           const data = ctx.getImageData(0, 0, 160, 120).data;
@@ -102,17 +181,44 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
           const cur = [forehead.brightness, eyes.brightness, mouth.brightness];
           const motion = prev ? Math.abs(cur[0] - prev[0]) + Math.abs(cur[1] - prev[1]) + Math.abs(cur[2] - prev[2]) : 0;
           prev = cur;
-          samples.push({
+          // 1.7.1 skin-blob detection: centroid + size + oval coverage.
+          // (FaceDetector API used when browser provides it, below.)
+          let sx = 0, sy = 0, sn = 0, minX = 160, maxX = 0, minY = 120, maxY = 0, ovalSkin = 0, ovalN = 0;
+          for (let y = 4; y < 116; y += 2) for (let x = 4; x < 156; x += 2) {
+            const i = (y * 160 + x) * 4;
+            const r = data[i], g = data[i + 1], b = data[i + 2];
+            const skin = r > 60 && r > g && g >= b - 12 && r - b > 18 && r - g > 8 && r < 252;
+            const inOval = ((x - 80) / 34) ** 2 + ((y - 60) / 52) ** 2 <= 1;
+            if (inOval) { ovalN++; if (skin) ovalSkin++; }
+            if (skin) { sx += x; sy += y; sn++; if (x < minX) minX = x; if (x > maxX) maxX = x; if (y < minY) minY = y; if (y > maxY) maxY = y; }
+          }
+          const det = (globalThis as any).__orthoFaceBox as any;
+          const fresh = det && Date.now() - det.at < 1200;
+          handleSample({
             t: Date.now(), green: forehead.green, brightness: forehead.brightness, motion,
             eyeDark: eyes.darkRatio, mouthDark: mouth.darkRatio, browDark: brow.darkRatio,
+            faceCx: fresh ? det.cx : sn > 40 ? sx / sn / 160 : undefined,
+            faceCy: fresh ? det.cy : sn > 40 ? sy / sn / 120 : undefined,
+            faceW: fresh ? det.w : sn > 40 ? (maxX - minX) / 160 : undefined,
+            faceH: fresh ? det.h : sn > 40 ? (maxY - minY) / 120 : undefined,
+            skinRatio: ovalN ? ovalSkin / ovalN : 0,
           });
+          // Optional browser FaceDetector (Chrome): better box, on-device.
+          const FD = (globalThis as any).FaceDetector;
+          if (FD && !(globalThis as any).__orthoFaceBusy && Date.now() - ((globalThis as any).__orthoFaceAt || 0) > 600) {
+            (globalThis as any).__orthoFaceBusy = true; (globalThis as any).__orthoFaceAt = Date.now();
+            try {
+              new FD({ fastMode: true }).detect(video).then((faces: any[]) => {
+                const f = faces?.[0]?.boundingBox;
+                if (f && video.videoWidth) (globalThis as any).__orthoFaceBox = {
+                  cx: 1 - (f.x + f.width / 2) / video.videoWidth, // mirrored preview
+                  cy: (f.y + f.height / 2) / video.videoHeight,
+                  w: f.width / video.videoWidth, h: f.height / video.videoHeight, at: Date.now(),
+                };
+              }).catch(() => {}).finally(() => { (globalThis as any).__orthoFaceBusy = false; });
+            } catch { (globalThis as any).__orthoFaceBusy = false; }
+          }
         } catch {}
-        if (elapsed >= MEASURE_SECONDS || elapsed >= FACE_MAX_SECONDS) {
-          stop();
-          const r = estimateFaceVitals(samples);
-          setResult(r);
-          if (r.ok) { setPulseEdit(String(r.pulse || "")); setRrEdit(String(r.breathing || "")); }
-        }
       }, 50); // ~20fps sampling, finer pulse lag
     } catch (e: any) {
       stop();
@@ -136,19 +242,10 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
         return;
       }
     } catch {}
-    androidSamplesRef.current = [];
-    androidStartedRef.current = Date.now();
-    setRunning(true); setLeft(MEASURE_SECONDS);
-    timerRef.current = setInterval(() => {
-      const elapsed = (Date.now() - androidStartedRef.current) / 1000;
-      setLeft(Math.max(0, Math.ceil(MEASURE_SECONDS - elapsed)));
-      if (elapsed >= MEASURE_SECONDS || elapsed >= FACE_MAX_SECONDS) {
-        stop();
-        const r = estimateFaceVitals(androidSamplesRef.current);
-        setResult(r);
-        if (r.ok) { setPulseEdit(String(r.pulse || "")); setRrEdit(String(r.breathing || "")); }
-      }
-    }, 200);
+    androidSamplesRef.current = []; samplesRef.current = [];
+    goodSinceRef.current = null; baselineRef.current = null;
+    setPhase("detecting"); phaseRef.current = "detecting";
+    setRunning(true); setLeft(MEASURE_SECONDS); setDetection(null); setWave([]);
   };
 
   const save = async () => {
@@ -249,6 +346,33 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
   const manualDiff = manualPulse && result?.pulse
     ? Math.abs(Number(manualPulse) - result.pulse) : null;
 
+
+  const ovalColor = phase === "idle" ? "#ffffff" : detection?.good ? "#35d07f" : detection?.state === "no-face" ? "#ef4444" : "#f59e0b";
+  const liveStatus = phase !== "idle" && (
+    <View testID="face-vitals-live" style={{ gap: 6 }}>
+      <Text testID="face-vitals-detection" style={{ fontSize: 14, fontWeight: "800", textAlign: "center", color: colors.onSurface }}>
+        {phase === "countdown" ? `Starting in ${countdown ?? 3}… keep still`
+          : phase === "measuring" ? `Measuring… ${left}s ${beat ? "♥" : "♡"} ${detection?.message || ""}`
+          : detection?.message || "Looking for face — centre face in oval…"}
+      </Text>
+      <View style={{ height: 10, borderRadius: 5, backgroundColor: colors.surfaceTertiary, overflow: "hidden" }}>
+        <View testID="face-vitals-quality" style={{ height: "100%", width: `${detection?.quality || 0}%`,
+          backgroundColor: detection?.good ? "#22c55e" : "#f59e0b" }} />
+      </View>
+      <Text style={{ fontSize: 11, textAlign: "center", color: colors.muted }}>
+        Quality {detection?.quality || 0}/100 · Light: {detection?.light || "—"} · {detection?.still ? "Still ✓" : "Moving"}
+        {exprLive ? ` · ${exprLive}` : ""}
+      </Text>
+      {phase === "measuring" && (
+        <View testID="face-vitals-waveform" style={{ flexDirection: "row", alignItems: "flex-end", justifyContent: "center", gap: 2, height: 44 }}>
+          {(wave.length ? wave : Array.from({ length: 42 }, () => 0.5)).map((v, i) => (
+            <View key={i} style={{ width: 4, height: Math.max(3, v * 42), borderRadius: 2, backgroundColor: "#e11d48" }} />
+          ))}
+        </View>
+      )}
+      {phase === "measuring" && <Text style={{ fontSize: 11, textAlign: "center", color: colors.muted }}>Live pulse wave — finishes early if quality strong, max 30s.</Text>}
+    </View>
+  );
   return (
     <ScrollView style={{ flex: 1 }} contentContainerStyle={{ gap: 8, paddingBottom: 8 }} keyboardShouldPersistTaps="handled">
       <Text style={{ fontSize: 15, fontWeight: "800", color: colors.onSurface }}>Live face vitals (experimental)</Text>
@@ -291,21 +415,27 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
           <>
             <View style={{ alignSelf: "center", width: "100%", maxWidth: 320, height: 230, borderRadius: 14, overflow: "hidden", backgroundColor: "#1a1a1a" }}>
               <NativeFace
-                running={running}
+                running={phase !== "idle"}
                 style={{ width: "100%", height: "100%" }}
                 onSample={(ev: any) => {
                   const d = ev?.nativeEvent || {};
-                  if (typeof d.green === "number") androidSamplesRef.current.push(d as FaceSample);
+                  if (typeof d.green === "number") handleSample(d as FaceSample);
                 }}
                 onError={(ev: any) => setError(String(ev?.nativeEvent?.message || "Camera failed. Repeat."))}
               />
               <View pointerEvents="none" style={{
                 position: "absolute", left: "50%", marginLeft: -65, top: 20, width: 130, height: 190,
-                borderWidth: 2, borderColor: running ? "#35d07f" : "#ffffff", borderRadius: 70,
+                borderWidth: 3, borderColor: ovalColor, borderRadius: 70,
               }} />
+              {phase === "countdown" && (
+                <View pointerEvents="none" style={{ position: "absolute", left: 0, right: 0, top: 70, alignItems: "center" }}>
+                  <Text testID="face-vitals-countdown" style={{ fontSize: 64, fontWeight: "900", color: "#ffffff", textShadowColor: "#000", textShadowRadius: 8 }}>{countdown ?? 3}</Text>
+                </View>
+              )}
             </View>
+            {liveStatus}
             <Text style={{ fontSize: 12, textAlign: "center", color: colors.muted }}>
-              Centre face in oval, light on face, keep still, do not talk — {MEASURE_SECONDS} seconds.
+              Centre face in oval — auto-starts when good 2s, then {MEASURE_SECONDS}s measure. Keep still, do not talk.
             </Text>
             <Pressable testID="face-vitals-consent" onPress={() => setConsent((v) => !v)}
               style={{ flexDirection: "row", gap: 8, alignItems: "center" }}>
@@ -316,8 +446,8 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
             </Pressable>
             <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap" }}>
               {!running
-                ? btn(result ? "Repeat measure" : "Start 20s measure", startAndroid, !consent, "face-vitals-start")
-                : btn(`Measuring… ${left}s — Cancel`, () => { stop(); setError("Measure cancelled. No result made."); }, false, "face-vitals-cancel")}
+                ? btn(result ? "Repeat — live detection" : "Start live detection", startAndroid, !consent, "face-vitals-start")
+                : btn(phase === "measuring" ? `Measuring… ${left}s — Cancel` : "Cancel detection", () => { stop(); setError("Measure cancelled. No result made."); }, false, "face-vitals-cancel")}
               {btn("Close", () => { stop(); onClose(); })}
             </View>
           </>
@@ -331,11 +461,17 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
             })}
             <View pointerEvents="none" style={{
               position: "absolute", left: "50%", marginLeft: -65, top: 20, width: 130, height: 190,
-              borderWidth: 2, borderColor: running ? "#35d07f" : "#ffffff", borderRadius: 70,
+              borderWidth: 3, borderColor: ovalColor, borderRadius: 70,
             }} />
+            {phase === "countdown" && (
+              <View pointerEvents="none" style={{ position: "absolute", left: 0, right: 0, top: 70, alignItems: "center" }}>
+                <Text testID="face-vitals-countdown" style={{ fontSize: 64, fontWeight: "900", color: "#ffffff", textShadowColor: "#000", textShadowRadius: 8 }}>{countdown ?? 3}</Text>
+              </View>
+            )}
           </View>
+          {liveStatus}
           <Text style={{ fontSize: 12, textAlign: "center", color: colors.muted }}>
-            Centre face in oval, light on face, keep still, do not talk — {MEASURE_SECONDS} seconds.
+            Centre face in oval — auto-starts when good 2s, then {MEASURE_SECONDS}s measure. Keep still, do not talk.
           </Text>
           <Pressable testID="face-vitals-consent" onPress={() => setConsent((v) => !v)}
             style={{ flexDirection: "row", gap: 8, alignItems: "center" }}>
@@ -346,8 +482,8 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
           </Pressable>
           <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap" }}>
             {!running
-              ? btn(result ? "Repeat measure" : "Start 20s measure", start, !consent, "face-vitals-start")
-              : btn(`Measuring… ${left}s — Cancel`, () => { stop(); setError("Measure cancelled. No result made."); }, false, "face-vitals-cancel")}
+              ? btn(result ? "Repeat — live detection" : "Start live detection", start, !consent, "face-vitals-start")
+              : btn(phase === "measuring" ? `Measuring… ${left}s — Cancel` : "Cancel detection", () => { stop(); setError("Measure cancelled. No result made."); }, false, "face-vitals-cancel")}
             {btn("Close", () => { stop(); onClose(); })}
           </View>
         </>

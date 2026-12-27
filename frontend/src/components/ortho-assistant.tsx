@@ -6,7 +6,7 @@
 // space ever, no Drive storage, chat in memory clears on close.
 import React, { useEffect, useRef, useState } from "react";
 import {
-  Image, KeyboardAvoidingView, Linking, Modal, Platform, Pressable,
+  DeviceEventEmitter, Image, KeyboardAvoidingView, Linking, Modal, Platform, Pressable,
   ScrollView, Share, Text, TextInput, View,
 } from "react-native";
 import Ionicons from "@react-native-vector-icons/ionicons";
@@ -15,6 +15,8 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useAuth } from "@/src/auth/AuthContext";
 import { HoldVoiceMic } from "@/src/components/hold-voice-mic";
 import { FaceVitalsPanel } from "@/src/components/face-vitals";
+import { ZoomableImageViewer } from "@/src/components/ZoomableImageViewer";
+import { resolveAiAction, type AiAction } from "@/src/assistant/ai-actions-logic";
 import { useTheme } from "@/src/theme";
 import {
   answerHelpDetailed, answerWhoAmI, dataIntent, isWhoAmI, missingCheck, operationNoteDraft, patientSummary,
@@ -22,10 +24,10 @@ import {
 } from "@/src/assistant/ortho-assistant-logic";
 import {
   answerOnline, parseOnlineIntent, resolvePictureFollowUp, ONLINE_CACHE_KEY,
-  type MedicalPicture, type OnlineIntent,
+  type MedicalDiagram, type MedicalPicture, type OnlineIntent,
 } from "@/src/assistant/ortho-online-logic";
 
-type Msg = { id?: number; from: "me" | "ai"; text: string; sourceName?: string; sourceUrl?: string; fetchedAt?: string; cached?: boolean; imageUrl?: string; imageCaption?: string; imageSourceUrl?: string; images?: MedicalPicture[]; sources?: { name: string; url: string }[]; retryText?: string };
+type Msg = { id?: number; from: "me" | "ai"; text: string; sourceName?: string; sourceUrl?: string; fetchedAt?: string; cached?: boolean; imageUrl?: string; imageCaption?: string; imageSourceUrl?: string; images?: MedicalPicture[]; sources?: { name: string; url: string }[]; retryText?: string; action?: AiAction; diagram?: MedicalDiagram; fetchedAt2?: string };
 
 async function searchPatients(q: string): Promise<AssistantPatient[]> {
   const { db } = await import("@/src/db/database");
@@ -106,6 +108,8 @@ export function OrthoAssistant({ visible, onClose }: { visible: boolean; onClose
   const [busy, setBusy] = useState(false);
   const [showDose, setShowDose] = useState(false);
   const [showFace, setShowFace] = useState(false);
+  // 1.7.1: picture tap opens IN-APP viewer (never direct link).
+  const [picViewer, setPicViewer] = useState<{ pics: MedicalPicture[]; index: number; sourceName?: string } | null>(null);
   const [doseMed, setDoseMed] = useState("");
   const [doseWeight, setDoseWeight] = useState("");
   const [doseAge, setDoseAge] = useState("");
@@ -127,7 +131,7 @@ export function OrthoAssistant({ visible, onClose }: { visible: boolean; onClose
       a.text + (cached ? "\n(Cached text. Picture needs internet.)" : ""),
       { sourceName: a.sourceName, sourceUrl: a.sourceUrl, fetchedAt: a.fetchedAt, cached,
         imageUrl: a.imageUrl, imageCaption: a.imageCaption, imageSourceUrl: a.imageSourceUrl,
-        images: a.images, sources: a.sources,
+        images: a.images, sources: a.sources, diagram: a.diagram,
         retryText: a.pictureFailed ? (retryText || intent.term + " pictures") : undefined });
     try {
       const a = await answerOnline(intent, undefined, { onText: (partial) => show(partial) });
@@ -166,6 +170,12 @@ export function OrthoAssistant({ visible, onClose }: { visible: boolean; onClose
     if (selected && /summary|sumary/.test(q)) { say("ai", patientSummary(selected.patient, selected.extras)); return; }
     if (selected && /missing|check/.test(q)) { say("ai", missingCheck(selected.patient, selected.extras)); return; }
     if (selected && /draft/.test(q)) { setDraft(operationNoteDraft(selected.patient)); say("ai", "Draft below — review/edit. Not saved."); return; }
+    const act = resolveAiAction(command, user?.role);
+    if (act) {
+      if (!act.allowed) { say("ai", act.refusal || "Not allowed for your role."); return; }
+      say("ai", act.action.steps + "\nTap Open now — I will take you there.", { action: act.action });
+      return;
+    }
     if (/face vitals|live vitals|face pulse/.test(q)) { setShowFace(true); say("ai", "Live face vitals open. Tick consent, face in guide, keep still 20s."); return; }
     if (isWhoAmI(command)) { say("ai", answerWhoAmI(user)); return; }
     const follow = resolvePictureFollowUp(command, lastMedicalTermRef.current);
@@ -213,6 +223,22 @@ export function OrthoAssistant({ visible, onClose }: { visible: boolean; onClose
     } catch { say("ai", "Could not read local data. Open Dept to check."); }
   };
 
+  const openAction = (a: AiAction) => {
+    if (a.inAi === "face") { setShowFace(true); return; }
+    if (a.inAi === "dose") { setShowDose(true); return; }
+    onClose();
+    setTimeout(() => {
+      if (a.inAi === "pending-popup") {
+        DeviceEventEmitter.emit("ortho_open_pending_notes");
+        DeviceEventEmitter.emit("ortho_ai_guide", { title: a.label, steps: a.guide });
+        return;
+      }
+      if (a.route) {
+        try { const { router } = require("expo-router"); router.push(a.route as any); } catch {}
+        setTimeout(() => DeviceEventEmitter.emit("ortho_ai_guide", { title: a.label, steps: a.guide }), 450);
+      }
+    }, 60);
+  };
   const chip = (label: string, onPress: () => void) => (
     <Pressable key={label} onPress={onPress} style={{ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 999, backgroundColor: colors.brandTertiary }}>
       <Text style={{ color: colors.onBrandTertiary, fontSize: 12, fontWeight: "700" }}>{label}</Text>
@@ -249,13 +275,14 @@ export function OrthoAssistant({ visible, onClose }: { visible: boolean; onClose
                 <Text style={{ fontSize: 13, lineHeight: 18, color: m.from === "me" ? colors.onBrand : colors.onSurface }}>{m.text}</Text>
                 {!!(m.images?.length || m.imageUrl) && (
                   <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 8 }}>
-                    {(m.images?.length ? m.images : [{ imageUrl: m.imageUrl!, imageCaption: m.imageCaption || "Medical picture", imageSourceUrl: m.imageSourceUrl || m.imageUrl! }]).slice(0, 4).map((im, ii) => (
-                      <Pressable key={ii} testID="ortho-assistant-picture" onPress={() => Linking.openURL(im.imageSourceUrl || im.imageUrl).catch(() => {})}
+                    {(m.images?.length ? m.images : [{ imageUrl: m.imageUrl!, imageCaption: m.imageCaption || "Medical picture", imageSourceUrl: m.imageSourceUrl || m.imageUrl! }]).slice(0, 4).map((im, ii, arr) => (
+                      <Pressable key={ii} testID="ortho-assistant-picture" onPress={() => setPicViewer({ pics: arr, index: ii, sourceName: [m.sourceName, m.fetchedAt].filter(Boolean).join(" · ") })}
                         style={{ width: (m.images?.length || 1) > 1 ? "48%" : 260 }}>
                         <Image source={{ uri: im.imageUrl }} resizeMode="contain"
                           style={{ width: "100%", height: (m.images?.length || 1) > 1 ? 130 : 200, borderRadius: 10, backgroundColor: colors.surface }} />
-                        <Text style={{ fontSize: 10, marginTop: 3, color: colors.muted }} numberOfLines={2}>
-                          {im.imageCaption} · tap source
+                        <Text style={{ fontSize: 10, marginTop: 3, color: colors.muted }} numberOfLines={3}>
+                          {im.imageType ? `[${im.imageType}] ` : ""}{im.imageCaption}
+                          {im.imageDetail ? `\n${im.imageDetail}` : ""} · tap to view in app
                         </Text>
                       </Pressable>
                     ))}
@@ -264,11 +291,33 @@ export function OrthoAssistant({ visible, onClose }: { visible: boolean; onClose
                     </Text>
                   </View>
                 )}
+                {!!m.diagram && (
+                  <View testID="ortho-assistant-diagram" style={{ marginTop: 8, borderWidth: 1, borderColor: colors.border, borderRadius: 12, padding: 12, backgroundColor: colors.surface }}>
+                    <Text style={{ fontSize: 12, fontWeight: "900", color: colors.onSurface }}>{m.diagram.title}</Text>
+                    <Text style={{ fontSize: 11, fontWeight: "800", color: "#b45309", marginTop: 2 }}>Diagram — not a real X-ray/photo</Text>
+                    <View style={{ alignItems: "center", marginVertical: 10 }}>
+                      <View style={{ width: 26, height: 54, borderRadius: 13, backgroundColor: "#fde68a", borderWidth: 2, borderColor: "#92400e" }} />
+                      <Text style={{ fontSize: 16, fontWeight: "900", color: "#dc2626", marginVertical: 1 }}>╱╲ fracture / joint line</Text>
+                      <View style={{ width: 26, height: 54, borderRadius: 13, backgroundColor: "#fde68a", borderWidth: 2, borderColor: "#92400e" }} />
+                    </View>
+                    {m.diagram.labels.map((l, li) => (
+                      <Text key={li} style={{ fontSize: 12, color: colors.onSurface }}>• {l}</Text>
+                    ))}
+                    <Text style={{ fontSize: 11, color: colors.muted, marginTop: 6 }}>{m.diagram.note}</Text>
+                  </View>
+                )}
                 {!!m.retryText && (
                   <Pressable testID="ortho-assistant-retry" disabled={busy}
                     onPress={() => ask(m.retryText!)}
                     style={{ alignSelf: "flex-start", marginTop: 8, paddingHorizontal: 12, paddingVertical: 7, borderRadius: 999, backgroundColor: colors.brand, opacity: busy ? 0.5 : 1 }}>
                     <Text style={{ color: colors.onBrand, fontSize: 12, fontWeight: "800" }}>Retry</Text>
+                  </Pressable>
+                )}
+                {!!m.action && (
+                  <Pressable testID={`ortho-assistant-open-${m.action.id}`} onPress={() => openAction(m.action!)}
+                    style={{ alignSelf: "flex-start", marginTop: 8, paddingHorizontal: 14, paddingVertical: 9, borderRadius: 999, backgroundColor: colors.brand, flexDirection: "row", gap: 6, alignItems: "center" }}>
+                    <Ionicons name="open-outline" size={15} color={colors.onBrand} />
+                    <Text style={{ color: colors.onBrand, fontSize: 13, fontWeight: "800" }}>Open now — {m.action.label.replace(/^Open /, "")}</Text>
                   </Pressable>
                 )}
                 {!!m.sources?.length && (
@@ -394,6 +443,18 @@ export function OrthoAssistant({ visible, onClose }: { visible: boolean; onClose
           </View>
         </View>
       </KeyboardAvoidingView>
+      <ZoomableImageViewer
+        images={picViewer?.pics.map((x) => x.imageUrl) || []}
+        captions={picViewer?.pics.map((x) => `${x.imageType ? "[" + x.imageType + "] " : ""}${x.imageCaption}${x.imageDetail ? "\n" + x.imageDetail : ""}`) || []}
+        sourceName={picViewer?.sourceName}
+        index={picViewer ? picViewer.index : null}
+        onIndex={(i) => setPicViewer((v) => (v ? { ...v, index: i } : v))}
+        onClose={() => setPicViewer(null)}
+        onSource={(_uri, i) => {
+          const url = picViewer?.pics[i]?.imageSourceUrl;
+          if (url) Linking.openURL(url).catch(() => {});
+        }}
+      />
     </Modal>
   );
 }

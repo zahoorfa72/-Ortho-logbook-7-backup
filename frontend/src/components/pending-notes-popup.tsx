@@ -9,7 +9,7 @@
 // Skip / Do later / Shift keep their queue rules. Web + Android.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  AppState, Dimensions, KeyboardAvoidingView, Modal, PanResponder,
+  AppState, DeviceEventEmitter, Dimensions, KeyboardAvoidingView, Modal, PanResponder,
   Platform, Pressable, ScrollView, Text, TextInput, View,
 } from "react-native";
 import { usePathname } from "expo-router";
@@ -29,7 +29,7 @@ import {
   unseenManualMobileBarIds,
 } from "@/src/utils/operation-note-bar";
 import {
-  normalizeSpecialties, pendingSequenceLabel, specialtyLabel,
+  DEFAULT_PENDING_NOTE_SETTINGS, normalizeSpecialties, pendingSequenceLabel, specialtyLabel,
   type PendingNoteItem, type PendingNoteSettings,
 } from "@/src/department/dept-logic";
 import { PatientHelpDetails } from "@/src/components/patient-help-details";
@@ -54,6 +54,7 @@ export function PendingNotesPopup() {
   const [activeKey, setActiveKey] = useState("");
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [minimized, setMinimized] = useState(false);
+  const [forceOpen, setForceOpen] = useState(false); // 1.7.1 AI Open now
   const [barPermission, setBarPermission] = useState("");
   const [size, setSize] = useState({ w: 0.97, h: 0.94 });
   const sessionStartedRef = useRef(false);
@@ -152,6 +153,15 @@ export function PendingNotesPopup() {
     return () => { live = false; clearInterval(iv); off(); };
   }, [refresh]);
 
+  useEffect(() => {
+    const sub = DeviceEventEmitter.addListener("ortho_open_pending_notes", () => {
+      setForceOpen(true); setDismissed(false); setMinimized(false); setSkipped([]);
+      sessionStartedRef.current = false; refresh();
+      setTimeout(refresh, 600);
+    });
+    return () => sub.remove();
+  }, [refresh]);
+
   const visible = useMemo(
     () => queue.filter((i) => !skipped.includes(i.key)),
     [queue, skipped],
@@ -181,10 +191,30 @@ export function PendingNotesPopup() {
     },
   }), []);
 
-  if (!deptUser || !settings?.enabled || !settings.popupOnOpen || dismissed) return null;
+  if (!deptUser) return null;
   if (pathname?.includes("login") || pathname?.includes("signup")) return null;
-  const remainingInSession = sessionTotal - handled;
-  if (!current || remainingInSession <= 0) return null;
+  if (!forceOpen && (!settings?.enabled || !settings.popupOnOpen || dismissed)) return null;
+  const settingsSafe = settings || DEFAULT_PENDING_NOTE_SETTINGS;
+  const remainingInSession = forceOpen ? Math.max(1, visible.length) : sessionTotal - handled;
+  if (!current || remainingInSession <= 0) {
+    if (!forceOpen) return null;
+    return (
+      <Modal visible transparent animationType="fade" onRequestClose={() => setForceOpen(false)}>
+        <View style={{ flex: 1, backgroundColor: "rgba(0,0,0,0.45)", justifyContent: "center", padding: 24 }}>
+          <View testID="pending-notes-empty" style={{ backgroundColor: colors.surface, borderRadius: 16, padding: 18, gap: 10 }}>
+            <Text style={{ fontSize: 16, fontWeight: "800", color: colors.onSurface }}>Pending notes</Text>
+            <Text style={{ fontSize: 13, lineHeight: 19, color: colors.onSurface }}>
+              No pending notes for you right now 🎉 New pending notes will show here and in Dept → Alerts.
+            </Text>
+            <Pressable testID="pending-notes-empty-close" onPress={() => setForceOpen(false)}
+              style={{ alignSelf: "flex-start", paddingHorizontal: 16, paddingVertical: 10, borderRadius: 999, backgroundColor: colors.brand }}>
+              <Text style={{ color: colors.onBrand, fontWeight: "800" }}>Close</Text>
+            </Pressable>
+          </View>
+        </View>
+      </Modal>
+    );
+  }
 
   const syncDept = (recordId?: string | null) => {
     try { queueDriveBackupForTable("dept_records"); } catch {}
@@ -237,7 +267,7 @@ export function PendingNotesPopup() {
   };
   const later = () => {
     try {
-      syncDept(snoozePendingNote(deptUser, current.key, settings.snoozeHours)?.id);
+      syncDept(snoozePendingNote(deptUser, current.key, settingsSafe.snoozeHours)?.id);
       advance(current.key, `Do later saved for ${current.patientName}.`);
     } catch (e: any) { setError(String(e?.message || "Could not save Do later.")); }
   };
@@ -272,7 +302,7 @@ export function PendingNotesPopup() {
     .sort((a, b) => {
       const item = current;
       const rank = (list: string[]) => item.noteType !== "task"
-        && (settings.mapping[item.noteType] || []).some((sp) => list.includes(sp)) ? 0 : 1;
+        && (settingsSafe.mapping[item.noteType] || []).some((sp) => list.includes(sp)) ? 0 : 1;
       return rank(a.specialties) - rank(b.specialties) || a.name.localeCompare(b.name);
     });
 
@@ -393,7 +423,7 @@ export function PendingNotesPopup() {
             diagnosis={context.diagnosis} procedure={context.procedure}
             implant={context.implant} detail={current.detail}
           />
-          {settings.mobileBarEnabled && barPermission && barPermission !== "granted" && (
+          {settingsSafe.mobileBarEnabled && barPermission && barPermission !== "granted" && (
             <View testID="pending-notes-bar-permission" style={{
               marginTop: 8, borderRadius: 12, padding: 10,
               backgroundColor: colors.surfaceSecondary,
@@ -473,17 +503,17 @@ export function PendingNotesPopup() {
                 <Pressable testID="pending-notes-save-next" onPress={saveAndNext} style={btn(true)}>
                   <Text style={btnText(true)}>Save & next patient</Text>
                 </Pressable>
-                {settings.allowSkip ? (
+                {settingsSafe.allowSkip ? (
                   <Pressable testID="pending-notes-skip" onPress={skip} style={btn(false)}>
                     <Text style={btnText(false)}>Skip</Text>
                   </Pressable>
                 ) : null}
-                {settings.allowLater ? (
+                {settingsSafe.allowLater ? (
                   <Pressable testID="pending-notes-later" onPress={later} style={btn(false)}>
                     <Text style={btnText(false)}>Do later</Text>
                   </Pressable>
                 ) : null}
-                {settings.allowShift ? (
+                {settingsSafe.allowShift ? (
                   <Pressable testID="pending-notes-shift" onPress={() => setShiftOpen(true)} style={btn(false)}>
                     <Text style={btnText(false)}>Shift to doctor</Text>
                   </Pressable>
