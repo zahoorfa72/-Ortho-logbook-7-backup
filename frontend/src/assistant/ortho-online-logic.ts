@@ -3,7 +3,7 @@
 // Online ONLY when asked; only the medical term is sent — never patient
 // name/MR; weight/age used locally. ZERO Supabase space, pictures are
 // remote Wikimedia URLs displayed only — never stored in Supabase/Drive,
-// local cache holds text+URL only (clearable). Doctor final, no auto-save.
+// local cache holds text+URL only (clearable). Doctor confirm, no auto-save.
 // Sources: openFDA label, RxNav spelling, Wikipedia, Wikimedia Commons.
 export type OnlineKind = "medicine" | "dose" | "operation" | "implant" | "medical" | "picture";
 export type OnlineIntent = {
@@ -72,7 +72,7 @@ function stripAsk(q: string): string {
   return q.replace(/\b(what is|whats|tell me|info|information|about|medicine|drug|dose|dosage|calculate|calc|for|the|a|an|please|implant|operation|surgery|procedure|use|uses|used|usage|how much|how i|how to|give|child|adult|patient|weight|kg|kilo|years?|yrs?|old|mg|ml|tablet|tab|capsule|syrup|injection|iv|oral|picture|pictures|image|images|photo|photos|diagram|show|send|me|i|my|in|of|is|are|can|you)\b/g, " ")
     .replace(/[0-9.]+/g, " ").replace(/\s+/g, " ").trim();
 }
-const APP_ONLY = /\b(operation note|pending|popup|google|backup|notification|purpose of this app|who am i|who iam|my role|designation|qr code|discharge card|low stock|how many pending)\b/;
+const APP_ONLY = /\b(operation note|pending|popup|google|backup|notification|purpose of this app|who am i|who iam|my role|designation|qr code|discharge card|low stock|how many|how much dr|kitne)\b/;
 
 // 1.6.99 own flexible medical search layer over allowed source APIs
 // only (Wikipedia, Wikimedia Commons, openFDA, RxNav). No Google or
@@ -255,7 +255,7 @@ export function calculateDose(rule: DoseRule, weightKg: number, opts: { concentr
   } else if (isFinite(cap)) lines.push(`Max: ${r1(cap)} mg/day.`);
   if (opts.concentrationMgPerMl) { const c = opts.concentrationMgPerMl; lines.push(`Syrup ${r1(c)} mg/ml: give ${r1(low / c)}${low !== high ? "–" + r1(high / c) : ""} ml per dose.`); }
   if (opts.strengthMg) { const s = opts.strengthMg; lines.push(`Tablet ${s} mg: ${r1(low / s)}${low !== high ? "–" + r1(high / s) : ""} tablet(s) per dose. Check splitting is allowed.`); }
-  lines.push("Check allergy, kidney, liver, pregnancy, age. Doctor final — not saved.");
+  lines.push("Check allergy/kidney/liver/pregnancy. Doctor confirm dose.");
   return lines.join("\n");
 }
 async function fetchJson(fetchFn: FetchFn, url: string, timeoutMs = 9000): Promise<any> {
@@ -335,16 +335,16 @@ export async function fetchMedicine(intent: OnlineIntent, fetchFn: FetchFn = fet
     const adult = adultDose(dosage);
     if (intent.weightKg && intent.weightKg >= 40 && adult) {
       lines.push(`Dose (adult label, ${intent.weightKg} kg): ${adult}`);
-      lines.push("Adult dose is fixed in label, not mg/kg. Check kidney/liver/allergy. Doctor final — not saved.");
+      lines.push("Fixed adult dose (not mg/kg). Doctor confirm dose.");
     } else if (rule && intent.weightKg) {
       lines.push(calculateDose(rule, intent.weightKg, intent));
     } else if (rule && !intent.weightKg) {
       lines.push(`Label dose: ${rule.lowMgKg}–${rule.highMgKg} mg/kg${rule.perDay ? "/day" : ""}. Tell weight, e.g. “${intent.brand || term} dose 20 kg”.`);
     } else if (adult) {
       lines.push("Dose (label): " + adult);
-      lines.push("Weight calculation not clear in label, so no guess. Doctor final — not saved.");
+      lines.push("Weight dose not clear — no guess. Doctor confirm dose.");
     } else {
-      lines.push("⚠ Dose not clear in label, so I will not calculate. Open source below. Doctor final.");
+      lines.push("⚠ Dose not clear — not calculated. Doctor confirm dose.");
     }
   } else {
     const d = adultDose(dosage) || shortSection(dosage, /recommended|adults|children|every/i, 260);
@@ -352,7 +352,7 @@ export async function fetchMedicine(intent: OnlineIntent, fetchFn: FetchFn = fet
   }
   const warnRaw = firstText(label.boxed_warning) || firstText(label.contraindications) || firstText(label.warnings_and_cautions || label.warnings);
   if (warnRaw) lines.push("Warning: " + shortSection(warnRaw, /hypersensitiv|allerg|renal|hepatic|liver|pregnan|bleed/i, 210));
-  if (!/Doctor final/.test(lines.join(" "))) lines.push("Doctor final decision. Not saved.");
+  if (!/Doctor confirm/.test(lines.join(" "))) lines.push("Doctor confirm dose.");
   const setId = clean(label.set_id);
   const ans: OnlineAnswer = {
     text: lines.join("\n"), sourceName: "openFDA label",
@@ -412,6 +412,14 @@ VERIFIED_PICTURES["dynamic condylar screw"] = [
 ];
 VERIFIED_PICTURES["dcs"] = VERIFIED_PICTURES["dynamic condylar screw"];
 VERIFIED_PICTURES["dynamic condylar screw plate"] = VERIFIED_PICTURES["dynamic condylar screw"];
+// 1.7.6 DCP blank-white fix: verified DCP picture first (fetched
+// HTTP 200 image 2026-12-28), never a blank/white search result.
+VERIFIED_PICTURES["dynamic compression plate"] = [
+  pic("https://thumb.wikimedia.org/wikipedia/commons/thumb/1/1a/Dynamic_compression_plate.jpg/960px-Dynamic_compression_plate.jpg", "Dynamic compression plate (DCP)", "https://en.wikipedia.org/wiki/Dynamic_compression_plate"),
+];
+VERIFIED_PICTURES["dcp"] = VERIFIED_PICTURES["dynamic compression plate"];
+VERIFIED_PICTURES["dcp plate"] = VERIFIED_PICTURES["dynamic compression plate"];
+VERIFIED_PICTURES["compression plate"] = VERIFIED_PICTURES["dynamic compression plate"];
 function verifiedPictures(term: string): MedicalPicture[] {
   const t = clean(normalizeMedicalQuery(term)).toLowerCase();
   if (VERIFIED_PICTURES[t]) return VERIFIED_PICTURES[t];
@@ -509,7 +517,7 @@ export function diagramFor(term: string): MedicalDiagram {
   if (/fracture/.test(t) && !labels.some((l) => /fracture/.test(l))) labels.push("fracture line");
   if (/plate/.test(t) && !labels.some((l) => /plate/.test(l))) labels.push("plate", "screws");
   return { title: titleCase(t) + " — labelled diagram", labels: labels.slice(0, 5),
-    note: "Diagram — not a real X-ray/photo. For understanding only; doctor confirms with real X-ray." };
+    note: "Diagram only — not a real X-ray." };
 }
 // Structured best answer sections from source sentences (easy English).
 export function structuredSections(kind: string, extract: string): string[] {
@@ -524,9 +532,9 @@ export function structuredSections(kind: string, extract: string): string[] {
   if (signs && !what.includes(signs.slice(0, 40))) lines.push("Signs: " + clip(signs, 260));
   const treat = pick(/treatment|treated|surgery|surgical|fixation|reduction|cast|splint|physiotherapy|antibiotic|management/i);
   if (treat) lines.push("Treatment options: " + clip(treat, 300));
-  if (kind === "implant") lines.push("Implant: check parts, size, side (left/right) + fixation plan in source + company guide.");
-  if (kind === "operation") lines.push("Operation: check indication, steps, anaesthesia, risks + post-op plan in full source.");
-  lines.push("⚠ Warning: general info only — check patient, X-ray, allergy/comorbidity. Doctor final decision.");
+  if (kind === "implant") lines.push("Check size + side (L/R).");
+  if (kind === "operation") lines.push("Check indication + risks in source.");
+  lines.push("⚠ General info — doctor confirm.");
   return lines;
 }
 
@@ -724,9 +732,7 @@ export async function fetchTopic(intent: OnlineIntent, fetchFn: FetchFn = fetch 
     const imgs = await imgP;
     if (imgs.length) {
       return {
-        text: titleCase(term) + " — picture below."
-          + (textError?.code === "offline" ? "\nNo internet on this device — picture needs internet to load." : "")
-          + "\nDoctor final — check source before treatment.",
+        text: titleCase(term) + " — picture below." + (textError?.code === "offline" ? "\nNo internet — picture may not load." : ""),
         sourceName: "Wikimedia", sourceUrl: imgs[0].imageSourceUrl,
         fetchedAt: new Date().toISOString().slice(0, 10),
         images: imgs, ...imgs[0],
@@ -737,9 +743,9 @@ export async function fetchTopic(intent: OnlineIntent, fetchFn: FetchFn = fetch 
   }
   const closest = best.score < 12;
   const lines = [`${best.title}${best.description ? " — " + best.description : ""}`];
-  if (closest) lines.push(`Closest match for “${term}” from medical sources:`);
+  if (closest) lines.push(`Closest match: “${term}”`);
   lines.push(...structuredSections(intent.kind, best.extract));
-  const sources = candidates.slice(0, 3).map((c) => ({ name: "Wikipedia: " + c.title, url: c.url }));
+  const sources = candidates.slice(0, 1).map((c) => ({ name: "Wikipedia: " + c.title, url: c.url }));
   const ans: OnlineAnswer = {
     text: lines.join("\n"), sourceName: "Wikipedia", sourceUrl: best.url,
     fetchedAt: new Date().toISOString().slice(0, 10), sources,
@@ -756,7 +762,7 @@ export async function fetchTopic(intent: OnlineIntent, fetchFn: FetchFn = fetch 
   else if (intent.wantsPicture) {
     ans.pictureFailed = true;
     ans.diagram = diagramFor(term);
-    ans.text += "\nNo suitable real medical picture found — labelled diagram below (not a real X-ray/photo). Tap Retry pictures.";
+    ans.text += "\nNo real picture found — diagram below. Tap Retry.";
   }
   return ans;
 }

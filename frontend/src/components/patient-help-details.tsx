@@ -53,7 +53,7 @@ export function PatientHelpDetails({
           <Text style={lineStyle}><Text style={labelStyle}>Procedure: </Text>{val(procedure)}</Text>
           <Text style={lineStyle}><Text style={labelStyle}>Implant used: </Text>{val(implant)}</Text>
           <Text style={{ color: "#5B6B5E", fontSize: 11, marginTop: 4 }}>
-            {detail ? `${detail} · ` : ""}Patient details only for help — not saved in note.
+            {detail ? `${detail} · ` : ""}Help only — not in note.
           </Text>
         </>
       )}

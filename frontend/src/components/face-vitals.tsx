@@ -522,7 +522,7 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
           style={{ paddingHorizontal: 12, paddingVertical: 8, borderRadius: 999, backgroundColor: colors.brand }}>
           <Text style={{ color: colors.onBrand, fontWeight: "800", fontSize: 13 }}>← Back to AI</Text>
         </Pressable>
-        <Text style={{ flex: 1, fontSize: 15, fontWeight: "800", color: colors.onSurface }}>Live face vitals (experimental)</Text>
+        <Text style={{ flex: 1, fontSize: 15, fontWeight: "800", color: colors.onSurface }}>Live face vitals</Text>
         <Pressable testID="face-vitals-close" accessibilityLabel="Close face vitals" onPress={closeSheet}
           style={{ width: 36, height: 36, borderRadius: 18, alignItems: "center", justifyContent: "center",
             backgroundColor: colors.surfaceTertiary }}>
@@ -532,15 +532,13 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
       <View testID="face-vitals-swipe-handle" {...swipeDown.panHandlers}
         style={{ alignSelf: "center", width: 52, height: 5, borderRadius: 3, backgroundColor: colors.border }} />
       <Text style={{ fontSize: 12, lineHeight: 17, color: colors.muted }}>
-        Pulse + breathing estimate + expression only. Cannot measure BP, SpO2, temperature from face.
-        Not a monitor replacement. Low quality = no result, never a fake number.
-        Face photo/video is never saved (no Supabase, no Drive); processing on this device.
+        Pulse + breathing estimate only. Face not saved.
       </Text>
       </>)}
       {!scanning && (<View testID="face-vitals-accurate-bp" style={{ backgroundColor: colors.surfaceTertiary, borderRadius: 12, padding: 10, gap: 6 }}>
         <Text style={{ fontSize: 13, fontWeight: "800", color: colors.onSurface }}>Accurate BP options</Text>
         <Text style={{ fontSize: 12, color: colors.muted }}>
-          1) Manual cuff BP — accurate. 2) Bluetooth cuff (Chrome web / Android combined APK). Face BP is estimate only.
+          Manual / Bluetooth cuff = accurate. Face BP = estimate.
         </Text>
         <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap" }}>
           <TextInput value={cuffSys} onChangeText={setCuffSys} keyboardType="numeric" placeholder="Cuff sys"
@@ -713,8 +711,7 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
             {result.breathing ? `Breathing estimate: ${result.breathing}/min (range ${result.breathingRange?.[0]}–${result.breathingRange?.[1]})` : "Breathing: not clear — count manually."}
           </Text>
           <Text style={{ fontSize: 12, color: colors.muted }}>
-            Quality {result.quality}/100 · confidence {result.confidence} · {result.seconds}s · windows median.
-            Compare with manual pulse; if very different, use manual/monitor value.
+            Quality {result.quality}/100 · {result.confidence}. Different from manual? Use manual.
           </Text>
           {result.expression.map((e, i) => <Text key={i} style={{ fontSize: 12, color: colors.onSurface }}>{e}</Text>)}
           {(() => {

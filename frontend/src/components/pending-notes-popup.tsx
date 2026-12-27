@@ -431,10 +431,10 @@ export function PendingNotesPopup() {
             }}>
               <Text style={{ color: colors.onSurface, fontSize: 13, fontWeight: "700" }}>
                 {barPermission === "needs-new-apk"
-                  ? "Notification bar alerts need the new APK installed over the old app (do not uninstall)."
+                  ? "Bar alerts need new APK over old app."
                   : barPermission === "denied"
-                    ? "Notification bar is blocked. Allow it in phone/browser settings for this app/site, then reopen."
-                    : "Allow notification bar alerts for undone operation notes (1pm + 8pm)."}
+                    ? "Bar blocked — allow in settings, reopen."
+                    : "Allow bar alerts (1pm + 8pm)."}
               </Text>
               {barPermission !== "needs-new-apk" && barPermission !== "denied" && (
                 <Pressable testID="pending-notes-allow-bar"

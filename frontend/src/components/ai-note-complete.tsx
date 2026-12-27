@@ -248,7 +248,7 @@ export function AiNoteComplete({ user, onClose }: {
             <Text style={btnText(false)}>Pending ({result.queue.length})</Text></Pressable>
         </View>
         <Text style={{ fontSize: 12, color: colors.muted, marginTop: 6 }}>
-          1 Select patient · 2 Type note · 3 Make draft · 4 OK Save. Never auto-saved.</Text>
+          Select → type → draft → OK Save. Never auto-saved.</Text>
         {!!notice && <Text style={{ fontSize: 12, fontWeight: "700", color: colors.brandPrimary, marginTop: 6 }}>{notice}</Text>}
         {!!error && <Text style={{ fontSize: 12, fontWeight: "700", color: "#B3261E", marginTop: 6 }}>{error}</Text>}
 
