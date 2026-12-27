@@ -31,7 +31,8 @@ const FIX: Record<string, string> = {
   likhna: "write", likho: "write", batao: "tell", shukriya: "thanks",
   salaam: "salam", assalamualaikum: "salam", pls: "please",
   plz: "please", ur: "your", u: "you", wat: "what", wht: "what",
-  hw: "how", wrk: "work", wrks: "works", opn: "open",
+  hw: "how", wrk: "work", wrks: "works", opn: "open", iam: "i am",
+  whoami: "who am i", mera: "my", naam: "name", kaun: "who", hun: "am",
 };
 export function normalizeQuery(raw: string): string {
   return clean(raw).toLowerCase().replace(/[^a-z0-9\s]/g, " ")
@@ -60,7 +61,7 @@ export const HELP_TOPICS: Topic[] = [
   { id: "purpose", keys: ["purpose","what is this app","why app","app for","use of app","about app"], title: "Purpose",
     steps: ["Ortho Logbook is the digital orthopaedic department: patient records, operation notes, admitted file, QR/DC, inventory, Drive backup.", "Doctors get pending notes by specialty; admin sees department work. Web + Android, same data."] },
   { id: "capabilities", keys: ["what can you do","help me","help","your work","you do","options"], title: "I can help",
-    steps: ["Ask how to use any option — pending notes, Google, backup, notifications, QR, settings.", "Search patient name/MR for summary, operation draft, missing check.", "Medicine/dose/implant/operation info online with source. Doctor final decision."] },
+    steps: ["Ask how to use any option — pending notes, Google, backup, notifications, QR, settings.", "Search patient name/MR for summary, operation draft, missing check.", "Medicine/dose/condition/operation/implant + pictures online with source. Doctor final decision."] },
   { id: "pending", keys: ["pending","popup","undone","note due","my notes","pending count","how many pending","notes"], title: "Pending notes",
     steps: ["Open app — popup shows your specialty patients 1/5, 2/5. Write note in popup; help details are not saved in note.", "Small Save at top → next patient auto. Skip / Do later / Shift as needed.", "Minimize keeps drafts. + Tab = another patient, ✕ closes tab."] },
   { id: "note", keys: ["operation note","write note","note page","save note","pen","type","handwriting","write"], title: "Write a note",
@@ -100,6 +101,26 @@ function topicAnswer(t: Topic, role?: string): AssistantAnswer {
     chips: DEFAULT_CHIPS.filter((c) => !t.title.startsWith(c.split(" ")[0])).slice(0, 3), topic: t.id };
 }
 
+export type AssistantUser = { name?: string; role?: string; designation?: string; qualification?: string; email?: string };
+export function isWhoAmI(query: string): boolean {
+  const q = normalizeQuery(query);
+  return /\b(who am i|who i am|my name|my role|mera naam|main kaun|i am who)\b/.test(q)
+    || /\bwho\b.*\b(i|me)\b.*\b(app|here)\b/.test(q);
+}
+export function answerWhoAmI(user?: AssistantUser | null): string {
+  if (!user || !clean(user.name)) return "You are not signed in on this device. Sign in, then ask again.";
+  const role = clean(user.role) || "user";
+  const lines = [`You are ${clean(user.name)}.`, `Role in this app: ${role}.`];
+  if (clean(user.designation)) lines.push(`Designation: ${clean(user.designation)}.`);
+  if (clean(user.qualification)) lines.push(`Qualification: ${clean(user.qualification)}.`);
+  lines.push(role === "admin"
+    ? "Admin can manage users, department setup, alerts and all patient work."
+    : role === "doctor"
+      ? "Doctor can write notes, admit/discharge and do pending notes for your specialty."
+      : "Staff can help with records and view work as allowed by admin.");
+  lines.push("This answer is from this device only — not sent online.");
+  return lines.join("\n");
+}
 export function answerHelpDetailed(query: string, role?: string, lastTopic?: string): AssistantAnswer {
   const q = normalizeQuery(query);
   if (!q) return { text: "Ask me, or tap:", chips: DEFAULT_CHIPS, topic: "" };
@@ -126,7 +147,7 @@ export function answerHelpDetailed(query: string, role?: string, lastTopic?: str
   }).sort((a, b) => b.score - a.score);
   if (scored[0].score >= 6) return topicAnswer(scored[0].t, role);
   const chips = scored.slice(0, 3).map((s) => s.t.title);
-  return { text: "Not sure. Tap one, or search patient name/MR:", chips, topic: "" };
+  return { text: "Not sure in app help. Try medical search, e.g. “femur fracture pictures”, or tap:", chips: ["Femur fracture pictures", "Augmentin dose 60 kg", "Pending notes"], topic: "" };
 }
 export function answerHelp(query: string, role?: string, lastTopic?: string): string {
   return answerHelpDetailed(query, role, lastTopic).text;

@@ -5,7 +5,7 @@ const app=JSON.parse(read("frontend/app.json")).expo;
 const logic=read("frontend/src/assistant/ortho-assistant-logic.ts");
 const comp=read("frontend/src/components/ortho-assistant.tsx");
 const layout=read("frontend/src/full-layout.tsx");
-test("version 1.6.93",()=>assert.equal(app.version,"1.6.95"));
+test("version 1.6.93",()=>assert.equal(app.version,"1.6.96"));
 test("assistant takes ZERO Supabase space, now and by design",()=>{
   for(const src of [logic,comp]){
     assert.doesNotMatch(src,/from\s+["'][^"']*supabase|createClient|\.from\s*\(/i);
@@ -24,7 +24,7 @@ test("no lag: assistant lazy-loads only on tap, no startup/polling/always-listen
 test("tap icon only, no wake word, offline help",()=>{
   assert.doesNotMatch(logic,/hey ortho/i);
   assert.doesNotMatch(comp,/hey ortho/i);
-  assert.match(comp,/Offline help · online medicine\/implant · doctor final/i);
+  assert.match(comp,/Offline help · online medical \+ pictures · doctor final/i);
 });
 test("help + draft + summary + missing check, draft never auto-saves",()=>{
   for(const s of [/pending/i,/Google/,/Drive backup/,/notification/i,/QR/,/operationNoteDraft/,/patientSummary/,/missingCheck/])
