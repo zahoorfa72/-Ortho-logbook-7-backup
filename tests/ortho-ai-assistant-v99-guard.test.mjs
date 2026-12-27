@@ -5,7 +5,7 @@ const app=JSON.parse(read("frontend/app.json")).expo;
 const logic=read("frontend/src/assistant/ortho-assistant-logic.ts");
 const comp=read("frontend/src/components/ortho-assistant.tsx");
 const layout=read("frontend/src/full-layout.tsx");
-test("version 1.6.93",()=>assert.equal(app.version,"1.6.98"));
+test("version 1.6.93",()=>assert.equal(app.version,"1.6.99"));
 test("assistant takes ZERO Supabase space, now and by design",()=>{
   for(const src of [logic,comp]){
     assert.doesNotMatch(src,/from\s+["'][^"']*supabase|createClient|\.from\s*\(/i);
