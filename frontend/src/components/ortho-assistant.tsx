@@ -15,6 +15,8 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useAuth } from "@/src/auth/AuthContext";
 import { HoldVoiceMic } from "@/src/components/hold-voice-mic";
 import { FaceVitalsPanel } from "@/src/components/face-vitals";
+import { AiNoteComplete } from "@/src/components/ai-note-complete";
+import { implantDetails } from "@/src/department/dept-features-logic";
 import { ZoomableImageViewer } from "@/src/components/ZoomableImageViewer";
 import { resolveAiAction, type AiAction } from "@/src/assistant/ai-actions-logic";
 import { useTheme } from "@/src/theme";
@@ -27,7 +29,7 @@ import {
   type MedicalDiagram, type MedicalPicture, type OnlineIntent,
 } from "@/src/assistant/ortho-online-logic";
 
-type Msg = { id?: number; from: "me" | "ai"; text: string; sourceName?: string; sourceUrl?: string; fetchedAt?: string; cached?: boolean; imageUrl?: string; imageCaption?: string; imageSourceUrl?: string; images?: MedicalPicture[]; sources?: { name: string; url: string }[]; retryText?: string; action?: AiAction; diagram?: MedicalDiagram; fetchedAt2?: string };
+type Msg = { id?: number; from: "me" | "ai"; text: string; sourceName?: string; sourceUrl?: string; fetchedAt?: string; cached?: boolean; imageUrl?: string; imageCaption?: string; imageSourceUrl?: string; images?: MedicalPicture[]; sources?: { name: string; url: string }[]; retryText?: string; action?: AiAction; diagram?: MedicalDiagram; fetchedAt2?: string; implantPatientId?: string };
 
 async function searchPatients(q: string): Promise<AssistantPatient[]> {
   const { db } = await import("@/src/db/database");
@@ -108,6 +110,7 @@ export function OrthoAssistant({ visible, onClose }: { visible: boolean; onClose
   const [busy, setBusy] = useState(false);
   const [showDose, setShowDose] = useState(false);
   const [showFace, setShowFace] = useState(false);
+  const [showNotes, setShowNotes] = useState(false);
   // 1.7.1: picture tap opens IN-APP viewer (never direct link).
   const [picViewer, setPicViewer] = useState<{ pics: MedicalPicture[]; index: number; sourceName?: string } | null>(null);
   const [doseMed, setDoseMed] = useState("");
@@ -170,6 +173,21 @@ export function OrthoAssistant({ visible, onClose }: { visible: boolean; onClose
     if (selected && /summary|sumary/.test(q)) { say("ai", patientSummary(selected.patient, selected.extras)); return; }
     if (selected && /missing|check/.test(q)) { say("ai", missingCheck(selected.patient, selected.extras)); return; }
     if (selected && /draft/.test(q)) { setDraft(operationNoteDraft(selected.patient)); say("ai", "Draft below — review/edit. Not saved."); return; }
+    if (/complete.*notes?|notes? complete/.test(q)) {
+      if (user?.role !== "doctor" && user?.role !== "admin") {
+        say("ai", "Complete notes in AI is doctor/admin only. Staff: Dept → Alerts shows pending."); return;
+      }
+      setShowNotes(true);
+      say("ai", "Complete notes open here in AI. Small steps: patient → your short words → check draft → Save → next.");
+      return;
+    }
+    if (/implant/.test(q) && !/pictures?|images?|xray/.test(q)) {
+      if (!selected) {
+        say("ai", "Implant details: first Find patient below (name/MR), tap patient, then ask “implant details”. Or ask implant name + pictures for online picture.");
+        return;
+      }
+      void answerImplant(); return;
+    }
     const act = resolveAiAction(command, user?.role);
     if (act) {
       if (!act.allowed) { say("ai", act.refusal || "Not allowed for your role."); return; }
@@ -202,6 +220,40 @@ export function OrthoAssistant({ visible, onClose }: { visible: boolean; onClose
    } catch { say("ai", "Sorry, error. Try short words: pending, note, Google, dose."); }
   };
 
+  const answerImplant = async () => {
+    if (!selected) return;
+    try {
+      const { db } = await import("@/src/db/database");
+      const p = selected.patient;
+      let implants: any[] = [];
+      try {
+        implants = db.getAllSync<any>(
+          "SELECT name,category,size,quantity FROM patient_implants WHERE patient_id=? ORDER BY created_at ASC", [p.id])
+          .map((r) => ({ name: String(r.name || ""), category: String(r.category || ""),
+            size: String(r.size || ""), quantity: Number(r.quantity) || 1 }));
+      } catch {}
+      if (!implants.length) {
+        for (const legacy of [p.implant, p.implantII]) {
+          if (legacy?.trim()) implants.push({ name: legacy.trim(), category: "", size: "", quantity: 1 });
+        }
+      }
+      let stock: any[] = [];
+      try {
+        stock = db.getAllSync<any>(
+          "SELECT name,size,category,quantity,minimum_stock FROM inventory LIMIT 500")
+          .map((r) => ({ name: String(r.name || ""), size: String(r.size || ""),
+            category: String(r.category || ""), quantity: Number(r.quantity) || 0,
+            minimumStock: Number(r.minimum_stock) || 0 }));
+      } catch {}
+      const details = implantDetails({
+        patientLabel: `${p.name} (MR ${p.mrNo})`,
+        procedure: [p.procedure, p.procedureII].filter(Boolean).join(" + "),
+        date: p.date || "", implants, stock });
+      say("ai", details.text + "\nTap Open patient / Inventory below. Picture: ask implant name + pictures.",
+        { implantPatientId: p.id });
+    } catch { say("ai", "Could not read implant data on this device. Open patient file to check."); }
+  };
+
   const answerData = async (intent: "pending" | "today" | "stock") => {
     try {
       const { db } = await import("@/src/db/database");
@@ -225,6 +277,7 @@ export function OrthoAssistant({ visible, onClose }: { visible: boolean; onClose
 
   const openAction = (a: AiAction) => {
     if (a.inAi === "face") { setShowFace(true); return; }
+    if (a.inAi === "notes") { setShowNotes(true); return; }
     if (a.inAi === "dose") { setShowDose(true); return; }
     onClose();
     setTimeout(() => {
@@ -249,6 +302,7 @@ export function OrthoAssistant({ visible, onClose }: { visible: boolean; onClose
     <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
       <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : "height"} style={{ flex: 1, justifyContent: "flex-end", backgroundColor: "rgba(0,0,0,0.35)" }}>
         <View testID="ortho-assistant" style={{ height: "92%", backgroundColor: colors.surface, borderTopLeftRadius: 18, borderTopRightRadius: 18, padding: 14 }}>
+          {!showFace && !showNotes && (<>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
             <Ionicons name="sparkles" size={20} color={colors.brand} />
             <Text style={{ flex: 1, fontSize: 16, fontWeight: "800", color: colors.onSurface }}>Ortho AI</Text>
@@ -260,8 +314,14 @@ export function OrthoAssistant({ visible, onClose }: { visible: boolean; onClose
             </Pressable>
           </View>
           <Text style={{ fontSize: 11, color: colors.muted, marginTop: 2 }}>Offline help · online medical + pictures · doctor final</Text>
+          </>)}
 
-          {showFace ? (
+          {showNotes ? (
+            <AiNoteComplete user={{ id: user?.id || "", email: user?.email || "",
+              name: user?.name || "User", role: user?.role || "staff",
+              designation: (user as any)?.designation }}
+              onClose={() => setShowNotes(false)} />
+          ) : showFace ? (
             <FaceVitalsPanel user={user} selectedPatient={selected?.patient || null} onClose={() => setShowFace(false)} />
           ) : (<>
           <ScrollView ref={scrollRef} onContentSizeChange={() => scrollRef.current?.scrollToEnd({ animated: true })}
@@ -320,6 +380,25 @@ export function OrthoAssistant({ visible, onClose }: { visible: boolean; onClose
                     <Text style={{ color: colors.onBrand, fontSize: 13, fontWeight: "800" }}>Open now — {m.action.label.replace(/^Open /, "")}</Text>
                   </Pressable>
                 )}
+                {!!m.implantPatientId && (
+                  <View style={{ flexDirection: "row", gap: 6, marginTop: 8 }}>
+                    <Pressable testID="ortho-assistant-implant-open-patient"
+                      onPress={() => { onClose(); setTimeout(() => {
+                        try { const { router } = require("expo-router");
+                          router.push({ pathname: "/patient-file", params: { id: m.implantPatientId } } as any); } catch {}
+                      }, 60); }}
+                      style={{ paddingHorizontal: 12, paddingVertical: 8, borderRadius: 999, backgroundColor: colors.brand }}>
+                      <Text style={{ color: colors.onBrand, fontSize: 12, fontWeight: "800" }}>Open patient</Text>
+                    </Pressable>
+                    <Pressable testID="ortho-assistant-implant-open-inventory"
+                      onPress={() => openAction({ id: "inventory", label: "Open inventory",
+                        route: "/(tabs)/inventory", steps: "", guide: "👉 Inventory: implant stock." })}
+                      style={{ paddingHorizontal: 12, paddingVertical: 8, borderRadius: 999,
+                        backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border }}>
+                      <Text style={{ color: colors.brand, fontSize: 12, fontWeight: "800" }}>Inventory / stock</Text>
+                    </Pressable>
+                  </View>
+                )}
                 {!!m.sources?.length && (
                   <Text style={{ fontSize: 10, marginTop: 4, color: colors.muted }}>
                     Sources: {m.sources.map((x) => x.name).join(" · ")}
@@ -352,6 +431,9 @@ export function OrthoAssistant({ visible, onClose }: { visible: boolean; onClose
             {selected ? chip("Summary", () => ask("summary")) : null}
             {selected ? chip("Draft", () => ask("draft")) : null}
             {selected ? chip("Missing", () => ask("missing check")) : null}
+            {chip("Complete notes", () => ask("complete patients notes"))}
+            {selected ? chip("Implant details", () => ask("implant details")) : null}
+            {chip("Ward round", () => ask("ward round"))}
             {chip("Dose calc", () => setShowDose((v) => !v))}
             <Pressable testID="ortho-assistant-face-vitals" onPress={() => setShowFace((v) => !v)}
               style={{ borderRadius: 999, overflow: "hidden", shadowColor: "#0f766e", shadowOpacity: 0.35, shadowRadius: 6, elevation: 3 }}>
@@ -398,6 +480,7 @@ export function OrthoAssistant({ visible, onClose }: { visible: boolean; onClose
           )}
 
           </>)}
+          {!showFace && !showNotes && (<>
           <View style={{ flexDirection: "row", gap: 6, marginTop: 8, alignItems: "center" }}>
             <TextInput testID="ortho-assistant-patient-search" value={patientQuery} onChangeText={setPatientQuery}
               placeholder="Patient name / MR"
@@ -441,6 +524,7 @@ export function OrthoAssistant({ visible, onClose }: { visible: boolean; onClose
               <Text style={{ color: colors.onBrand, fontWeight: "700" }}>Ask</Text>
             </Pressable>
           </View>
+          </>)}
         </View>
       </KeyboardAvoidingView>
       <ZoomableImageViewer

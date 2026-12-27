@@ -6,7 +6,7 @@
 // Pulse/breathing/expression only. BP/SpO2/temp cannot from face.
 // Never auto-save: doctor edits + ticks confirm, then save.
 import React, { useEffect, useRef, useState } from "react";
-import { Platform, Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { Animated, Easing, Platform, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { useTheme } from "@/src/theme";
 import { countdownReady, detectFaceFrame, earlyFinishResult, estimateBpTrend, estimateFaceVitals, FACE_MAX_SECONDS, FACE_MEASURE_SECONDS, FACE_VITALS_SOURCE, heartbeatNow, liveExpression, parseBpMeasurement, pulseWaveform, type FaceDetection, type FaceResult, type FaceSample } from "@/src/assistant/face-vitals-logic";
 
@@ -66,6 +66,24 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
   const measureStartRef = useRef(0);
   const baselineRef = useRef<{ eyeDark: number; mouthDark: number; browDark: number } | null>(null);
   const lastUiRef = useRef(0);
+  // 1.7.2 fullscreen live scanning: animated scan line + pulsing
+  // oval ring, animation only while scanning (no idle lag).
+  const scanAnim = useRef(new Animated.Value(0)).current;
+  const ringAnim = useRef(new Animated.Value(0)).current;
+  const scanning = phase !== "idle";
+  useEffect(() => {
+    if (!scanning) return;
+    const scan = Animated.loop(Animated.sequence([
+      Animated.timing(scanAnim, { toValue: 1, duration: 1600, easing: Easing.inOut(Easing.ease), useNativeDriver: true }),
+      Animated.timing(scanAnim, { toValue: 0, duration: 1600, easing: Easing.inOut(Easing.ease), useNativeDriver: true }),
+    ]));
+    const ring = Animated.loop(Animated.sequence([
+      Animated.timing(ringAnim, { toValue: 1, duration: 900, easing: Easing.out(Easing.ease), useNativeDriver: true }),
+      Animated.timing(ringAnim, { toValue: 0, duration: 900, easing: Easing.in(Easing.ease), useNativeDriver: true }),
+    ]));
+    scan.start(); ring.start();
+    return () => { scan.stop(); ring.stop(); };
+  }, [scanning]);
 
   const stop = () => {
     if (timerRef.current) clearInterval(timerRef.current);
@@ -350,7 +368,7 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
   const ovalColor = phase === "idle" ? "#ffffff" : detection?.good ? "#35d07f" : detection?.state === "no-face" ? "#ef4444" : "#f59e0b";
   const liveStatus = phase !== "idle" && (
     <View testID="face-vitals-live" style={{ gap: 6 }}>
-      <Text testID="face-vitals-detection" style={{ fontSize: 14, fontWeight: "800", textAlign: "center", color: colors.onSurface }}>
+      <Text testID="face-vitals-detection" style={{ fontSize: 14, fontWeight: "800", textAlign: "center", color: scanning ? "#f8fafc" : colors.onSurface }}>
         {phase === "countdown" ? `Starting in ${countdown ?? 3}… keep still`
           : phase === "measuring" ? `Measuring… ${left}s ${beat ? "♥" : "♡"} ${detection?.message || ""}`
           : detection?.message || "Looking for face — centre face in oval…"}
@@ -359,10 +377,21 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
         <View testID="face-vitals-quality" style={{ height: "100%", width: `${detection?.quality || 0}%`,
           backgroundColor: detection?.good ? "#22c55e" : "#f59e0b" }} />
       </View>
-      <Text style={{ fontSize: 11, textAlign: "center", color: colors.muted }}>
-        Quality {detection?.quality || 0}/100 · Light: {detection?.light || "—"} · {detection?.still ? "Still ✓" : "Moving"}
-        {exprLive ? ` · ${exprLive}` : ""}
-      </Text>
+      <View testID="face-vitals-live-chips" style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, justifyContent: "center" }}>
+        {[
+          `${beat ? "♥" : "♡"} Pulse ${phase === "measuring" ? "measuring" : "—"}`,
+          `Breathing ${phase === "measuring" ? "measuring" : "—"}`,
+          `Quality ${detection?.quality || 0}/100`,
+          `Light ${detection?.light || "—"}`,
+          detection?.still ? "Still ✓" : "Moving",
+          ...(exprLive ? [exprLive] : []),
+        ].map((chipText) => (
+          <View key={chipText} style={{ paddingHorizontal: 9, paddingVertical: 5, borderRadius: 999,
+            backgroundColor: "rgba(15,23,42,0.72)", borderWidth: 1, borderColor: "rgba(45,212,191,0.55)" }}>
+            <Text style={{ fontSize: 11, fontWeight: "800", color: "#e2e8f0" }}>{chipText}</Text>
+          </View>
+        ))}
+      </View>
       {phase === "measuring" && (
         <View testID="face-vitals-waveform" style={{ flexDirection: "row", alignItems: "flex-end", justifyContent: "center", gap: 2, height: 44 }}>
           {(wave.length ? wave : Array.from({ length: 42 }, () => 0.5)).map((v, i) => (
@@ -374,14 +403,38 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
     </View>
   );
   return (
-    <ScrollView style={{ flex: 1 }} contentContainerStyle={{ gap: 8, paddingBottom: 8 }} keyboardShouldPersistTaps="handled">
+    <ScrollView testID={scanning ? "face-vitals-fullscreen-scan" : "face-vitals-panel"}
+      style={{ flex: 1, backgroundColor: scanning ? "#020617" : "transparent",
+        borderRadius: scanning ? 18 : 0 }}
+      contentContainerStyle={{ gap: 8, padding: scanning ? 12 : 0, paddingBottom: 12 }}
+      keyboardShouldPersistTaps="handled">
+      {scanning ? (
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+          <Text style={{ flex: 1, fontSize: 15, fontWeight: "900", color: "#f8fafc" }}>
+            {beat ? "♥" : "♡"} Live health scan
+          </Text>
+          <Pressable testID="face-vitals-minimize"
+            onPress={() => { stop(); setError("Scan minimized. No result made — start again when ready."); }}
+            style={{ paddingHorizontal: 11, paddingVertical: 7, borderRadius: 999,
+              backgroundColor: "rgba(148,163,184,0.25)" }}>
+            <Text style={{ color: "#f8fafc", fontWeight: "800", fontSize: 12 }}>— Minimize</Text>
+          </Pressable>
+          <Pressable testID="face-vitals-scan-close"
+            onPress={() => { stop(); onClose(); }}
+            style={{ paddingHorizontal: 11, paddingVertical: 7, borderRadius: 999,
+              backgroundColor: "rgba(239,68,68,0.85)" }}>
+            <Text style={{ color: "#ffffff", fontWeight: "800", fontSize: 12 }}>✕ Close</Text>
+          </Pressable>
+        </View>
+      ) : (<>
       <Text style={{ fontSize: 15, fontWeight: "800", color: colors.onSurface }}>Live face vitals (experimental)</Text>
       <Text style={{ fontSize: 12, lineHeight: 17, color: colors.muted }}>
         Pulse + breathing estimate + expression only. Cannot measure BP, SpO2, temperature from face.
         Not a monitor replacement. Low quality = no result, never a fake number.
         Face photo/video is never saved (no Supabase, no Drive); processing on this device.
       </Text>
-      <View testID="face-vitals-accurate-bp" style={{ backgroundColor: colors.surfaceTertiary, borderRadius: 12, padding: 10, gap: 6 }}>
+      </>)}
+      {!scanning && (<View testID="face-vitals-accurate-bp" style={{ backgroundColor: colors.surfaceTertiary, borderRadius: 12, padding: 10, gap: 6 }}>
         <Text style={{ fontSize: 13, fontWeight: "800", color: colors.onSurface }}>Accurate BP options</Text>
         <Text style={{ fontSize: 12, color: colors.muted }}>
           1) Manual cuff BP — accurate. 2) Bluetooth cuff (Chrome web / Android combined APK). Face BP is estimate only.
@@ -402,7 +455,7 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
         </View>
         {!!btStatus && <Text style={{ fontSize: 12, color: colors.onSurface }}>{btStatus}</Text>}
         {!selectedPatient && <Text style={{ fontSize: 12, color: colors.muted }}>To save, first Find/select patient in AI.</Text>}
-      </View>
+      </View>)}
       {Platform.OS !== "web" ? (() => {
         const NativeFace = nativeFaceView();
         if (!NativeFace) return (
@@ -413,7 +466,7 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
         );
         return (
           <>
-            <View style={{ alignSelf: "center", width: "100%", maxWidth: 320, height: 230, borderRadius: 14, overflow: "hidden", backgroundColor: "#1a1a1a" }}>
+            <View style={{ alignSelf: "center", width: "100%", maxWidth: scanning ? 560 : 320, height: scanning ? 430 : 230, borderRadius: scanning ? 22 : 14, overflow: "hidden", backgroundColor: "#1a1a1a" }}>
               <NativeFace
                 running={phase !== "idle"}
                 style={{ width: "100%", height: "100%" }}
@@ -423,19 +476,45 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
                 }}
                 onError={(ev: any) => setError(String(ev?.nativeEvent?.message || "Camera failed. Repeat."))}
               />
-              <View pointerEvents="none" style={{
-                position: "absolute", left: "50%", marginLeft: -65, top: 20, width: 130, height: 190,
-                borderWidth: 3, borderColor: ovalColor, borderRadius: 70,
+              <Animated.View pointerEvents="none" testID="face-vitals-oval-glow" style={{
+                position: "absolute", left: "50%", marginLeft: scanning ? -105 : -65,
+                top: scanning ? 36 : 20, width: scanning ? 210 : 130, height: scanning ? 320 : 190,
+                borderWidth: 3, borderColor: ovalColor, borderRadius: 110,
+                shadowColor: ovalColor, shadowOpacity: 0.9, shadowRadius: 18, elevation: 8,
+                transform: [{ scale: ringAnim.interpolate({ inputRange: [0, 1], outputRange: [1, 1.035] }) }],
               }} />
+              {scanning && (<>
+                <Animated.View pointerEvents="none" testID="face-vitals-scan-line" style={{
+                  position: "absolute", left: "18%", right: "18%", top: 0, height: 3, borderRadius: 2,
+                  backgroundColor: "#2dd4bf", shadowColor: "#2dd4bf", shadowOpacity: 1, shadowRadius: 10,
+                  transform: [{ translateY: scanAnim.interpolate({ inputRange: [0, 1], outputRange: [46, 346] }) }],
+                }} />
+                {["tl","tr","bl","br"].map((corner) => (
+                  <View key={corner} pointerEvents="none" testID={`face-vitals-corner-${corner}`} style={{
+                    position: "absolute", width: 34, height: 34,
+                    top: corner[0] === "t" ? 14 : undefined, bottom: corner[0] === "b" ? 14 : undefined,
+                    left: corner[1] === "l" ? 14 : undefined, right: corner[1] === "r" ? 14 : undefined,
+                    borderColor: "#2dd4bf",
+                    borderTopWidth: corner[0] === "t" ? 4 : 0, borderBottomWidth: corner[0] === "b" ? 4 : 0,
+                    borderLeftWidth: corner[1] === "l" ? 4 : 0, borderRightWidth: corner[1] === "r" ? 4 : 0,
+                    borderTopLeftRadius: corner === "tl" ? 14 : 0, borderTopRightRadius: corner === "tr" ? 14 : 0,
+                    borderBottomLeftRadius: corner === "bl" ? 14 : 0, borderBottomRightRadius: corner === "br" ? 14 : 0,
+                  }} />
+                ))}
+              </>)}
               {phase === "countdown" && (
                 <View pointerEvents="none" style={{ position: "absolute", left: 0, right: 0, top: 70, alignItems: "center" }}>
-                  <Text testID="face-vitals-countdown" style={{ fontSize: 64, fontWeight: "900", color: "#ffffff", textShadowColor: "#000", textShadowRadius: 8 }}>{countdown ?? 3}</Text>
+                  <View testID="face-vitals-countdown-ring" style={{ width: 104, height: 104, borderRadius: 52,
+                    borderWidth: 5, borderColor: "#2dd4bf", backgroundColor: "rgba(2,6,23,0.55)",
+                    alignItems: "center", justifyContent: "center" }}>
+                    <Text testID="face-vitals-countdown" style={{ fontSize: 52, fontWeight: "900", color: "#ffffff" }}>{countdown ?? 3}</Text>
+                  </View>
                 </View>
               )}
             </View>
             {liveStatus}
             <Text style={{ fontSize: 12, textAlign: "center", color: colors.muted }}>
-              Centre face in oval — auto-starts when good 2s, then {MEASURE_SECONDS}s measure. Keep still, do not talk.
+              {scanning ? "Keep still · do not talk" : `Centre face in oval — auto-starts when good 2s, then ${MEASURE_SECONDS}s measure. Keep still, do not talk.`}
             </Text>
             <Pressable testID="face-vitals-consent" onPress={() => setConsent((v) => !v)}
               style={{ flexDirection: "row", gap: 8, alignItems: "center" }}>
@@ -454,24 +533,50 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
         );
       })() : (
         <>
-          <View style={{ alignSelf: "center", width: "100%", maxWidth: 320, height: 230, borderRadius: 14, overflow: "hidden", backgroundColor: "#1a1a1a" }}>
+          <View style={{ alignSelf: "center", width: "100%", maxWidth: scanning ? 560 : 320, height: scanning ? 430 : 230, borderRadius: scanning ? 22 : 14, overflow: "hidden", backgroundColor: "#1a1a1a" }}>
             {React.createElement("video" as any, {
               ref: videoRef, autoPlay: true, muted: true, playsInline: true,
               style: { width: "100%", height: "100%", objectFit: "cover", transform: "scaleX(-1)" },
             })}
-            <View pointerEvents="none" style={{
-              position: "absolute", left: "50%", marginLeft: -65, top: 20, width: 130, height: 190,
-              borderWidth: 3, borderColor: ovalColor, borderRadius: 70,
-            }} />
+            <Animated.View pointerEvents="none" testID="face-vitals-oval-glow" style={{
+                position: "absolute", left: "50%", marginLeft: scanning ? -105 : -65,
+                top: scanning ? 36 : 20, width: scanning ? 210 : 130, height: scanning ? 320 : 190,
+                borderWidth: 3, borderColor: ovalColor, borderRadius: 110,
+                shadowColor: ovalColor, shadowOpacity: 0.9, shadowRadius: 18, elevation: 8,
+                transform: [{ scale: ringAnim.interpolate({ inputRange: [0, 1], outputRange: [1, 1.035] }) }],
+              }} />
+              {scanning && (<>
+                <Animated.View pointerEvents="none" testID="face-vitals-scan-line" style={{
+                  position: "absolute", left: "18%", right: "18%", top: 0, height: 3, borderRadius: 2,
+                  backgroundColor: "#2dd4bf", shadowColor: "#2dd4bf", shadowOpacity: 1, shadowRadius: 10,
+                  transform: [{ translateY: scanAnim.interpolate({ inputRange: [0, 1], outputRange: [46, 346] }) }],
+                }} />
+                {["tl","tr","bl","br"].map((corner) => (
+                  <View key={corner} pointerEvents="none" testID={`face-vitals-corner-${corner}`} style={{
+                    position: "absolute", width: 34, height: 34,
+                    top: corner[0] === "t" ? 14 : undefined, bottom: corner[0] === "b" ? 14 : undefined,
+                    left: corner[1] === "l" ? 14 : undefined, right: corner[1] === "r" ? 14 : undefined,
+                    borderColor: "#2dd4bf",
+                    borderTopWidth: corner[0] === "t" ? 4 : 0, borderBottomWidth: corner[0] === "b" ? 4 : 0,
+                    borderLeftWidth: corner[1] === "l" ? 4 : 0, borderRightWidth: corner[1] === "r" ? 4 : 0,
+                    borderTopLeftRadius: corner === "tl" ? 14 : 0, borderTopRightRadius: corner === "tr" ? 14 : 0,
+                    borderBottomLeftRadius: corner === "bl" ? 14 : 0, borderBottomRightRadius: corner === "br" ? 14 : 0,
+                  }} />
+                ))}
+              </>)}
             {phase === "countdown" && (
               <View pointerEvents="none" style={{ position: "absolute", left: 0, right: 0, top: 70, alignItems: "center" }}>
-                <Text testID="face-vitals-countdown" style={{ fontSize: 64, fontWeight: "900", color: "#ffffff", textShadowColor: "#000", textShadowRadius: 8 }}>{countdown ?? 3}</Text>
+                <View testID="face-vitals-countdown-ring" style={{ width: 104, height: 104, borderRadius: 52,
+                    borderWidth: 5, borderColor: "#2dd4bf", backgroundColor: "rgba(2,6,23,0.55)",
+                    alignItems: "center", justifyContent: "center" }}>
+                    <Text testID="face-vitals-countdown" style={{ fontSize: 52, fontWeight: "900", color: "#ffffff" }}>{countdown ?? 3}</Text>
+                  </View>
               </View>
             )}
           </View>
           {liveStatus}
           <Text style={{ fontSize: 12, textAlign: "center", color: colors.muted }}>
-            Centre face in oval — auto-starts when good 2s, then {MEASURE_SECONDS}s measure. Keep still, do not talk.
+            {scanning ? "Keep still · do not talk" : `Centre face in oval — auto-starts when good 2s, then ${MEASURE_SECONDS}s measure. Keep still, do not talk.`}
           </Text>
           <Pressable testID="face-vitals-consent" onPress={() => setConsent((v) => !v)}
             style={{ flexDirection: "row", gap: 8, alignItems: "center" }}>
@@ -497,7 +602,7 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
         </View>
       )}
       {!!result?.ok && (
-        <View testID="face-vitals-result" style={{ backgroundColor: colors.surfaceTertiary, borderRadius: 12, padding: 10, gap: 6 }}>
+        <View testID="face-vitals-result-sheet" style={{ backgroundColor: colors.surfaceTertiary, borderRadius: 12, padding: 10, gap: 6 }}>
           <Text style={{ fontSize: 14, fontWeight: "800", color: colors.onSurface }}>
             Pulse estimate: {result.pulse}/min (range {result.pulseRange?.[0]}–{result.pulseRange?.[1]})
           </Text>

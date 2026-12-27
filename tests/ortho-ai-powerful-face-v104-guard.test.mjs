@@ -9,7 +9,7 @@ const m=await import("../frontend/src/assistant/ortho-online-logic.ts");
 const logic=await import("../frontend/src/assistant/ortho-assistant-logic.ts");
 const fv=await import("../frontend/src/assistant/face-vitals-logic.ts");
 
-test("version 1.7.0",()=>assert.equal(app.version,"1.7.1"));
+test("version 1.7.0",()=>assert.equal(app.version,"1.7.2"));
 test("exact screenshot: Who iam in this app -> local who am i",()=>{
   assert.equal(logic.isWhoAmI("Who iam in this app"),true);
   const a=logic.answerWhoAmI({name:"Zahoor",role:"admin",designation:"HOD"});

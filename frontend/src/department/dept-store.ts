@@ -1287,6 +1287,7 @@ export const DEPT_KINDS = [
   "patient_visit_audit", "bug_report",
   "pending_note_settings", "doctor_specialty", "pending_note_shift", "pending_note_snooze", "note_comment",
   "mobile_bar_notification",
+  "ward_round", "discharge_checklist", "handover_note",
 ] as const;
 
 export function addDeptEntry(input: {
