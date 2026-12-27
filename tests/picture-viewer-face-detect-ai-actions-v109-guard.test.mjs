@@ -10,7 +10,7 @@ const logic=await import("../frontend/src/assistant/face-vitals-logic.ts");
 const actions=await import("../frontend/src/assistant/ai-actions-logic.ts");
 
 test("version 1.7.4 runtime, combined APK native intact",()=>{
-  assert.equal(app.version,"1.7.4"); assert.equal(app.runtimeVersion,"1.7.4");
+  assert.equal(app.version,"1.7.5"); assert.equal(app.runtimeVersion,"1.7.5");
   assert.ok(fs.existsSync("frontend/modules/ortho-face-vitals"));
   assert.ok(fs.existsSync("frontend/modules/ortho-ble-cuff"));
 });

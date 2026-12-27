@@ -3,7 +3,7 @@ const face=fs.readFileSync("frontend/src/components/face-vitals.tsx","utf8");
 const ai=fs.readFileSync("frontend/src/components/ortho-assistant.tsx","utf8");
 const notes=fs.readFileSync("frontend/src/components/ai-note-complete.tsx","utf8");
 const app=JSON.parse(fs.readFileSync("frontend/app.json","utf8")).expo;
-test("version 1.7.4",()=>{assert.equal(app.version,"1.7.4");assert.equal(app.runtimeVersion,"1.7.4");});
+test("version 1.7.4",()=>{assert.equal(app.version,"1.7.5");assert.equal(app.runtimeVersion,"1.7.5");});
 test("face sheet Back+X top every state incl needs-APK screenshot state",()=>{
   // header rendered before BP/needs-APK branch, not inside a branch
   assert.ok(face.indexOf('testID="face-vitals-header"') < face.indexOf('testID="face-vitals-android-note"'));

@@ -19,7 +19,7 @@ const adm=(id,name,ward,bed)=>rec("admission",id,
 const NOW=new Date("2026-12-27T12:00:00Z");
 
 test("version 1.7.2, native combined APK intact",()=>{
-  assert.equal(app.version,"1.7.4"); assert.equal(app.runtimeVersion,"1.7.4");
+  assert.equal(app.version,"1.7.5"); assert.equal(app.runtimeVersion,"1.7.5");
   assert.ok(fs.existsSync("frontend/modules/ortho-face-vitals"));
   assert.ok(fs.existsSync("frontend/modules/ortho-ble-cuff"));
 });
@@ -34,8 +34,8 @@ test("AI complete notes within AI: small steps, explicit Save only, next, skip/l
   assert.match(notes,/getPendingNotesForUser/); // specialty routing queue
   assert.match(notes,/aiNoteDraft/);
   assert.match(notes,/HoldVoiceMic/); // voice short input
-  // Save only on explicit tap: addNotePage inside saveAndNext only
-  assert.equal((notes.match(/addNotePage\(/g)||[]).length,1);
+  // Save only on explicit tap: pending saveAndNext + select OK save
+  assert.equal((notes.match(/addNotePage\(/g)||[]).length,2);
   assert.match(notes,/const saveAndNext/);
   assert.match(notes,/operationNoteDone: current\.noteType === "operation"/);
   assert.match(notes,/ai-note-skip/); assert.match(notes,/ai-note-later/);
