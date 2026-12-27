@@ -9,7 +9,7 @@ const ai=read("frontend/src/components/ortho-assistant.tsx");
 const index=read("frontend/app/(tabs)/index.tsx");
 const dept=read("frontend/app/(tabs)/department.tsx");
 
-test("version 1.6.93",()=>assert.equal(app.version,"1.6.94"));
+test("version 1.6.93",()=>assert.equal(app.version,"1.6.95"));
 test("AI button beautiful, left side, no overlap New Patient FAB right",()=>{
   assert.match(layout,/ortho-assistant-icon/);
   assert.match(layout,/LinearGradient/);
@@ -21,8 +21,8 @@ test("AI button beautiful, left side, no overlap New Patient FAB right",()=>{
 });
 test("voice hold + swipe up lock everywhere wired",()=>{
   for(const src of [voice,hold]){
-    assert.match(src,/onPressIn/);
-    assert.match(src,/onPressOut/);
+    assert.match(src,/onResponderGrant/);
+    assert.match(src,/onResponderRelease/);
     assert.match(src,/locked/);
     assert.match(src,/swipe|pageY/);
   }

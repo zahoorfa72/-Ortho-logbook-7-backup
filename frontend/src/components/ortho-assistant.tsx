@@ -131,6 +131,7 @@ export function OrthoAssistant({ visible, onClose }: { visible: boolean; onClose
   }, [visible]);
 
   const ask = (raw: string) => {
+   try {
     const command = raw.trim();
     if (!command) { say("ai", "Ask me, or tap:"); return; }
     say("me", command);
@@ -145,6 +146,7 @@ export function OrthoAssistant({ visible, onClose }: { visible: boolean; onClose
     const r = answerHelpDetailed(command, user?.role, lastTopicRef.current);
     lastTopicRef.current = r.topic; setChips(r.chips);
     say("ai", r.text);
+   } catch { say("ai", "Sorry, error. Try short words: pending, note, Google, dose."); }
   };
 
   const answerData = async (intent: "pending" | "today" | "stock") => {
@@ -268,8 +270,8 @@ export function OrthoAssistant({ visible, onClose }: { visible: boolean; onClose
               placeholderTextColor={colors.muted}
               style={{ flex: 1, borderWidth: 1, borderColor: colors.border, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8, fontSize: 13, color: colors.onSurface }} />
             <HoldVoiceMic testID="ortho-assistant-patient-mic" size={36} onText={setPatientQuery} />
-            <Pressable onPress={async () => {
-              if (!patientQuery.trim()) return;
+            <Pressable testID="ortho-assistant-find" onPress={async () => {
+              if (!patientQuery.trim()) { say("ai", "Write patient name or MR first."); return; }
               const found = await searchPatients(patientQuery).catch(() => []);
               setResults(found);
               if (!found.length) say("ai", "No patient found. Check spelling / sync.");
@@ -296,11 +298,11 @@ export function OrthoAssistant({ visible, onClose }: { visible: boolean; onClose
             <HoldVoiceMic testID="ortho-assistant-mic" size={40} onText={setInput} onFinal={(t) => { ask(t); setInput(""); }} />
             <TextInput testID="ortho-assistant-input" value={input} onChangeText={setInput}
               placeholder="Ask…"
-              placeholderTextColor={colors.muted} returnKeyType="send"
+              placeholderTextColor={colors.muted} returnKeyType="send" blurOnSubmit={false}
               onFocus={() => setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 250)}
               onSubmitEditing={() => { if (input.trim()) { ask(input); setInput(""); } }}
               style={{ flex: 1, borderWidth: 1, borderColor: colors.border, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 9, fontSize: 14, color: colors.onSurface }} />
-            <Pressable onPress={() => { if (input.trim()) { ask(input); setInput(""); } }}
+            <Pressable testID="ortho-assistant-ask" onPress={() => { if (input.trim()) { ask(input); setInput(""); } else say("ai", "Ask me, or tap a chip above."); }}
               style={{ paddingHorizontal: 14, paddingVertical: 10, borderRadius: 10, backgroundColor: colors.brand }}>
               <Text style={{ color: colors.onBrand, fontWeight: "700" }}>Ask</Text>
             </Pressable>

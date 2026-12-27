@@ -202,10 +202,12 @@ function OrthoAssistantLauncher() {
     const hide = Keyboard.addListener("keyboardDidHide", () => setKeyboardOpen(false));
     return () => { show.remove(); hide.remove(); };
   }, []);
-  if (!user || keyboardOpen) return null;
+  if (!user) return null;
+  // Keyboard open hides only the pill. Returning null here unmounted
+  // the whole AI modal while typing inside it (1.6.94 bug).
   return (
     <>
-      <Pressable
+      {!keyboardOpen && (<Pressable
         testID="ortho-assistant-icon"
         accessibilityLabel="Open Ortho AI assistant"
         onPress={() => {
@@ -230,7 +232,7 @@ function OrthoAssistantLauncher() {
           <Ionicons name="sparkles" size={16} color="#FFFFFF" />
           <Text style={{ color: "#FFFFFF", fontSize: 13, fontWeight: "900", letterSpacing: 0.4 }}>AI</Text>
         </LinearGradient>
-      </Pressable>
+      </Pressable>)}
       {Comp ? <Comp visible={open} onClose={() => setOpen(false)} /> : null}
     </>
   );

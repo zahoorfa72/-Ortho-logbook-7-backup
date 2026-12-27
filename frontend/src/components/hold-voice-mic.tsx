@@ -4,7 +4,7 @@
 // VoiceNoteButton with the same pattern + Urdu/Sindhi review.
 // Optional native probe only; Safari unsupported stated; typing works.
 import { useEffect, useRef, useState } from "react";
-import { PermissionsAndroid, Platform, Pressable, Text, View } from "react-native";
+import { PermissionsAndroid, Platform, Text, View } from "react-native";
 import Ionicons from "@react-native-vector-icons/ionicons";
 import { loadSpeechModule } from "@/src/components/VoiceNoteButton";
 
@@ -34,7 +34,13 @@ export function HoldVoiceMic({ onText, onFinal, size = 36, testID = "hold-voice-
     const t = spokenRef.current.trim();
     if (t) cbRef.current.onFinal?.(t);
   };
-  const stop = () => { try { moduleRef.current?.stop(); } catch {} finish(); };
+  const stop = () => { lockedRef.current = false; pressActiveRef.current = false; try { moduleRef.current?.stop(); } catch {} finish(); };
+  const restart = (speech: any) => {
+    setTimeout(() => {
+      if (!pressActiveRef.current && !lockedRef.current) return;
+      try { speech.start("en-PK"); setListening(true); } catch {}
+    }, 300);
+  };
 
   const start = async () => {
     if (listening) return;
@@ -57,9 +63,20 @@ export function HoldVoiceMic({ onText, onFinal, size = 36, testID = "hold-voice-
       cbRef.current.onText(e?.isFinal ? spokenRef.current : (spokenRef.current ? `${spokenRef.current} ${t}` : t));
     }));
     subsRef.current.push(speech.addListener("error", (e: any) => {
-      if (String(e?.error || "") !== "no-speech") finish();
+      const code = String(e?.error || "");
+      if (code === "no-speech" || code === "aborted") {
+        // Pause while locked/holding: restart, keep live text flowing.
+        if (pressActiveRef.current || lockedRef.current) restart(speech);
+        return;
+      }
+      finish();
     }));
-    subsRef.current.push(speech.addListener("end", () => { if (!pressActiveRef.current && !lockedRef.current) finish(); }));
+    subsRef.current.push(speech.addListener("end", () => {
+      // Recognition ends on pauses. Locked/holding must restart,
+      // otherwise lock shows but no words type (1.6.94 bug).
+      if (pressActiveRef.current || lockedRef.current) restart(speech);
+      else finish();
+    }));
     try {
       speech.start("en-PK"); setListening(true);
       if (!pressActiveRef.current && !lockedRef.current) stop();
@@ -68,23 +85,32 @@ export function HoldVoiceMic({ onText, onFinal, size = 36, testID = "hold-voice-
 
   return (
     <View>
-      <Pressable
+      <View
         testID={testID}
         accessibilityLabel={locked ? "Voice locked, tap to stop" : listening ? "Listening, release to stop, swipe up to lock" : "Hold to talk, swipe up to lock"}
-        onPressIn={(e) => {
+        onStartShouldSetResponder={() => true}
+        onMoveShouldSetResponder={() => true}
+        onResponderTerminationRequest={() => false}
+        onResponderGrant={(e) => {
           if (lockedRef.current) { stop(); return; }
           pressActiveRef.current = true;
           startYRef.current = e.nativeEvent.pageY;
           void start();
         }}
-        onTouchMove={(e) => {
-          if (listening && startYRef.current - e.nativeEvent.pageY > 40 && !lockedRef.current) {
+        onResponderMove={(e) => {
+          // Lock even before listening state flips (permission delay).
+          if (pressActiveRef.current && startYRef.current - e.nativeEvent.pageY > 32 && !lockedRef.current) {
             lockedRef.current = true; setLocked(true);
           }
         }}
-        onPressOut={() => {
+        onResponderRelease={() => {
           pressActiveRef.current = false;
-          if (listening && !lockedRef.current) stop();
+          if (!lockedRef.current) stop();
+        }}
+        onResponderTerminate={() => {
+          // Scroll steal must not kill locked voice.
+          pressActiveRef.current = false;
+          if (!lockedRef.current) stop();
         }}
         style={{
           width: size, height: size, borderRadius: size / 2, alignItems: "center", justifyContent: "center",
@@ -93,7 +119,7 @@ export function HoldVoiceMic({ onText, onFinal, size = 36, testID = "hold-voice-
         }}
       >
         <Ionicons name={locked ? "lock-closed" : listening ? "stop" : "mic"} size={Math.round(size * 0.5)} color="#fff" />
-      </Pressable>
+      </View>
       {listening && (
         <Text style={{ position: "absolute", bottom: size + 6, right: 0, width: 170, fontSize: 11, color: "#B3261E", textAlign: "right" }}>
           {locked ? "Locked · tap mic to stop" : "Release to stop · swipe ↑ lock"}

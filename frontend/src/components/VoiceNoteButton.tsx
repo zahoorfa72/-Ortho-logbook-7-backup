@@ -120,7 +120,13 @@ export function VoiceNoteButton({ onLive, onFinal, onStart, language: languagePr
     setReview({ original: t.original, english: t.english });
   };
 
-  const stopVoice = () => { try { moduleRef.current?.stop(); } catch {} finish(); };
+  const stopVoice = () => { lockedRef.current = false; pressActiveRef.current = false; try { moduleRef.current?.stop(); } catch {} finish(); };
+  const restartVoice = (speech: any, locale: string) => {
+    setTimeout(() => {
+      if (!pressActiveRef.current && !lockedRef.current) return;
+      try { speech.start(locale); setListening(true); } catch {}
+    }, 300);
+  };
   const toggle = async () => {
     if (listening) { stopVoice(); return; }
     if (moduleRef.current === undefined) moduleRef.current = loadSpeechModule();
@@ -161,7 +167,10 @@ export function VoiceNoteButton({ onLive, onFinal, onStart, language: languagePr
     subsRef.current.push(speech.addListener("volumechange", (event: any) => setLevel(voiceLevel01(event?.value))));
     subsRef.current.push(speech.addListener("error", (event: any) => {
       const code = String(event?.error || "");
-      if (code === "no-speech") return; // keep listening; Chrome pauses between words
+      if (code === "no-speech" || code === "aborted") {
+        if (pressActiveRef.current || lockedRef.current) restartVoice(speech, String(picked.locale || "en-PK"));
+        return;
+      }
       if (code && code !== "aborted" && !spokenRef.current.trim()) {
         setNote(code === "not-allowed"
           ? "Microphone permission needed — allow it, then tap mic again."
@@ -176,8 +185,8 @@ export function VoiceNoteButton({ onLive, onFinal, onStart, language: languagePr
       finish();
     }));
     subsRef.current.push(speech.addListener("end", () => {
-      // Chrome ends recognition on pauses even with continuous=true.
-      // With words, finish; without, reset so mic is not stuck red.
+      // Locked/holding: restart so words keep typing after a pause.
+      if (pressActiveRef.current || lockedRef.current) { restartVoice(speech, String(picked.locale || "en-PK")); return; }
       finish();
     }));
     // Native OrthoVoice.start(lang: String) takes ONLY the language
@@ -206,26 +215,33 @@ export function VoiceNoteButton({ onLive, onFinal, onStart, language: languagePr
   return (
     <View style={{ gap: 6 }} testID="voice-note">
       <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }} testID="voice-language-selector">
-        <Pressable testID="voice-note-button"
-          onPressIn={(e) => {
+        <View testID="voice-note-button"
+          onStartShouldSetResponder={() => true}
+          onMoveShouldSetResponder={() => true}
+          onResponderTerminationRequest={() => false}
+          onResponderGrant={(e) => {
             if (lockedRef.current) { stopVoice(); return; }
             pressActiveRef.current = true; startYRef.current = e.nativeEvent.pageY;
             void toggle();
           }}
-          onTouchMove={(e) => {
-            if (listening && startYRef.current - e.nativeEvent.pageY > 40 && !lockedRef.current) {
+          onResponderMove={(e) => {
+            if (pressActiveRef.current && startYRef.current - e.nativeEvent.pageY > 32 && !lockedRef.current) {
               lockedRef.current = true; setLocked(true);
             }
           }}
-          onPressOut={() => {
+          onResponderRelease={() => {
             pressActiveRef.current = false;
-            if (listening && !lockedRef.current) stopVoice();
+            if (!lockedRef.current) stopVoice();
+          }}
+          onResponderTerminate={() => {
+            pressActiveRef.current = false;
+            if (!lockedRef.current) stopVoice();
           }}
           accessibilityLabel={locked ? "Voice locked, tap mic to stop" : listening ? "Listening, release to stop, swipe up to lock" : "Hold mic and talk, swipe up to lock, words type live on the page"}
           style={{ width: hideLanguages ? 44 : 38, height: hideLanguages ? 44 : 38, borderRadius: 22, alignItems: "center", justifyContent: "center",
             backgroundColor: listening ? "#B3261E" : "#2F5D46", transform: [{ scale: listening ? 1.12 : 1 }] }}>
           <Ionicons name={locked ? "lock-closed" : listening ? "stop" : "mic"} size={20} color="#fff" />
-        </Pressable>
+        </View>
         {!hideLanguages && VOICE_LANGUAGES.map((item) => {
           const active = language === item.id;
           return (
