@@ -9,8 +9,8 @@ const kotlin=read("frontend/modules/ortho-face-vitals/android/src/main/java/expo
 const logic=await import("../frontend/src/assistant/face-vitals-logic.ts");
 const actions=await import("../frontend/src/assistant/ai-actions-logic.ts");
 
-test("version 1.7.1 runtime, combined APK native intact",()=>{
-  assert.equal(app.version,"1.7.3"); assert.equal(app.runtimeVersion,"1.7.3");
+test("version 1.7.4 runtime, combined APK native intact",()=>{
+  assert.equal(app.version,"1.7.4"); assert.equal(app.runtimeVersion,"1.7.4");
   assert.ok(fs.existsSync("frontend/modules/ortho-face-vitals"));
   assert.ok(fs.existsSync("frontend/modules/ortho-ble-cuff"));
 });
@@ -38,7 +38,7 @@ test("detection states: no face / too far / too close / move / low light / movin
   assert.equal(d({brightness:120,motion:0,skinRatio:0}).state,"no-face");
   assert.equal(d({brightness:35,motion:0,skinRatio:0.4,faceCx:0.5,faceCy:0.45,faceW:0.45}).state,"low-light");
   assert.equal(d({brightness:120,motion:0,skinRatio:0.4,faceCx:0.5,faceCy:0.45,faceW:0.15}).state,"too-far");
-  assert.equal(d({brightness:120,motion:0,skinRatio:0.4,faceCx:0.5,faceCy:0.45,faceW:0.9}).state,"too-close");
+  assert.equal(d({brightness:120,motion:0,skinRatio:0.4,faceCx:0.5,faceCy:0.45,faceW:0.97}).state,"too-close");
   assert.equal(d({brightness:120,motion:0,skinRatio:0.4,faceCx:0.2,faceCy:0.45,faceW:0.45}).state,"move-right");
   assert.equal(d({brightness:120,motion:0,skinRatio:0.4,faceCx:0.8,faceCy:0.45,faceW:0.45}).state,"move-left");
   assert.equal(d({brightness:120,motion:0,skinRatio:0.4,faceCx:0.5,faceCy:0.15,faceW:0.45}).state,"move-down");

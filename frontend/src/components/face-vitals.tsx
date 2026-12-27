@@ -6,7 +6,7 @@
 // Pulse/breathing/expression only. BP/SpO2/temp cannot from face.
 // Never auto-save: doctor edits + ticks confirm, then save.
 import React, { useEffect, useRef, useState } from "react";
-import { Animated, Easing, Platform, Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { Animated, BackHandler, Easing, PanResponder, Platform, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { useTheme } from "@/src/theme";
 import { countdownReady, detectFaceFrame, earlyFinishResult, estimateBpTrend, estimateFaceVitals, FACE_MAX_SECONDS, FACE_MEASURE_SECONDS, FACE_VITALS_SOURCE, heartbeatNow, liveExpression, parseBpMeasurement, pulseWaveform, type FaceDetection, type FaceResult, type FaceSample } from "@/src/assistant/face-vitals-logic";
 
@@ -92,6 +92,20 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
     streamRef.current = null; setRunning(false); setPhase("idle"); setCountdown(null); goodSinceRef.current = null;
   };
   useEffect(() => stop, []);
+  // 1.7.4: sheet must NEVER trap the user (screenshot 22:14 PKT:
+  // Android needs-APK state had no back/close at all). Every state
+  // shows Back + X at top; Android hardware back closes this sheet
+  // only and returns to AI chat; swipe-down on the header handle too.
+  const closeSheet = () => { stop(); onClose(); };
+  useEffect(() => {
+    if (Platform.OS === "web") return;
+    const sub = BackHandler.addEventListener("hardwareBackPress", () => { closeSheet(); return true; });
+    return () => sub.remove();
+  }, []);
+  const swipeDown = useRef(PanResponder.create({
+    onMoveShouldSetPanResponder: (_e, g) => g.dy > 24 && Math.abs(g.dy) > Math.abs(g.dx) * 1.5,
+    onPanResponderRelease: (_e, g) => { if (g.dy > 70) closeSheet(); },
+  })).current;
 
 
   const finishMeasure = (samples: FaceSample[], early?: FaceResult) => {
@@ -115,7 +129,10 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
       lastUiRef.current = now;
       setDetection(det);
       if (!baselineRef.current && det.good) baselineRef.current = { eyeDark: sample.eyeDark, mouthDark: sample.mouthDark, browDark: sample.browDark };
-      setExprLive(liveExpression(sample, baselineRef.current));
+      setExprLive(liveExpression({ ...sample,
+        eyeOpen: sample.eyeOpen !== undefined && sample.eyeOpen >= 0 ? sample.eyeOpen : undefined,
+        mouthOpen: sample.mouthOpen !== undefined && sample.mouthOpen >= 0 ? sample.mouthOpen : undefined,
+      }, baselineRef.current));
       if (ph === "measuring") { setWave(pulseWaveform(samplesRef.current)); setBeat(heartbeatNow(samplesRef.current)); }
     }
     if (ph === "detecting") {
@@ -172,6 +189,54 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
       if (!video) { setError("Camera view not ready. Close and open again."); stop(); return; }
       video.srcObject = stream; video.muted = true; video.playsInline = true;
       await video.play();
+      // 1.7.4 real landmark detection: MediaPipe FaceLandmarker via
+      // CDN/WASM (internet once, model cached by browser), on-device
+      // processing, no face stored. Falls back to FaceDetector/skin.
+      (async () => {
+        try {
+          const vision: any = await import(
+            /* webpackIgnore: true */
+            "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs" as any);
+          const fileset = await vision.FilesetResolver.forVisionTasks(
+            "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm");
+          const landmarker = await vision.FaceLandmarker.createFromOptions(fileset, {
+            baseOptions: { modelAssetPath:
+              "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task",
+              delegate: "GPU" },
+            runningMode: "VIDEO", numFaces: 1,
+            outputFaceBlendshapes: true,
+          });
+          const tick = () => {
+            if (!streamRef.current) { try { landmarker.close(); } catch {} return; }
+            try {
+              const res = landmarker.detectForVideo(video, performance.now());
+              const lm = res?.faceLandmarks?.[0];
+              if (lm?.length) {
+                let minX = 1, maxX = 0, minY = 1, maxY = 0;
+                for (const pt of lm) {
+                  if (pt.x < minX) minX = pt.x; if (pt.x > maxX) maxX = pt.x;
+                  if (pt.y < minY) minY = pt.y; if (pt.y > maxY) maxY = pt.y;
+                }
+                const bs: Record<string, number> = {};
+                for (const c of res.faceBlendshapes?.[0]?.categories || []) bs[c.categoryName] = c.score;
+                const eyeOpen = 1 - Math.max(bs.eyeBlinkLeft || 0, bs.eyeBlinkRight || 0);
+                const mouthOpen = Math.max(bs.jawOpen || 0, bs.mouthOpen || 0);
+                const browRaise = Math.max(bs.browInnerUp || 0,
+                  ((bs.browOuterUpLeft || 0) + (bs.browOuterUpRight || 0)) / 2);
+                const browDown = Math.max(bs.browDownLeft || 0, bs.browDownRight || 0);
+                (globalThis as any).__orthoFaceBox = {
+                  cx: 1 - (minX + maxX) / 2, cy: (minY + maxY) / 2, // mirrored preview
+                  w: maxX - minX, h: maxY - minY, at: Date.now(),
+                  eyeOpen, mouthOpen,
+                  browRaise: browDown > 0.45 ? 0.2 : 0.5 + browRaise / 2,
+                };
+              }
+            } catch {}
+            setTimeout(tick, 140);
+          };
+          tick();
+        } catch { /* offline/CDN blocked: FaceDetector + skin fallback */ }
+      })();
       const doc: any = (globalThis as any).document;
       const canvas = doc.createElement("canvas"); canvas.width = 160; canvas.height = 120;
       const ctx = canvas.getContext("2d", { willReadFrequently: true });
@@ -212,14 +277,32 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
           }
           const det = (globalThis as any).__orthoFaceBox as any;
           const fresh = det && Date.now() - det.at < 1200;
+          // 1.7.4 pulse ROI: forehead + cheeks from landmark box
+          // (mirrored x), not fixed zones when face is off-centre.
+          let roiGreen = forehead.green, roiBright = forehead.brightness;
+          if (fresh && det.w) {
+            const cxp = (1 - det.cx) * 160, cyp = det.cy * 120, fw = det.w * 160, fh = (det.h || det.w * 1.3) * 120;
+            const fhZone = zone(data, Math.max(0, cxp - fw * 0.22), Math.min(160, cxp + fw * 0.22),
+              Math.max(0, cyp - fh * 0.46), Math.max(2, cyp - fh * 0.28));
+            const cheekL = zone(data, Math.max(0, cxp - fw * 0.42), Math.max(2, cxp - fw * 0.14),
+              cyp, Math.min(120, cyp + fh * 0.2));
+            const cheekR = zone(data, Math.min(158, cxp + fw * 0.14), Math.min(160, cxp + fw * 0.42),
+              cyp, Math.min(120, cyp + fh * 0.2));
+            roiGreen = (fhZone.green + cheekL.green + cheekR.green) / 3;
+            roiBright = fhZone.brightness;
+          }
           handleSample({
-            t: Date.now(), green: forehead.green, brightness: forehead.brightness, motion,
+            t: Date.now(), green: roiGreen, brightness: roiBright, motion,
             eyeDark: eyes.darkRatio, mouthDark: mouth.darkRatio, browDark: brow.darkRatio,
             faceCx: fresh ? det.cx : sn > 40 ? sx / sn / 160 : undefined,
             faceCy: fresh ? det.cy : sn > 40 ? sy / sn / 120 : undefined,
             faceW: fresh ? det.w : sn > 40 ? (maxX - minX) / 160 : undefined,
             faceH: fresh ? det.h : sn > 40 ? (maxY - minY) / 120 : undefined,
             skinRatio: ovalN ? ovalSkin / ovalN : 0,
+            eyeOpen: fresh ? det.eyeOpen : undefined,
+            mouthOpen: fresh ? det.mouthOpen : undefined,
+            browRaise: fresh ? det.browRaise : undefined,
+            landmark: !!fresh,
           });
           // Optional browser FaceDetector (Chrome): better box, on-device.
           const FD = (globalThis as any).FaceDetector;
@@ -413,21 +496,41 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
           <Text style={{ flex: 1, fontSize: 15, fontWeight: "900", color: "#f8fafc" }}>
             {beat ? "♥" : "♡"} Live health scan
           </Text>
+          <Pressable testID="face-vitals-back" accessibilityLabel="Back to AI chat"
+            onPress={closeSheet}
+            style={{ paddingHorizontal: 11, paddingVertical: 7, borderRadius: 999,
+              backgroundColor: "rgba(45,212,191,0.85)" }}>
+            <Text style={{ color: "#042f2e", fontWeight: "800", fontSize: 12 }}>← Back</Text>
+          </Pressable>
           <Pressable testID="face-vitals-minimize"
             onPress={() => { stop(); setError("Scan minimized. No result made — start again when ready."); }}
             style={{ paddingHorizontal: 11, paddingVertical: 7, borderRadius: 999,
               backgroundColor: "rgba(148,163,184,0.25)" }}>
             <Text style={{ color: "#f8fafc", fontWeight: "800", fontSize: 12 }}>— Minimize</Text>
           </Pressable>
-          <Pressable testID="face-vitals-scan-close"
-            onPress={() => { stop(); onClose(); }}
+          <Pressable testID="face-vitals-scan-close" accessibilityLabel="Close face vitals"
+            onPress={closeSheet}
             style={{ paddingHorizontal: 11, paddingVertical: 7, borderRadius: 999,
               backgroundColor: "rgba(239,68,68,0.85)" }}>
             <Text style={{ color: "#ffffff", fontWeight: "800", fontSize: 12 }}>✕ Close</Text>
           </Pressable>
         </View>
       ) : (<>
-      <Text style={{ fontSize: 15, fontWeight: "800", color: colors.onSurface }}>Live face vitals (experimental)</Text>
+      <View testID="face-vitals-header" {...swipeDown.panHandlers}
+        style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 2 }}>
+        <Pressable testID="face-vitals-back" accessibilityLabel="Back to AI chat" onPress={closeSheet}
+          style={{ paddingHorizontal: 12, paddingVertical: 8, borderRadius: 999, backgroundColor: colors.brand }}>
+          <Text style={{ color: colors.onBrand, fontWeight: "800", fontSize: 13 }}>← Back to AI</Text>
+        </Pressable>
+        <Text style={{ flex: 1, fontSize: 15, fontWeight: "800", color: colors.onSurface }}>Live face vitals (experimental)</Text>
+        <Pressable testID="face-vitals-close" accessibilityLabel="Close face vitals" onPress={closeSheet}
+          style={{ width: 36, height: 36, borderRadius: 18, alignItems: "center", justifyContent: "center",
+            backgroundColor: colors.surfaceTertiary }}>
+          <Text style={{ fontSize: 17, fontWeight: "900", color: colors.onSurface }}>✕</Text>
+        </Pressable>
+      </View>
+      <View testID="face-vitals-swipe-handle" {...swipeDown.panHandlers}
+        style={{ alignSelf: "center", width: 52, height: 5, borderRadius: 3, backgroundColor: colors.border }} />
       <Text style={{ fontSize: 12, lineHeight: 17, color: colors.muted }}>
         Pulse + breathing estimate + expression only. Cannot measure BP, SpO2, temperature from face.
         Not a monitor replacement. Low quality = no result, never a fake number.
@@ -527,7 +630,7 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
               {!running
                 ? btn(result ? "Repeat — live detection" : "Start live detection", startAndroid, !consent, "face-vitals-start")
                 : btn(phase === "measuring" ? `Measuring… ${left}s — Cancel` : "Cancel detection", () => { stop(); setError("Measure cancelled. No result made."); }, false, "face-vitals-cancel")}
-              {btn("Close", () => { stop(); onClose(); })}
+              {btn("Close — back to AI", closeSheet, false, "face-vitals-close-bottom")}
             </View>
           </>
         );
@@ -589,7 +692,7 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
             {!running
               ? btn(result ? "Repeat — live detection" : "Start live detection", start, !consent, "face-vitals-start")
               : btn(phase === "measuring" ? `Measuring… ${left}s — Cancel` : "Cancel detection", () => { stop(); setError("Measure cancelled. No result made."); }, false, "face-vitals-cancel")}
-            {btn("Close", () => { stop(); onClose(); })}
+            {btn("Close — back to AI", closeSheet, false, "face-vitals-close-bottom")}
           </View>
         </>
       )}

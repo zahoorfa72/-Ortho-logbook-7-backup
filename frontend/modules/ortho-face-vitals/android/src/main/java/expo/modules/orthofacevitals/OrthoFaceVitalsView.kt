@@ -14,6 +14,10 @@ import androidx.lifecycle.LifecycleOwner
 import expo.modules.kotlin.AppContext
 import expo.modules.kotlin.viewevent.EventDispatcher
 import expo.modules.kotlin.views.ExpoView
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.face.FaceDetection
+import com.google.mlkit.vision.face.FaceDetectorOptions
+import com.google.mlkit.vision.face.FaceLandmark
 import java.util.concurrent.Executors
 import kotlin.math.abs
 
@@ -26,6 +30,18 @@ class OrthoFaceVitalsView(context: Context, appContext: AppContext) : ExpoView(c
   private var running = false
   private var lastEmit = 0L
   private var prev: DoubleArray? = null
+  // 1.7.4 ML Kit cached face (box + eye/mouth), updated async.
+  @Volatile private var mlBox: DoubleArray? = null // cx,cy,w,h,eyeOpen,mouthOpen
+  @Volatile private var mlAt = 0L
+  private val faceDetector by lazy {
+    FaceDetection.getClient(
+      FaceDetectorOptions.Builder()
+        .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
+        .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_ALL)
+        .setClassificationMode(FaceDetectorOptions.CLASSIFICATION_MODE_ALL)
+        .build()
+    )
+  }
 
   init {
     previewView.scaleType = PreviewView.ScaleType.FILL_CENTER
@@ -175,6 +191,38 @@ class OrthoFaceVitalsView(context: Context, appContext: AppContext) : ExpoView(c
       val motion = if (p == null) 0.0 else abs(cur[0] - p[0]) + abs(cur[1] - p[1]) + abs(cur[2] - p[2])
       prev = cur
       val blob = skinBlob(image)
+      // ML Kit on the same frame (async, numbers only, frame not stored)
+      try {
+        val media = image.image
+        if (media != null && now - mlAt > 180) {
+          mlAt = now
+          val input = InputImage.fromMediaImage(media, image.imageInfo.rotationDegrees)
+          faceDetector.process(input).addOnSuccessListener { faces ->
+            val face = faces.firstOrNull()
+            if (face != null) {
+              val box = face.boundingBox
+              val iw = if (image.imageInfo.rotationDegrees % 180 == 0) image.width else image.height
+              val ih = if (image.imageInfo.rotationDegrees % 180 == 0) image.height else image.width
+              val leftEye = face.getLandmark(FaceLandmark.LEFT_EYE)?.position
+              val rightEye = face.getLandmark(FaceLandmark.RIGHT_EYE)?.position
+              val mouthB = face.getLandmark(FaceLandmark.MOUTH_BOTTOM)?.position
+              val nose = face.getLandmark(FaceLandmark.NOSE_BASE)?.position
+              val eyeOpen = listOfNotNull(face.leftEyeOpenProbability, face.rightEyeOpenProbability)
+                .average().takeIf { !it.isNaN() } ?: 1.0
+              val mouthOpen = if (mouthB != null && nose != null && box.height() > 0)
+                ((mouthB.y - nose.y) / box.height()).toDouble().coerceIn(0.0, 1.0) else 0.0
+              mlBox = doubleArrayOf(
+                (box.centerX().toDouble() / iw).coerceIn(0.0, 1.0),
+                (box.centerY().toDouble() / ih).coerceIn(0.0, 1.0),
+                (box.width().toDouble() / iw).coerceIn(0.0, 1.0),
+                (box.height().toDouble() / ih).coerceIn(0.0, 1.0),
+                eyeOpen, mouthOpen
+              )
+            }
+          }
+        }
+      } catch (_: Exception) {}
+      val ml = if (now - mlAt < 1500) mlBox else null
       post {
         if (running) onSample(mapOf(
           "t" to now.toDouble(),
@@ -185,11 +233,14 @@ class OrthoFaceVitalsView(context: Context, appContext: AppContext) : ExpoView(c
           "mouthDark" to mouth[2],
           "browDark" to brow[2],
           // 1.7.1 detection states for JS live feedback/countdown
-          "faceCx" to if (blob[0] >= 0) blob[0] else -1.0,
-          "faceCy" to if (blob[1] >= 0) blob[1] else -1.0,
-          "faceW" to blob[2],
-          "faceH" to blob[3],
-          "skinRatio" to blob[4]
+          "faceCx" to (ml?.get(0) ?: if (blob[0] >= 0) blob[0] else -1.0),
+          "faceCy" to (ml?.get(1) ?: if (blob[1] >= 0) blob[1] else -1.0),
+          "faceW" to (ml?.get(2) ?: blob[2]),
+          "faceH" to (ml?.get(3) ?: blob[3]),
+          "skinRatio" to blob[4],
+          "eyeOpen" to (ml?.get(4) ?: -1.0),
+          "mouthOpen" to (ml?.get(5) ?: -1.0),
+          "landmark" to (ml != null)
         ))
       }
     } catch (_: Exception) {

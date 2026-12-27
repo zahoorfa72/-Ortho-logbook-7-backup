@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { useFonts, loadAsync as loadFontAsync } from "expo-font";
 import { Stack } from "expo-router";
-import { Appearance, AppState, DeviceEventEmitter, InteractionManager, Keyboard, KeyboardAvoidingView, LogBox, Platform, Pressable, StatusBar, Text, View } from "react-native";
+import { Appearance, AppState, DeviceEventEmitter, InteractionManager, Keyboard, KeyboardAvoidingView, LogBox, Modal, Platform, Pressable, StatusBar, Text, View } from "react-native";
 import { LinearGradient } from "expo-linear-gradient";
 import Ionicons from "@react-native-vector-icons/ionicons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -230,6 +230,52 @@ function OrthoAssistantLauncher() {
   const [Comp, setComp] = useState<any>(null);
   const [open, setOpen] = useState(false);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
+  // 1.7.4: suggestion on open AND on foreground after >=2h (first
+  // open after update shows once). Rendered in its own Modal so it
+  // sits ABOVE the pending-notes popup Modal (screenshot: pill was
+  // hidden under it). Last-open updates when app goes background.
+  const [suggestAi, setSuggestAi] = useState(false);
+  const [suggestKey, setSuggestKey] = useState(0);
+  useEffect(() => {
+    let alive = true; let timer: any = null; let remount: any = null;
+    const readLast = async (key: string): Promise<number | null> => {
+      if (Platform.OS === "web") return Number(globalThis.localStorage?.getItem(key)) || null;
+      const AsyncStorage = (await import("@react-native-async-storage/async-storage")).default;
+      return Number(await AsyncStorage.getItem(key)) || null;
+    };
+    const writeLast = async (key: string) => {
+      try {
+        if (Platform.OS === "web") globalThis.localStorage?.setItem(key, String(Date.now()));
+        else {
+          const AsyncStorage = (await import("@react-native-async-storage/async-storage")).default;
+          await AsyncStorage.setItem(key, String(Date.now()));
+        }
+      } catch {}
+    };
+    const check = async () => {
+      try {
+        const { AI_LAST_OPEN_KEY, AI_SUGGEST_SHOW_MS, shouldShowAiSuggestion } =
+          await import("@/src/assistant/ai-pill-suggest-logic");
+        const last = await readLast(AI_LAST_OPEN_KEY);
+        await writeLast(AI_LAST_OPEN_KEY);
+        if (alive && shouldShowAiSuggestion(last, Date.now())) {
+          setSuggestAi(true);
+          // Re-mount once shortly after, so a pending-notes Modal
+          // presented a moment later cannot cover the suggestion.
+          remount = setTimeout(() => { if (alive) setSuggestKey((k) => k + 1); }, 900);
+          if (timer) clearTimeout(timer);
+          timer = setTimeout(() => { if (alive) setSuggestAi(false); }, AI_SUGGEST_SHOW_MS + 900);
+        }
+      } catch {}
+    };
+    check();
+    const sub = AppState.addEventListener("change", (state) => {
+      if (state === "active") check();
+      else import("@/src/assistant/ai-pill-suggest-logic")
+        .then((m) => writeLast(m.AI_LAST_OPEN_KEY)).catch(() => {});
+    });
+    return () => { alive = false; sub.remove(); if (timer) clearTimeout(timer); if (remount) clearTimeout(remount); };
+  }, []);
   useEffect(() => {
     const show = Keyboard.addListener("keyboardDidShow", () => setKeyboardOpen(true));
     const hide = Keyboard.addListener("keyboardDidHide", () => setKeyboardOpen(false));
@@ -244,6 +290,7 @@ function OrthoAssistantLauncher() {
         testID="ortho-assistant-icon"
         accessibilityLabel="Open Ortho AI assistant"
         onPress={() => {
+          setSuggestAi(false); // tap dismisses suggestion, opens AI
           if (Comp) { setOpen(true); return; }
           import("@/src/components/ortho-assistant")
             .then(m => { setComp(() => m.OrthoAssistant); setOpen(true); })
@@ -260,12 +307,51 @@ function OrthoAssistantLauncher() {
         <LinearGradient
           colors={scheme === "dark" ? ["#34D399", "#0F766E", "#155E75"] : ["#22C55E", "#15803D", "#0E7490"]}
           start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }}
-          style={{ flexDirection: "row", alignItems: "center", gap: 5, paddingHorizontal: 13, paddingVertical: 9, borderRadius: 999, borderWidth: 1, borderColor: "rgba(255,255,255,0.55)" }}
+          style={{ flexDirection: "row", alignItems: "center", gap: 5,
+            paddingHorizontal: suggestAi ? 20 : 13, paddingVertical: suggestAi ? 14 : 9,
+            borderRadius: 999, borderWidth: 1, borderColor: "rgba(255,255,255,0.55)" }}
         >
-          <Ionicons name="sparkles" size={16} color="#FFFFFF" />
-          <Text style={{ color: "#FFFFFF", fontSize: 13, fontWeight: "900", letterSpacing: 0.4 }}>AI</Text>
+          <Ionicons name="sparkles" size={suggestAi ? 22 : 16} color="#FFFFFF" />
+          <Text style={{ color: "#FFFFFF", fontSize: suggestAi ? 16 : 13, fontWeight: "900", letterSpacing: 0.4 }}>AI</Text>
         </LinearGradient>
       </Pressable>)}
+      {suggestAi && !open && (
+        <Modal key={suggestKey} visible transparent animationType="fade"
+          onRequestClose={() => setSuggestAi(false)}>
+          <View pointerEvents="box-none" testID="ortho-ai-suggest-layer"
+            style={{ flex: 1, zIndex: 2000, elevation: 30 }}>
+            <Pressable testID="ortho-ai-suggest-bubble"
+              onPress={() => { setSuggestAi(false);
+                if (Comp) { setOpen(true); return; }
+                import("@/src/components/ortho-assistant")
+                  .then(m => { setComp(() => m.OrthoAssistant); setOpen(true); }).catch(() => {}); }}
+              style={{ position: "absolute", left: 14, bottom: insets.bottom + 158,
+                backgroundColor: "#0f172a", borderRadius: 14, paddingHorizontal: 12, paddingVertical: 9,
+                borderWidth: 1, borderColor: "rgba(45,212,191,0.7)",
+                shadowColor: "#000", shadowOpacity: 0.3, shadowRadius: 8 }}>
+              <Text style={{ color: "#f8fafc", fontSize: 12, fontWeight: "800" }}>
+                ✨ Try Ortho AI — notes, implant, dose help</Text>
+            </Pressable>
+            <Pressable testID="ortho-ai-suggest-pill" accessibilityLabel="Open Ortho AI assistant"
+              onPress={() => { setSuggestAi(false);
+                if (Comp) { setOpen(true); return; }
+                import("@/src/components/ortho-assistant")
+                  .then(m => { setComp(() => m.OrthoAssistant); setOpen(true); }).catch(() => {}); }}
+              style={{ position: "absolute", left: 14, bottom: insets.bottom + 92,
+                borderRadius: 999, shadowColor: "#14532D", shadowOpacity: 0.4, shadowRadius: 10,
+                shadowOffset: { width: 0, height: 3 } }}>
+              <LinearGradient colors={["#22C55E", "#15803D", "#0E7490"]}
+                start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }}
+                style={{ flexDirection: "row", alignItems: "center", gap: 5,
+                  paddingHorizontal: 20, paddingVertical: 14, borderRadius: 999,
+                  borderWidth: 1, borderColor: "rgba(255,255,255,0.55)" }}>
+                <Ionicons name="sparkles" size={22} color="#FFFFFF" />
+                <Text style={{ color: "#FFFFFF", fontSize: 16, fontWeight: "900", letterSpacing: 0.4 }}>AI</Text>
+              </LinearGradient>
+            </Pressable>
+          </View>
+        </Modal>
+      )}
       {Comp ? <Comp visible={open} onClose={() => setOpen(false)} /> : null}
     </>
   );

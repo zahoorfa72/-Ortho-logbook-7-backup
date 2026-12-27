@@ -14,4 +14,6 @@ dependencies {
   implementation "androidx.camera:camera-camera2:1.6.0"
   implementation "androidx.camera:camera-lifecycle:1.6.0"
   implementation "androidx.camera:camera-view:1.6.0"
+  // 1.7.4 real face landmarks/box (combined APK only, on-device)
+  implementation "com.google.mlkit:face-detection:16.1.7"
 }

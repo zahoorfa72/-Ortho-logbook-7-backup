@@ -299,7 +299,13 @@ export function OrthoAssistant({ visible, onClose }: { visible: boolean; onClose
   );
 
   return (
-    <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
+    <Modal visible={visible} animationType="slide" transparent onRequestClose={() => {
+      // 1.7.4: Android back closes only the top sheet, never traps.
+      if (picViewer) setPicViewer(null);
+      else if (showFace) setShowFace(false);
+      else if (showNotes) setShowNotes(false);
+      else onClose();
+    }}>
       <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : "height"} style={{ flex: 1, justifyContent: "flex-end", backgroundColor: "rgba(0,0,0,0.35)" }}>
         <View testID="ortho-assistant" style={{ height: "92%", backgroundColor: colors.surface, borderTopLeftRadius: 18, borderTopRightRadius: 18, padding: 14 }}>
           {!showFace && !showNotes && (<>
@@ -446,7 +452,14 @@ export function OrthoAssistant({ visible, onClose }: { visible: boolean; onClose
             </Pressable>
           </View>
           {showDose && (
-            <View style={{ marginTop: 8, gap: 6 }}>
+            <View testID="ortho-assistant-dose-panel" style={{ marginTop: 8, gap: 6 }}>
+              <View style={{ flexDirection: "row", alignItems: "center" }}>
+                <Text style={{ flex: 1, fontSize: 13, fontWeight: "800", color: colors.onSurface }}>Dose calculator</Text>
+                <Pressable testID="ortho-assistant-dose-close" accessibilityLabel="Close dose calculator"
+                  onPress={() => setShowDose(false)} style={{ padding: 6 }}>
+                  <Ionicons name="close" size={20} color={colors.onSurface} />
+                </Pressable>
+              </View>
               <View style={{ flexDirection: "row", gap: 6 }}>
                 <TextInput value={doseMed} onChangeText={setDoseMed} placeholder="Medicine"
                   placeholderTextColor={colors.muted}

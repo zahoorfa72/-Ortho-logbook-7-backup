@@ -19,7 +19,7 @@ const adm=(id,name,ward,bed)=>rec("admission",id,
 const NOW=new Date("2026-12-27T12:00:00Z");
 
 test("version 1.7.2, native combined APK intact",()=>{
-  assert.equal(app.version,"1.7.3"); assert.equal(app.runtimeVersion,"1.7.3");
+  assert.equal(app.version,"1.7.4"); assert.equal(app.runtimeVersion,"1.7.4");
   assert.ok(fs.existsSync("frontend/modules/ortho-face-vitals"));
   assert.ok(fs.existsSync("frontend/modules/ortho-ble-cuff"));
 });
