@@ -2,8 +2,9 @@ package expo.modules.orthofacevitals
 
 import android.content.Context
 import android.util.Size
-import android.widget.FrameLayout
+import androidx.annotation.OptIn
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.ExperimentalGetImage
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
@@ -177,7 +178,11 @@ class OrthoFaceVitalsView(context: Context, appContext: AppContext) : ExpoView(c
       if (ovalN > 0) ovalSkin.toDouble() / ovalN else 0.0)
   }
 
+  // ImageProxy.image is experimental in CameraX: without this opt-in the
+  // Kotlin compile fails (APK build #107, release step).
+  @OptIn(ExperimentalGetImage::class)
   private fun analyse(image: ImageProxy) {
+    var keepOpenForMlKit = false
     try {
       val now = System.currentTimeMillis()
       if (!running || now - lastEmit < 50) return
@@ -203,8 +208,6 @@ class OrthoFaceVitalsView(context: Context, appContext: AppContext) : ExpoView(c
               val box = face.boundingBox
               val iw = if (image.imageInfo.rotationDegrees % 180 == 0) image.width else image.height
               val ih = if (image.imageInfo.rotationDegrees % 180 == 0) image.height else image.width
-              val leftEye = face.getLandmark(FaceLandmark.LEFT_EYE)?.position
-              val rightEye = face.getLandmark(FaceLandmark.RIGHT_EYE)?.position
               val mouthB = face.getLandmark(FaceLandmark.MOUTH_BOTTOM)?.position
               val nose = face.getLandmark(FaceLandmark.NOSE_BASE)?.position
               val eyeOpen = listOfNotNull(face.leftEyeOpenProbability, face.rightEyeOpenProbability)
@@ -219,7 +222,11 @@ class OrthoFaceVitalsView(context: Context, appContext: AppContext) : ExpoView(c
                 eyeOpen, mouthOpen
               )
             }
+          }.addOnCompleteListener {
+            // Close only after ML Kit finished reading the frame buffer.
+            try { image.close() } catch (_: Exception) {}
           }
+          keepOpenForMlKit = true
         }
       } catch (_: Exception) {}
       val ml = if (now - mlAt < 1500) mlBox else null
@@ -245,7 +252,7 @@ class OrthoFaceVitalsView(context: Context, appContext: AppContext) : ExpoView(c
       }
     } catch (_: Exception) {
     } finally {
-      image.close()
+      if (!keepOpenForMlKit) image.close()
     }
   }
 }
