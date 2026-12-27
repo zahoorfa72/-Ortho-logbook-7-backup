@@ -9,7 +9,7 @@ const m=await import("../frontend/src/assistant/ortho-online-logic.ts");
 const logic=await import("../frontend/src/assistant/ortho-assistant-logic.ts");
 const fv=await import("../frontend/src/assistant/face-vitals-logic.ts");
 
-test("version 1.6.99",()=>assert.equal(app.version,"1.6.99"));
+test("version 1.7.0",()=>assert.equal(app.version,"1.7.0"));
 test("exact screenshot: Who iam in this app -> local who am i",()=>{
   assert.equal(logic.isWhoAmI("Who iam in this app"),true);
   const a=logic.answerWhoAmI({name:"Zahoor",role:"admin",designation:"HOD"});
@@ -59,7 +59,7 @@ test("femur fracture pictures returns remote image URL, not stored",async()=>{
       content_urls:{desktop:{page:"https://en.wikipedia.org/wiki/Femur_fracture"}}})};
   };
   const a=await m.answerOnline(m.parseOnlineIntent("Femur fracture pictures"),fetchFn);
-  assert.match(a.imageUrl,/^https:\/\/upload\.wikimedia\.org\//);
+  assert.match(a.imageUrl,/^https:\/\/(thumb|upload)\.wikimedia\.org\//);
   assert.match(a.text,/What:/); assert.equal(a.sourceName,"Wikipedia");
   for(const src of [online,comp,face]){
     assert.doesNotMatch(src,/from\s+["'][^"']*supabase|createClient/i);

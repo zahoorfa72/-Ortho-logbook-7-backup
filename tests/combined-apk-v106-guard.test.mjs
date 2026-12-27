@@ -4,8 +4,8 @@ import fs from "node:fs";
 const read = (p) => fs.readFileSync(new URL("../" + p, import.meta.url), "utf8");
 test("combined APK 1.6.98 notifications face vitals bluetooth cuff", () => {
   const app = JSON.parse(read("frontend/app.json")).expo;
-  assert.equal(app.version, "1.6.99");
-  assert.equal(app.runtimeVersion, "1.6.99");
+  assert.equal(app.version, "1.7.0");
+  assert.equal(app.runtimeVersion, "1.7.0");
   assert.ok(app.plugins.includes("expo-notifications"));
   assert.ok(app.plugins.includes("./plugins/with-face-vitals-ble"));
   assert.ok(app.android.permissions.includes("android.permission.POST_NOTIFICATIONS"));
