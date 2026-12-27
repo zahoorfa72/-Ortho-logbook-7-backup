@@ -9,6 +9,7 @@ export type OnlineKind = "medicine" | "dose" | "operation" | "implant" | "medica
 export type OnlineIntent = {
   kind: OnlineKind; term: string; brand?: string; wantsPicture?: boolean;
   strong?: boolean; weightKg?: number; ageYears?: number;
+  pictureKind?: "xray" | "clinical";
   concentrationMgPerMl?: number; strengthMg?: number;
 };
 export type MedicalPicture = { imageUrl: string; imageCaption: string; imageSourceUrl: string };
@@ -50,7 +51,7 @@ const BRANDS: Record<string, [string, string]> = {
   disprin: ["aspirin", "disprin"], nuberol: ["acetaminophen and orphenadrine", "nuberol"],
 };
 const GENERICS = ["paracetamol","acetaminophen","diclofenac","ibuprofen","naproxen","tramadol","morphine","codeine","cefazolin","cefuroxime","ceftriaxone","cefotaxime","amoxicillin","metronidazole","gentamicin","vancomycin","ciprofloxacin","levofloxacin","enoxaparin","heparin","tranexamic acid","omeprazole","ondansetron","dexamethasone","prednisolone","gabapentin","pregabalin","ketorolac","meloxicam","celecoxib","aspirin","clopidogrel","insulin","metformin","amlodipine","losartan","furosemide","cefaclor","cephradine","etoricoxib","mefenamic acid","esomeprazole","pantoprazole","famotidine","cetirizine","loratadine","montelukast","salbutamol","hydrocortisone","methylprednisolone","amikacin","meropenem","linezolid","clindamycin","doxycycline","azithromycin","clarithromycin","warfarin","atorvastatin","bisoprolol","atenolol","enalapril","tamsulosin"];
-const IMPLANTS = ["dhs","dynamic hip screw","pfna","pfn","im nail","intramedullary nail","locking plate","dcp","dynamic compression plate","k wire","kirschner wire","external fixator","ilizarov","cannulated screw","tension band wiring","tbw","buttress plate","lcp","hip prosthesis","knee prosthesis","bone cement","pedicle screw"];
+const IMPLANTS = ["dhs","dynamic hip screw","pfna","pfn","im nail","intramedullary nail","dynamic condylar screw","locking plate","dcp","dynamic compression plate","k wire","kirschner wire","external fixator","ilizarov","cannulated screw","tension band wiring","tbw","buttress plate","lcp","hip prosthesis","knee prosthesis","bone cement","pedicle screw"];
 const OPERATIONS = ["total knee replacement","total hip replacement","hemiarthroplasty","arthroscopy","acl reconstruction","orif","open reduction internal fixation","closed reduction","fasciotomy","amputation","arthrodesis","osteotomy","laminectomy","discectomy","carpal tunnel release","tendon repair","skin graft","total knee arthroplasty","total hip arthroplasty","meniscectomy"];
 const MEDICAL_WORDS = /\b(fracture|dislocation|sprain|strain|arthritis|osteoporosis|osteomyelitis|infection|pain|injury|trauma|tendon|ligament|meniscus|cartilage|nerve|muscle|bone|joint|femur|tibia|fibula|humerus|radius|ulna|pelvis|spine|vertebra|knee|hip|shoulder|elbow|wrist|ankle|anatomy|syndrome|disease|tumor|tumour|cancer|diabetes|hypertension|asthma|pneumonia|sepsis|thrombosis|embolism|compartment|gangrene|ulcer|wound|burn|deformity|scoliosis|stenosis|hernia|abscess|cellulitis|bursitis|tendinitis|gout|rickets|necrosis|nonunion|malunion|contracture|paralysis|weakness|numbness|swelling|fever|cough|jaundice|anemia|anaemia|bleeding|shock|seizure|stroke|heart|liver|kidney|lung|brain|blood|vitamin|calcium|physiotherapy|cast|splint|traction|prosthesis|xray|x-ray|mri|ultrasound)\b/;
 function numbers(q: string) {
@@ -72,7 +73,7 @@ const APP_ONLY = /\b(operation note|pending|popup|google|backup|notification|pur
 // only (Wikipedia, Wikimedia Commons, openFDA, RxNav). No Google or
 // other search engine. Typo/synonym/abbreviation/Roman-Urdu tolerant.
 const ABBREV: Record<string,string> = {
-  dhs:"dynamic hip screw", pfna:"proximal femoral nail antirotation", pfn:"proximal femoral nail",
+  dhs:"dynamic hip screw", dcs:"dynamic condylar screw", pfna:"proximal femoral nail antirotation", pfn:"proximal femoral nail",
   "im nail":"intramedullary nail", "im rod":"intramedullary rod",
   orif:"open reduction internal fixation", tbw:"tension band wiring",
   lcp:"locking compression plate", dcp:"dynamic compression plate",
@@ -112,13 +113,18 @@ export function normalizeMedicalQuery(raw:string):string{
 }
 export function isPictureFollowUp(raw:string):boolean{
   const q=clean(normalizeMedicalQuery(raw)).toLowerCase();
-  return /^(send|show|give|bring)?\s*(me\s+)?(more\s+)?(pictures?|images?|photos?|diagrams?|x-?rays?|tasveer)?\s*(please)?$/.test(q)
-    && /\b(pictures?|images?|photos?|diagrams?|x-?rays?|more)\b/.test(q)
-    || /^(more|again|or dikhao|dikhao)$/.test(q);
+  if(/^(more|again|or dikhao|dikhao)$/.test(q)) return true;
+  if(!/\b(pictures?|images?|photos?|diagrams?|x-?rays?|radiographs?)\b/.test(q)) return false;
+  // Only filler + picture words: "send more xray pictures" is a
+  // follow-up on the last topic, never a generic "more xray" search.
+  const rest=q.replace(/\b(send|show|give|bring|me|more|please|pictures?|images?|photos?|diagrams?|x-?rays?|radiographs?|clinical|tasveer)\b/g," ").trim();
+  return rest==="";
 }
 export function resolvePictureFollowUp(raw:string,lastTerm:string):OnlineIntent|null{
   if(!isPictureFollowUp(raw)||!clean(lastTerm)) return null;
-  return {kind:"picture",term:clean(lastTerm).toLowerCase(),wantsPicture:true,strong:true};
+  const q=clean(raw).toLowerCase();
+  return {kind:"picture",term:clean(lastTerm).toLowerCase(),wantsPicture:true,strong:true,
+    pictureKind:/\bclinical\b/.test(q)?"clinical":/\b(x-?rays?|radiographs?)\b/.test(q)?"xray":undefined};
 }
 const ANATOMY_SWAP: [RegExp,string][] = [
   [/\bfemur\b/g,"femoral"],[/\bfemoral\b/g,"femur"],[/\btibia\b/g,"tibial"],[/\btibial\b/g,"tibia"],
@@ -139,6 +145,8 @@ export function expandMedicalQueries(term:string,kind?:string):string[]{
     add("orthopedic plate"); add("internal fixation"); add("locking compression plate");
     if(/\bdistal\b/.test(t)&&/\btibia|tibial\b/.test(t)) add("pilon fracture");
   }
+  if(/dynamic condylar screw/.test(t)){ add("condylar screw"); add("dynamic condylar screw"); }
+  if(/dynamic hip screw/.test(t)){ add("hip screw"); add("dynamic hip screw"); }
   if(/\b(screw|nail|rod|fixator|wire|pin)\b/.test(t)){ add(t+" orthopedic implant"); add("list of orthopedic implants"); add("internal fixation"); }
   if(/\bfracture\b/.test(t)){
     const bone=t.replace(/\bfracture\b/g,"").trim();
@@ -156,6 +164,8 @@ export function parseOnlineIntent(raw: string): OnlineIntent | null {
   if (APP_ONLY.test(q)) return null;
   const nums = numbers(q);
   const wantsPicture = /\b(picture|pictures|image|images|photo|photos|diagram|xray|x-ray|radiograph)\b/.test(q);
+  const pictureKind = /\bclinical\b/.test(q) ? "clinical" as const
+    : /\b(xray|x-ray|radiograph)\b/.test(q) ? "xray" as const : undefined;
   const wantsDose = /\b(dose|dosage|mg\/kg|calculate|calc|how much)\b/.test(q) || !!nums.weightKg;
   for (const [name, [generic, brand]] of Object.entries(BRANDS)) {
     if (q.includes(" " + name + " "))
@@ -171,20 +181,20 @@ export function parseOnlineIntent(raw: string): OnlineIntent | null {
     return null;
   }
   for (const name of IMPLANTS) if (q.includes(name))
-    return { kind: "implant", term: name === "dhs" ? "dynamic hip screw" : name, wantsPicture, strong: true, ...nums };
+    return { kind: "implant", term: name, wantsPicture, pictureKind, strong: true, ...nums };
   for (const name of OPERATIONS) if (q.includes(name))
     return { kind: "operation", term: name, wantsPicture, strong: true, ...nums };
   if (/\b(implant|plate|screw|nail|rod|fixator|prosthesis|wire|pin)\b/.test(q)) {
     const t = clean(q).replace(/\b(picture|pictures|image|images|photo|photos|diagram|show|send|me|please)\b/g, " ").replace(/\s+/g, " ").trim();
-    if (t.length >= 2) return { kind: "implant", term: t, wantsPicture, strong: true, ...nums };
+    if (t.length >= 2) return { kind: "implant", term: t, wantsPicture, pictureKind, strong: true, ...nums };
   }
   if (/\b(operation|surgery|procedure)\b/.test(q)) { const t = stripAsk(q); if (t.length >= 3) return { kind: "operation", term: t, wantsPicture, strong: true, ...nums }; }
   const term = stripAsk(q);
   if (term.length < 3) return null;
-  if (wantsPicture) return { kind: "picture", term, wantsPicture: true, strong: true, ...nums };
-  if (MEDICAL_WORDS.test(q)) return { kind: "medical", term, wantsPicture, strong: true, ...nums };
+  if (wantsPicture) return { kind: "picture", term, wantsPicture: true, pictureKind, strong: true, ...nums };
+  if (MEDICAL_WORDS.test(q)) return { kind: "medical", term, wantsPicture, pictureKind, strong: true, ...nums };
   if (/^\s*(what is|whats|tell me about|info about|about)\b/.test(q))
-    return { kind: "medical", term, wantsPicture, strong: true, ...nums };
+    return { kind: "medical", term, wantsPicture, pictureKind, strong: true, ...nums };
   // Bare phrase medical fallback; component checks local patient names first.
   return { kind: "medical", term, wantsPicture, strong: false, ...nums };
 }
@@ -345,7 +355,7 @@ export async function fetchMedicine(intent: OnlineIntent, fetchFn: FetchFn = fet
     fetchedAt: new Date().toISOString().slice(0, 10),
   };
   if (intent.wantsPicture) {
-    const imgs = await fetchMedicalPictures(term, fetchFn).catch(() => [] as MedicalPicture[]);
+    const imgs = await fetchMedicalPictures(term, fetchFn, [], { pictureKind: intent.pictureKind }).catch(() => [] as MedicalPicture[]);
     if (imgs.length) { ans.images = imgs; Object.assign(ans, imgs[0]); }
     else ans.pictureFailed = true;
   }
@@ -392,24 +402,69 @@ VERIFIED_PICTURES["femoral fracture"] = VERIFIED_PICTURES["femur fracture"];
 VERIFIED_PICTURES["tibial fracture"] = VERIFIED_PICTURES["tibia fracture"];
 VERIFIED_PICTURES["distal tibial plate"] = VERIFIED_PICTURES["distal tibia plate"];
 VERIFIED_PICTURES["dhs"] = VERIFIED_PICTURES["dynamic hip screw"];
+VERIFIED_PICTURES["dynamic condylar screw"] = [
+  pic("https://thumb.wikimedia.org/wikipedia/commons/thumb/8/8d/Dynamic_condylar_screw.jpg/960px-Dynamic_condylar_screw.jpg", "Dynamic condylar screw (DCS) plate", "https://commons.wikimedia.org/wiki/File:Dynamic_condylar_screw.jpg"),
+];
+VERIFIED_PICTURES["dcs"] = VERIFIED_PICTURES["dynamic condylar screw"];
+VERIFIED_PICTURES["dynamic condylar screw plate"] = VERIFIED_PICTURES["dynamic condylar screw"];
 function verifiedPictures(term: string): MedicalPicture[] {
   const t = clean(normalizeMedicalQuery(term)).toLowerCase();
   if (VERIFIED_PICTURES[t]) return VERIFIED_PICTURES[t];
   for (const k of Object.keys(VERIFIED_PICTURES)) if (t.includes(k) || k.includes(t)) return VERIFIED_PICTURES[k];
   return [];
 }
-function scorePicture(term: string, title: string): number {
-  const words = term.toLowerCase().split(/\s+/).filter((w) => w.length > 3);
-  let score = 0;
-  for (const w of words) if (title.toLowerCase().includes(w)) score += 3;
-  if (/x-?ray|radiograph|diagram|anatomy|illustration|fracture|plate|screw|fixation/i.test(title)) score += 2;
-  if (/logo|map|flag|icon|portrait|arthropod|epiphyseal/i.test(title)) score -= 8;
+// 1.7.0 strict medical relevance: wrong pictures are worse than no
+// picture. Title/description/category must match the medical query
+// AND carry a medical marker; non-medical lookalikes are blacklisted
+// (NASA galaxy for "xray", car number plate / picnic plates for
+// "DCS plate", bloody snow injury photos for "femur fracture").
+const PICTURE_BLACKLIST = /\b(nasa|galaxy|nebula|telescope|chandra|webb|space|astronomy|car|license plate|number plate|plate makers|picnic|food|dinner|snow|blood|bloody|president|limo|washington|figment|logo|map|flag|icon|portrait|arthropod|epiphyseal|biomechanics|simulation|\bcad\b|\bfem\b|happy .*patient|dodo|extinct|dinosaur|fossil|paleontology|anoplosaurus|birds plate)\b/;
+const MEDICAL_MARKER = /\b(femur|femoral|tibia|tibial|fibula|humerus|humeral|radius|radial|ulna|ulnar|pelvis|pelvic|clavicle|patella|ankle|wrist|elbow|shoulder|knee|hip|spine|vertebra|bone|joint|fracture|dislocation|radiograph|x-?ray|diagram|anatomy|illustration|orthopedic|orthopaedic|implant|fixation|osteosynthesis|arthroplasty|prosthesis|screw|nail|rod|fixator|ligament|tendon|meniscus|cartilage|muscle|nerve|arthritis|osteoporosis|osteomyelitis|surgery|surgical|condylar|locking|compression|plate fixation)\b/;
+const WORD_SYNONYMS: Record<string,string[]> = {
+  femur:["femur","femoral","thigh bone"], femoral:["femoral","femur","thigh bone"],
+  tibia:["tibia","tibial","shinbone"], tibial:["tibial","tibia","shinbone"],
+  humerus:["humerus","humeral"], humeral:["humeral","humerus"],
+  radius:["radius","radial"], ulna:["ulna","ulnar"], pelvis:["pelvis","pelvic"],
+  fibula:["fibula","fibular"], xray:["x-ray","xray","radiograph"],
+  "x-ray":["x-ray","xray","radiograph"], radiograph:["radiograph","x-ray","xray"],
+};
+export function pictureRelevance(term: string, titleText: string,
+  opts: { pictureKind?: "xray" | "clinical" } = {}, metaText = ""): number {
+  const title = clean(titleText).toLowerCase().replace(/_/g, " ");
+  const meta = clean(metaText).toLowerCase().replace(/_/g, " ");
+  const clinical = opts.pictureKind === "clinical" || /\b(open fracture|clinical)\b/.test(term.toLowerCase());
+  if (PICTURE_BLACKLIST.test(title) || PICTURE_BLACKLIST.test(meta)) return -100;
+  if (!clinical && /\b(open|wound|injury|patient)\b/.test(title)
+      && !/radiograph|x-?ray|diagram/.test(title)) return -100;
+  if (!MEDICAL_MARKER.test(title) && !MEDICAL_MARKER.test(meta)) return -100;
+  const words = clean(normalizeMedicalQuery(term)).toLowerCase()
+    .replace(/\b(picture|pictures|image|images|photo|photos|diagram|show|send|more|please)\b/g, " ")
+    .split(/\s+/).filter((w) => w.length > 2);
+  let score = 0; let matched = 0;
+  for (const w of words) {
+    const variants = WORD_SYNONYMS[w] || [w];
+    if (variants.some((v) => title.includes(v))) { score += 3; matched++; }
+  }
+  if (!matched) return -100;
+  // A lone generic word ("plate") is not medical relevance.
+  const specific = words.filter((w) => !/^(plate|screw|nail|rod|pin|wire|bone|joint|picture)$/.test(w));
+  if (specific.length && !specific.some((w) => (WORD_SYNONYMS[w] || [w]).some((v) => title.includes(v))))
+    return -100;
+  if (/radiograph|x-?ray/.test(title)) score += 3;
+  if (/diagram|illustration|anatomy/.test(title)) score += 2;
+  if (opts.pictureKind === "xray")
+    score += /radiograph|x-?ray/.test(title) ? 4 : /diagram|illustration/.test(title) ? 1 : -3;
   return score;
 }
-async function commonsSearch(query: string, fetchFn: FetchFn): Promise<MedicalPicture[]> {
+export const PICTURE_MIN_SCORE = 6;
+function scorePicture(term: string, title: string, opts?: { pictureKind?: "xray" | "clinical" }): number {
+  return pictureRelevance(term, title, opts);
+}
+type PicOpts = { pictureKind?: "xray" | "clinical" };
+async function commonsSearch(query: string, fetchFn: FetchFn, term = query, opts?: PicOpts): Promise<MedicalPicture[]> {
   const url = "https://commons.wikimedia.org/w/api.php?action=query&format=json&formatversion=2&origin=*"
-    + "&generator=search&gsrnamespace=6&gsrlimit=10&gsrsearch=" + encodeURIComponent(query + " filetype:bitmap")
-    + "&prop=imageinfo&iiprop=url%7Cmime&iiurlwidth=640";
+    + "&generator=search&gsrnamespace=6&gsrlimit=10&gsrsearch=" + encodeURIComponent(query)
+    + "&prop=imageinfo&iiprop=url%7Cmime%7Cextmetadata&iiurlwidth=640";
   const data = await fetchJsonRetry(fetchFn, url, 12000);
   return (data?.query?.pages || []).map((p: any) => {
     const info = p?.imageinfo?.[0] || {};
@@ -417,12 +472,14 @@ async function commonsSearch(query: string, fetchFn: FetchFn): Promise<MedicalPi
     if (!/^image\/(jpeg|png)$/.test(info.mime || "")) return null;
     const u = stripUtm(info.thumburl || info.url || "");
     if (!isWikimediaImageUrl(u)) return null;
+    const meta = clean((info.extmetadata?.Categories?.value || "") + " "
+      + String(info.extmetadata?.ImageDescription?.value || "").replace(/<[^>]+>/g, " "));
     return { ...pic(u, title.replace(/\.(jpe?g|png)$/i, "").replace(/_/g, " "),
       clean(info.descriptionurl) || "https://commons.wikimedia.org/wiki/" + encodeURIComponent("File:" + title.replace(/ /g, "_"))),
-      _s: scorePicture(query, title) };
+      _s: pictureRelevance(term, title, opts, meta) };
   }).filter(Boolean);
 }
-async function commonsCategory(term: string, fetchFn: FetchFn): Promise<MedicalPicture[]> {
+async function commonsCategory(term: string, fetchFn: FetchFn, opts?: PicOpts): Promise<MedicalPicture[]> {
   const cats = [titleCase(term) + "s", titleCase(term.replace(/\bfemur\b/g, "femoral")) + "s"];
   const all: any[] = [];
   for (const cat of [...new Set(cats)]) {
@@ -435,13 +492,13 @@ async function commonsCategory(term: string, fetchFn: FetchFn): Promise<MedicalP
         const info = p?.imageinfo?.[0] || {}; const title = clean(p?.title).replace(/^File:/i, "");
         const u = stripUtm(info.thumburl || info.url || "");
         if (/^image\/(jpeg|png)$/.test(info.mime || "") && isWikimediaImageUrl(u))
-          all.push({ ...pic(u, title.replace(/\.(jpe?g|png)$/i, "").replace(/_/g, " "), clean(info.descriptionurl)), _s: scorePicture(term, title) });
+          all.push({ ...pic(u, title.replace(/\.(jpe?g|png)$/i, "").replace(/_/g, " "), clean(info.descriptionurl)), _s: scorePicture(term, title, opts) });
       }
     } catch {}
   }
   return all;
 }
-async function wikipediaPageImages(titles: string[], fetchFn: FetchFn): Promise<MedicalPicture[]> {
+async function wikipediaPageImages(titles: string[], fetchFn: FetchFn, term = "", opts?: PicOpts): Promise<MedicalPicture[]> {
   if (!titles.length) return [];
   const url = "https://en.wikipedia.org/w/api.php?action=query&format=json&formatversion=2&origin=*&redirects=1"
     + "&titles=" + encodeURIComponent(titles.slice(0, 6).join("|"))
@@ -450,43 +507,48 @@ async function wikipediaPageImages(titles: string[], fetchFn: FetchFn): Promise<
   return (data?.query?.pages || []).map((p: any) => {
     const u = stripUtm(p?.thumbnail?.source || p?.original?.source || "");
     if (!isWikimediaImageUrl(u)) return null;
-    return { ...pic(u, clean(p?.title), "https://en.wikipedia.org/wiki/" + encodeURIComponent(clean(p?.title).replace(/ /g, "_"))), _s: 9 };
+    const rel = term ? pictureRelevance(term, clean(p?.title) + " " + clean(p?.pageimage), opts) : 6;
+    if (rel < PICTURE_MIN_SCORE) return null;
+    return { ...pic(u, clean(p?.title), "https://en.wikipedia.org/wiki/" + encodeURIComponent(clean(p?.title).replace(/ /g, "_"))), _s: rel + 5 };
   }).filter(Boolean);
 }
-async function openversePictures(term: string, fetchFn: FetchFn): Promise<MedicalPicture[]> {
+async function openversePictures(term: string, fetchFn: FetchFn, opts?: PicOpts): Promise<MedicalPicture[]> {
   const data = await fetchJson(fetchFn,
     "https://api.openverse.org/v1/images/?page_size=6&q=" + encodeURIComponent(term), 9000);
   return (data?.results || []).map((r: any) => {
     const u = clean(r?.url);
     if (!/^https:\/\//.test(u) || !/\.(jpe?g|png)(\?|$)/i.test(u)) return null;
-    return { ...pic(u, clean(r?.title) || term, clean(r?.foreign_landing_url) || u), _s: scorePicture(term, clean(r?.title)) };
+    return { ...pic(u, clean(r?.title) || term, clean(r?.foreign_landing_url) || u), _s: scorePicture(term, clean(r?.title), opts) };
   }).filter(Boolean);
 }
 export async function fetchMedicalPictures(term: string, fetchFn: FetchFn = fetch as any,
-  articleTitles: string[] = []): Promise<MedicalPicture[]> {
+  articleTitles: string[] = [], opts?: PicOpts): Promise<MedicalPicture[]> {
   const queries = expandMedicalQueries(term).slice(0, 4);
   const guesses = [...new Set([...articleTitles, titleCase(queries[0] || term),
     ...(/\bplate\b/.test(term) ? ["Orthopedic plate"] : []),
     ...(/femur fracture/.test(term) ? ["Femoral fracture"] : [])])].filter(Boolean);
   const jobs = [
-    wikipediaPageImages(guesses, fetchFn),
-    ...queries.map((q) => commonsSearch(q, fetchFn)),
-    commonsCategory(term, fetchFn),
+    wikipediaPageImages(guesses, fetchFn, term, opts),
+    ...queries.map((q) => commonsSearch(q, fetchFn, term, opts)),
+    ...queries.slice(0, 2).map((q) => commonsSearch(q + " filetype:bitmap", fetchFn, term, opts)),
+    commonsCategory(term, fetchFn, opts),
   ];
   const settled = await Promise.allSettled(jobs);
   let all: any[] = [];
   for (const r of settled) if (r.status === "fulfilled") all.push(...r.value);
   if (!all.length) {
-    try { all = await openversePictures(term, fetchFn); } catch {}
+    try { all = await openversePictures(term, fetchFn, opts); } catch {}
   }
   // Verified direct fallback always merged (image CDN separate from
   // API): guarantees femur/distal-tibia-plate pictures even if every
   // search API is busy on slow LTE.
-  all.push(...verifiedPictures(term).map((v, i) => ({ ...v, _s: 8 - i })));
+  // Verified curated medical pictures rank first, always.
+  all.push(...verifiedPictures(term).map((v, i) => ({ ...v, _s: 30 - i })));
   const seen = new Set<string>(); const out: MedicalPicture[] = [];
   for (const x of all.sort((a, b) => (b._s || 0) - (a._s || 0))) {
     const key = x.imageUrl.replace(/\/\d+px-/, "/");
-    if (seen.has(key) || (x._s ?? 0) < 0) continue;
+    // Fewer correct pictures beat 4 wrong ones: strict threshold.
+    if (seen.has(key) || (x._s ?? 0) < PICTURE_MIN_SCORE) continue;
     seen.add(key); out.push({ imageUrl: x.imageUrl, imageCaption: x.imageCaption, imageSourceUrl: x.imageSourceUrl });
     if (out.length >= 4) break;
   }
@@ -565,7 +627,7 @@ export async function fetchTopic(intent: OnlineIntent, fetchFn: FetchFn = fetch 
   const term = intent.term;
   // Pictures + text multi-source in parallel; text shown first,
   // gallery updates the same answer when ready.
-  const imgP = fetchMedicalPictures(term, fetchFn).catch(() => [] as MedicalPicture[]);
+  const imgP = fetchMedicalPictures(term, fetchFn, [], { pictureKind: intent.pictureKind }).catch(() => [] as MedicalPicture[]);
   let candidates: WikiCandidate[] = [];
   let textError: any = null;
   try { candidates = await wikipediaCandidates(intent, fetchFn); }
@@ -604,13 +666,14 @@ export async function fetchTopic(intent: OnlineIntent, fetchFn: FetchFn = fetch 
     opts.onText({ ...ans, text: ans.text + "\nLoading pictures…" });
   }
   let imgs = await imgP;
-  if (!imgs.length && isWikimediaImageUrl(best.thumb || "")) {
+  if (!imgs.length && isWikimediaImageUrl(best.thumb || "")
+      && pictureRelevance(term, best.title, { pictureKind: intent.pictureKind }) >= PICTURE_MIN_SCORE) {
     imgs = [pic(best.thumb!, best.title, best.url)];
   }
   if (imgs.length) { ans.images = imgs; Object.assign(ans, imgs[0]); }
   else if (intent.wantsPicture) {
     ans.pictureFailed = true;
-    ans.text += "\nPicture could not load. Tap Retry pictures.";
+    ans.text += "\nNo suitable medical picture found. Tap Retry pictures.";
   }
   return ans;
 }

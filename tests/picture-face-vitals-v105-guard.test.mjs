@@ -8,7 +8,7 @@ const face=read("frontend/src/components/face-vitals.tsx");
 const m=await import("../frontend/src/assistant/ortho-online-logic.ts");
 const fv=await import("../frontend/src/assistant/face-vitals-logic.ts");
 
-test("version 1.6.99",()=>{assert.equal(app.version,"1.6.99");assert.equal(app.runtimeVersion,"1.6.99");});
+test("version 1.7.0",()=>{assert.equal(app.version,"1.7.0");assert.equal(app.runtimeVersion,"1.7.0");});
 
 test("exact: Femur Fracture picture, slow text source -> picture fallback parallel",async()=>{
   const order=[];
@@ -23,7 +23,7 @@ test("exact: Femur Fracture picture, slow text source -> picture fallback parall
     return {ok:false,status:503,json:async()=>({})};
   };
   const a=await m.answerOnline(m.parseOnlineIntent("Femur Fracture picture"),fetchFn);
-  assert.match(a.imageUrl,/^https:\/\/upload\.wikimedia\.org\//);
+  assert.match(a.imageUrl,/^https:\/\/(thumb|upload)\.wikimedia\.org\//);
   assert.match(a.sourceName,/Wikimedia/);
   assert.ok(order.includes("commons"),"picture searched in parallel");
   assert.match(online,/Promise\.allSettled/); assert.match(online,/fetchJsonRetry/);
@@ -42,7 +42,7 @@ test("picture retry: first commons fails, retry succeeds",async()=>{
       content_urls:{desktop:{page:"https://en.wikipedia.org/wiki/Femoral_fracture"}}})};
   };
   const a=await m.answerOnline(m.parseOnlineIntent("Femur fracture pictures"),fetchFn);
-  assert.ok(n>=2,"retried"); assert.match(a.imageUrl,/upload\.wikimedia/); assert.match(a.text,/What:/);
+  assert.ok(n>=2,"retried"); assert.match(a.imageUrl,/(thumb|upload)\.wikimedia/); assert.match(a.text,/What:/);
 });
 
 const mk=(bpm,secs,fps,amp=2.5,light=130,motion=1)=>Array.from({length:Math.round(secs*fps)},(_,i)=>{
