@@ -21,10 +21,11 @@ import {
   type AssistantExtras, type AssistantPatient,
 } from "@/src/assistant/ortho-assistant-logic";
 import {
-  answerOnline, parseOnlineIntent, ONLINE_CACHE_KEY, type OnlineIntent,
+  answerOnline, parseOnlineIntent, resolvePictureFollowUp, ONLINE_CACHE_KEY,
+  type MedicalPicture, type OnlineIntent,
 } from "@/src/assistant/ortho-online-logic";
 
-type Msg = { from: "me" | "ai"; text: string; sourceName?: string; sourceUrl?: string; fetchedAt?: string; cached?: boolean; imageUrl?: string; imageCaption?: string; imageSourceUrl?: string };
+type Msg = { id?: number; from: "me" | "ai"; text: string; sourceName?: string; sourceUrl?: string; fetchedAt?: string; cached?: boolean; imageUrl?: string; imageCaption?: string; imageSourceUrl?: string; images?: MedicalPicture[]; sources?: { name: string; url: string }[]; retryText?: string };
 
 async function searchPatients(q: string): Promise<AssistantPatient[]> {
   const { db } = await import("@/src/db/database");
@@ -91,10 +92,17 @@ export function OrthoAssistant({ visible, onClose }: { visible: boolean; onClose
   const [draft, setDraft] = useState("");
   const [chips, setChips] = useState<string[]>(["Purpose?", "Femur fracture pictures", "Augmentin dose 60 kg", "Pending notes"]);
   const lastTopicRef = useRef("");
+  const lastMedicalTermRef = useRef("");
+  const msgIdRef = useRef(0);
   const scrollRef = useRef<ScrollView>(null);
 
-  const say = (from: Msg["from"], text: string, extra?: Partial<Msg>) =>
-    setMsgs((m) => [...m.slice(-30), { from, text, ...extra }]);
+  const say = (from: Msg["from"], text: string, extra?: Partial<Msg>) => {
+    const id = ++msgIdRef.current;
+    setMsgs((m) => [...m.slice(-30), { id, from, text, ...extra }]);
+    return id;
+  };
+  const updateMsg = (id: number, text: string, extra?: Partial<Msg>) =>
+    setMsgs((m) => m.map((x) => (x.id === id ? { ...x, text, ...extra } : x)));
   const [busy, setBusy] = useState(false);
   const [showDose, setShowDose] = useState(false);
   const [showFace, setShowFace] = useState(false);
@@ -108,27 +116,37 @@ export function OrthoAssistant({ visible, onClose }: { visible: boolean; onClose
     await AsyncStorage.removeItem(ONLINE_CACHE_KEY).catch(() => {});
     say("ai", "Online cache cleared from this device.");
   };
-  const answerOnlineAsync = async (intent: OnlineIntent) => {
+  const answerOnlineAsync = async (intent: OnlineIntent, retryText?: string) => {
+    lastMedicalTermRef.current = intent.term;
     const cacheKey = [intent.kind, intent.term, intent.weightKg || "", intent.concentrationMgPerMl || "", intent.strengthMg || ""].join("|");
     let cache: Record<string, any> = {};
     try { cache = JSON.parse((await AsyncStorage.getItem(ONLINE_CACHE_KEY)) || "{}"); } catch {}
-    setBusy(true); say("ai", "Searching online…");
+    setBusy(true);
+    const mid = say("ai", "Searching online…");
+    const show = (a: any, cached = false) => updateMsg(mid,
+      a.text + (cached ? "\n(Cached text. Picture needs internet.)" : ""),
+      { sourceName: a.sourceName, sourceUrl: a.sourceUrl, fetchedAt: a.fetchedAt, cached,
+        imageUrl: a.imageUrl, imageCaption: a.imageCaption, imageSourceUrl: a.imageSourceUrl,
+        images: a.images, sources: a.sources,
+        retryText: a.pictureFailed ? (retryText || intent.term + " pictures") : undefined });
     try {
-      const a = await answerOnline(intent);
+      const a = await answerOnline(intent, undefined, { onText: (partial) => show(partial) });
       cache[cacheKey] = a;
       const keys = Object.keys(cache); if (keys.length > 40) delete cache[keys[0]];
       AsyncStorage.setItem(ONLINE_CACHE_KEY, JSON.stringify(cache)).catch(() => {});
-      say("ai", a.text, { sourceName: a.sourceName, sourceUrl: a.sourceUrl, fetchedAt: a.fetchedAt, imageUrl: a.imageUrl, imageCaption: a.imageCaption, imageSourceUrl: a.imageSourceUrl });
+      show(a);
     } catch (e: any) {
       const hit = cache[cacheKey];
-      if (hit) say("ai", hit.text + "\n(Cached text. Picture needs internet.)",
-        { sourceName: hit.sourceName, sourceUrl: hit.sourceUrl, fetchedAt: hit.fetchedAt, cached: true, imageUrl: hit.imageUrl, imageCaption: hit.imageCaption, imageSourceUrl: hit.imageSourceUrl });
+      if (hit) show(hit, true);
       else if (e?.code === "offline")
-        say("ai", "No internet on this device. App help + patient summary still work offline. Connect internet and ask again.");
+        updateMsg(mid, "No internet on this device. App help + patient summary still work offline. Connect internet and tap Retry.",
+          { retryText: retryText || intent.term });
       else if (e?.code === "notfound")
-        say("ai", "Not found in medical source. Check spelling, or try generic name / simple words, e.g. “femur fracture”.");
+        updateMsg(mid, "Not found in medical sources. Check spelling, or try simple words, e.g. “femur fracture”.",
+          { retryText: retryText || intent.term });
       else
-        say("ai", "Medical source busy / slow. Wait a few seconds and ask again. App help still works.");
+        updateMsg(mid, "Medical sources busy / slow. Tap Retry — app help still works.",
+          { retryText: retryText || intent.term });
     } finally { setBusy(false); }
   };
 
@@ -150,17 +168,22 @@ export function OrthoAssistant({ visible, onClose }: { visible: boolean; onClose
     if (selected && /draft/.test(q)) { setDraft(operationNoteDraft(selected.patient)); say("ai", "Draft below — review/edit. Not saved."); return; }
     if (/face vitals|live vitals|face pulse/.test(q)) { setShowFace(true); say("ai", "Live face vitals open. Tick consent, face in guide, keep still 20s."); return; }
     if (isWhoAmI(command)) { say("ai", answerWhoAmI(user)); return; }
+    const follow = resolvePictureFollowUp(command, lastMedicalTermRef.current);
+    if (follow) { void answerOnlineAsync(follow, command); return; }
+    if (/^(send|show|give)?\s*(me\s+)?(more\s+)?(pictures?|images?|photos?)\s*(please)?$/i.test(command)) {
+      say("ai", "Picture of what? Ask e.g. “femur fracture pictures”."); return;
+    }
     const intent = dataIntent(command);
     if (intent) { void answerData(intent); return; }
     const online = parseOnlineIntent(command);
-    if (online && online.strong) { void answerOnlineAsync(online); return; }
+    if (online && online.strong) { void answerOnlineAsync(online, command); return; }
     const r = answerHelpDetailed(command, user?.role, lastTopicRef.current);
     if (!r.topic && online) {
       // Bare phrase: never send a patient name online — check local first.
       void (async () => {
         const found = await searchPatients(command).catch(() => []);
         if (found.length) { setResults(found); say("ai", "Patient found on this device — tap below. Not sent online."); }
-        else void answerOnlineAsync(online);
+        else void answerOnlineAsync(online, command);
       })();
       return;
     }
@@ -224,14 +247,34 @@ export function OrthoAssistant({ visible, onClose }: { visible: boolean; onClose
                 borderRadius: 12, paddingHorizontal: 10, paddingVertical: 8,
               }}>
                 <Text style={{ fontSize: 13, lineHeight: 18, color: m.from === "me" ? colors.onBrand : colors.onSurface }}>{m.text}</Text>
-                {!!m.imageUrl && (
-                  <Pressable testID="ortho-assistant-picture" onPress={() => Linking.openURL(m.imageSourceUrl || m.imageUrl!).catch(() => {})}>
-                    <Image source={{ uri: m.imageUrl }} resizeMode="contain"
-                      style={{ width: 260, height: 200, marginTop: 8, borderRadius: 10, backgroundColor: colors.surface }} />
-                    <Text style={{ fontSize: 11, marginTop: 4, color: colors.muted }}>
-                      {m.imageCaption || "Medical picture"} · Wikimedia · tap for source. Picture online only — not saved in Supabase/Drive.
+                {!!(m.images?.length || m.imageUrl) && (
+                  <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 8 }}>
+                    {(m.images?.length ? m.images : [{ imageUrl: m.imageUrl!, imageCaption: m.imageCaption || "Medical picture", imageSourceUrl: m.imageSourceUrl || m.imageUrl! }]).slice(0, 4).map((im, ii) => (
+                      <Pressable key={ii} testID="ortho-assistant-picture" onPress={() => Linking.openURL(im.imageSourceUrl || im.imageUrl).catch(() => {})}
+                        style={{ width: (m.images?.length || 1) > 1 ? "48%" : 260 }}>
+                        <Image source={{ uri: im.imageUrl }} resizeMode="contain"
+                          style={{ width: "100%", height: (m.images?.length || 1) > 1 ? 130 : 200, borderRadius: 10, backgroundColor: colors.surface }} />
+                        <Text style={{ fontSize: 10, marginTop: 3, color: colors.muted }} numberOfLines={2}>
+                          {im.imageCaption} · tap source
+                        </Text>
+                      </Pressable>
+                    ))}
+                    <Text style={{ fontSize: 10, color: colors.muted, width: "100%" }}>
+                      Pictures online only — not saved in Supabase/Drive.
                     </Text>
+                  </View>
+                )}
+                {!!m.retryText && (
+                  <Pressable testID="ortho-assistant-retry" disabled={busy}
+                    onPress={() => ask(m.retryText!)}
+                    style={{ alignSelf: "flex-start", marginTop: 8, paddingHorizontal: 12, paddingVertical: 7, borderRadius: 999, backgroundColor: colors.brand, opacity: busy ? 0.5 : 1 }}>
+                    <Text style={{ color: colors.onBrand, fontSize: 12, fontWeight: "800" }}>Retry</Text>
                   </Pressable>
+                )}
+                {!!m.sources?.length && (
+                  <Text style={{ fontSize: 10, marginTop: 4, color: colors.muted }}>
+                    Sources: {m.sources.map((x) => x.name).join(" · ")}
+                  </Text>
                 )}
                 {!!m.sourceUrl && (
                   <Pressable onPress={() => Linking.openURL(m.sourceUrl!).catch(() => {})}>

@@ -9,7 +9,7 @@ const m=await import("../frontend/src/assistant/ortho-online-logic.ts");
 const logic=await import("../frontend/src/assistant/ortho-assistant-logic.ts");
 const fv=await import("../frontend/src/assistant/face-vitals-logic.ts");
 
-test("version 1.6.98",()=>assert.equal(app.version,"1.6.98"));
+test("version 1.6.99",()=>assert.equal(app.version,"1.6.99"));
 test("exact screenshot: Who iam in this app -> local who am i",()=>{
   assert.equal(logic.isWhoAmI("Who iam in this app"),true);
   const a=logic.answerWhoAmI({name:"Zahoor",role:"admin",designation:"HOD"});
@@ -70,11 +70,11 @@ test("femur fracture pictures returns remote image URL, not stored",async()=>{
 });
 test("error states distinguish offline vs notfound",async()=>{
   const off=async()=>{ throw new TypeError("Failed to fetch"); };
-  await assert.rejects(()=>m.answerOnline(m.parseOnlineIntent("Femur fracture"),off),
-    (e)=>e.code==="offline");
+  const offAns=await m.answerOnline(m.parseOnlineIntent("Femur fracture pictures"),off);
+  assert.match(offAns.text,/No internet on this device/); assert.ok(offAns.images?.length>=1);
   assert.match(comp,/No internet on this device/);
-  assert.match(comp,/Not found in medical source/);
-  assert.match(comp,/Medical source busy/);
+  assert.match(comp,/Not found in medical sources/);
+  assert.match(comp,/Medical sources busy/);
 });
 test("face vitals: synthetic 72 pulse median, low quality refuses",()=>{
   const mk=(amp,motion,light)=>Array.from({length:450},(_,i)=>{

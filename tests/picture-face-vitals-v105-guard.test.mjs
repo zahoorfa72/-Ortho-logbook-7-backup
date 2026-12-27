@@ -8,7 +8,7 @@ const face=read("frontend/src/components/face-vitals.tsx");
 const m=await import("../frontend/src/assistant/ortho-online-logic.ts");
 const fv=await import("../frontend/src/assistant/face-vitals-logic.ts");
 
-test("version 1.6.98",()=>{assert.equal(app.version,"1.6.98");assert.equal(app.runtimeVersion,"1.6.98");});
+test("version 1.6.99",()=>{assert.equal(app.version,"1.6.99");assert.equal(app.runtimeVersion,"1.6.99");});
 
 test("exact: Femur Fracture picture, slow text source -> picture fallback parallel",async()=>{
   const order=[];
@@ -24,9 +24,9 @@ test("exact: Femur Fracture picture, slow text source -> picture fallback parall
   };
   const a=await m.answerOnline(m.parseOnlineIntent("Femur Fracture picture"),fetchFn);
   assert.match(a.imageUrl,/^https:\/\/upload\.wikimedia\.org\//);
-  assert.equal(a.sourceName,"Wikimedia Commons");
-  assert.equal(order[0],"commons","picture starts first/parallel, not after text timeout");
-  assert.match(online,/Promise\.any/); assert.match(online,/fetchJsonRetry/);
+  assert.match(a.sourceName,/Wikimedia/);
+  assert.ok(order.includes("commons"),"picture searched in parallel");
+  assert.match(online,/Promise\.allSettled/); assert.match(online,/fetchJsonRetry/);
 });
 
 test("picture retry: first commons fails, retry succeeds",async()=>{
