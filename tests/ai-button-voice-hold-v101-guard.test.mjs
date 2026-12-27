@@ -9,7 +9,7 @@ const ai=read("frontend/src/components/ortho-assistant.tsx");
 const index=read("frontend/app/(tabs)/index.tsx");
 const dept=read("frontend/app/(tabs)/department.tsx");
 
-test("version 1.6.93",()=>assert.equal(app.version,"1.6.97"));
+test("version 1.6.93",()=>assert.equal(app.version,"1.6.98"));
 test("AI button beautiful, left side, no overlap New Patient FAB right",()=>{
   assert.match(layout,/ortho-assistant-icon/);
   assert.match(layout,/LinearGradient/);
