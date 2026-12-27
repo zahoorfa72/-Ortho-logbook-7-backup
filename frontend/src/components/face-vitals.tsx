@@ -1,8 +1,8 @@
 // Live Face Vitals inside Ortho AI (1.6.97, experimental).
-// Web: camera frames processed on device in memory only — no face
-// image/video stored in Supabase/Drive/local. Android APK has no frame
-// processor module and OTA cannot add native code, so Android shows
-// honest needs-new-APK state (no crash, no fake number).
+// Web + combined Android APK: camera frames processed on device in
+// memory only — no face image/video stored in Supabase/Drive/local.
+// Old Android APK has no native module: probe returns null and the
+// honest needs-new-APK state shows (no crash, no fake number).
 // Pulse/breathing/expression only. BP/SpO2/temp cannot from face.
 // Never auto-save: doctor edits + ticks confirm, then save.
 import React, { useEffect, useRef, useState } from "react";
@@ -11,6 +11,23 @@ import { useTheme } from "@/src/theme";
 import { estimateBpTrend, estimateFaceVitals, FACE_MAX_SECONDS, FACE_MEASURE_SECONDS, FACE_VITALS_SOURCE, parseBpMeasurement, type FaceResult, type FaceSample } from "@/src/assistant/face-vitals-logic";
 
 const MEASURE_SECONDS = FACE_MEASURE_SECONDS; // 20s, hard max 30s
+// Old-APK safe probes: requireOptionalNativeModule returns null when the
+// combined APK native code is absent. Never import native modules at top
+// level (that crashed old APKs on open in 1.6.84).
+function nativeModule(name: string): any {
+  try {
+    if (Platform.OS === "web") return null;
+    const { requireOptionalNativeModule } = require("expo-modules-core");
+    return requireOptionalNativeModule(name) || null;
+  } catch { return null; }
+}
+function nativeFaceView(): any {
+  try {
+    if (!nativeModule("OrthoFaceVitals")) return null;
+    const { requireNativeViewManager } = require("expo-modules-core");
+    return requireNativeViewManager("OrthoFaceVitals");
+  } catch { return null; }
+}
 export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
   user: any; selectedPatient: any | null; onClose: () => void;
 }) {
@@ -32,6 +49,9 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
   const streamRef = useRef<any>(null);
   const timerRef = useRef<any>(null);
   const videoRef = useRef<any>(null);
+  const androidSamplesRef = useRef<FaceSample[]>([]);
+  const androidStartedRef = useRef(0);
+  const bleSubRef = useRef<any[]>([]);
 
   const stop = () => {
     if (timerRef.current) clearInterval(timerRef.current);
@@ -102,6 +122,35 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
     }
   };
 
+  const startAndroid = async () => {
+    setError(""); setResult(null); setSaved(false); setConfirm(false);
+    try {
+      const { PermissionsAndroid } = require("react-native");
+      const granted = await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.CAMERA, {
+        title: "Camera for face vitals",
+        message: "Camera is used only to measure pulse/breathing. Face is not saved.",
+        buttonPositive: "Allow", buttonNegative: "Cancel",
+      });
+      if (granted !== PermissionsAndroid.RESULTS.GRANTED) {
+        setError("Camera permission denied. Allow camera in app settings, repeat.");
+        return;
+      }
+    } catch {}
+    androidSamplesRef.current = [];
+    androidStartedRef.current = Date.now();
+    setRunning(true); setLeft(MEASURE_SECONDS);
+    timerRef.current = setInterval(() => {
+      const elapsed = (Date.now() - androidStartedRef.current) / 1000;
+      setLeft(Math.max(0, Math.ceil(MEASURE_SECONDS - elapsed)));
+      if (elapsed >= MEASURE_SECONDS || elapsed >= FACE_MAX_SECONDS) {
+        stop();
+        const r = estimateFaceVitals(androidSamplesRef.current);
+        setResult(r);
+        if (r.ok) { setPulseEdit(String(r.pulse || "")); setRrEdit(String(r.breathing || "")); }
+      }
+    }, 200);
+  };
+
   const save = async () => {
     if (!result?.ok || !selectedPatient || !confirm) return;
     try {
@@ -130,8 +179,42 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
   };
   const connectBluetoothCuff = async () => {
     const nav: any = (globalThis as any).navigator;
-    if (Platform.OS !== "web" || !nav?.bluetooth?.requestDevice) {
-      setBtStatus("Bluetooth cuff not supported here. Android BLE needs a new APK; use Chrome web + Bluetooth cuff, or manual cuff entry.");
+    if (Platform.OS !== "web") {
+      const ble = nativeModule("OrthoBleCuff");
+      if (!ble) {
+        setBtStatus("Bluetooth cuff needs the new combined APK. Install it over the old app, or use manual cuff entry.");
+        return;
+      }
+      try {
+        const { PermissionsAndroid } = require("react-native");
+        const perms = [
+          PermissionsAndroid.PERMISSIONS.BLUETOOTH_SCAN,
+          PermissionsAndroid.PERMISSIONS.BLUETOOTH_CONNECT,
+        ].filter(Boolean);
+        if (perms.length) await PermissionsAndroid.requestMultiple(perms);
+        bleSubRef.current.forEach((sub) => { try { sub?.remove?.(); } catch {} });
+        bleSubRef.current = [
+          ble.addListener("status", (ev: any) => setBtStatus(String(ev?.message || ""))),
+          ble.addListener("error", (ev: any) => setBtStatus(String(ev?.message || "Bluetooth failed. Use manual cuff entry."))),
+          ble.addListener("measurement", (ev: any) => {
+            const bytes = new Uint8Array(Array.isArray(ev?.bytes) ? ev.bytes : []);
+            const parsed = parseBpMeasurement(new DataView(bytes.buffer));
+            if (parsed) {
+              setCuffSys(String(parsed.sys)); setCuffDia(String(parsed.dia));
+              if (parsed.pulse) setCuffPulse(String(parsed.pulse));
+              setCuffMins("0");
+              setBtStatus(`Bluetooth cuff BP: ${parsed.sys}/${parsed.dia}${parsed.pulse ? " · pulse " + parsed.pulse : ""}. Check, then tap Save cuff BP.`);
+            }
+          }),
+        ];
+        ble.start();
+      } catch {
+        setBtStatus("Bluetooth connect failed. Allow Nearby devices permission, or use manual cuff entry.");
+      }
+      return;
+    }
+    if (!nav?.bluetooth?.requestDevice) {
+      setBtStatus("Bluetooth cuff not supported in this browser. Use Chrome web + Bluetooth cuff, Android combined APK, or manual cuff entry.");
       return;
     }
     try {
@@ -177,7 +260,7 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
       <View testID="face-vitals-accurate-bp" style={{ backgroundColor: colors.surfaceTertiary, borderRadius: 12, padding: 10, gap: 6 }}>
         <Text style={{ fontSize: 13, fontWeight: "800", color: colors.onSurface }}>Accurate BP options</Text>
         <Text style={{ fontSize: 12, color: colors.muted }}>
-          1) Manual cuff BP — accurate. 2) Bluetooth cuff (supported Chrome web). Face BP is estimate only.
+          1) Manual cuff BP — accurate. 2) Bluetooth cuff (Chrome web / Android combined APK). Face BP is estimate only.
         </Text>
         <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap" }}>
           <TextInput value={cuffSys} onChangeText={setCuffSys} keyboardType="numeric" placeholder="Cuff sys"
@@ -196,12 +279,50 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
         {!!btStatus && <Text style={{ fontSize: 12, color: colors.onSurface }}>{btStatus}</Text>}
         {!selectedPatient && <Text style={{ fontSize: 12, color: colors.muted }}>To save, first Find/select patient in AI.</Text>}
       </View>
-      {Platform.OS !== "web" ? (
-        <Text testID="face-vitals-android-note" style={{ fontSize: 13, lineHeight: 19, color: colors.onSurface }}>
-          Android live face measure needs a new APK (camera module cannot come by OTA).
-          Use web app (Chrome) now, or enter manual pulse/RR in patient Vitals.
-        </Text>
-      ) : (
+      {Platform.OS !== "web" ? (() => {
+        const NativeFace = nativeFaceView();
+        if (!NativeFace) return (
+          <Text testID="face-vitals-android-note" style={{ fontSize: 13, lineHeight: 19, color: colors.onSurface }}>
+            Android live face measure needs the new combined APK (notifications + face vitals + Bluetooth cuff).
+            Install it over the old app — data stays. Until then use web app (Chrome) or manual pulse/RR.
+          </Text>
+        );
+        return (
+          <>
+            <View style={{ alignSelf: "center", width: "100%", maxWidth: 320, height: 230, borderRadius: 14, overflow: "hidden", backgroundColor: "#1a1a1a" }}>
+              <NativeFace
+                running={running}
+                style={{ width: "100%", height: "100%" }}
+                onSample={(ev: any) => {
+                  const d = ev?.nativeEvent || {};
+                  if (typeof d.green === "number") androidSamplesRef.current.push(d as FaceSample);
+                }}
+                onError={(ev: any) => setError(String(ev?.nativeEvent?.message || "Camera failed. Repeat."))}
+              />
+              <View pointerEvents="none" style={{
+                position: "absolute", left: "50%", marginLeft: -65, top: 20, width: 130, height: 190,
+                borderWidth: 2, borderColor: running ? "#35d07f" : "#ffffff", borderRadius: 70,
+              }} />
+            </View>
+            <Text style={{ fontSize: 12, textAlign: "center", color: colors.muted }}>
+              Centre face in oval, light on face, keep still, do not talk — {MEASURE_SECONDS} seconds.
+            </Text>
+            <Pressable testID="face-vitals-consent" onPress={() => setConsent((v) => !v)}
+              style={{ flexDirection: "row", gap: 8, alignItems: "center" }}>
+              <Text style={{ fontSize: 16 }}>{consent ? "☑" : "☐"}</Text>
+              <Text style={{ flex: 1, fontSize: 12, color: colors.onSurface }}>
+                Patient consent: camera for measure only, face not saved.
+              </Text>
+            </Pressable>
+            <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap" }}>
+              {!running
+                ? btn(result ? "Repeat measure" : "Start 20s measure", startAndroid, !consent, "face-vitals-start")
+                : btn(`Measuring… ${left}s — Cancel`, () => { stop(); setError("Measure cancelled. No result made."); }, false, "face-vitals-cancel")}
+              {btn("Close", () => { stop(); onClose(); })}
+            </View>
+          </>
+        );
+      })() : (
         <>
           <View style={{ alignSelf: "center", width: "100%", maxWidth: 320, height: 230, borderRadius: 14, overflow: "hidden", backgroundColor: "#1a1a1a" }}>
             {React.createElement("video" as any, {

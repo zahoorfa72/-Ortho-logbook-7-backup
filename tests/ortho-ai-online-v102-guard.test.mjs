@@ -6,7 +6,7 @@ const online=read("frontend/src/assistant/ortho-online-logic.ts");
 const comp=read("frontend/src/components/ortho-assistant.tsx");
 const m=await import("../frontend/src/assistant/ortho-online-logic.ts");
 
-test("version 1.6.97",()=>assert.equal(app.version,"1.6.97"));
+test("version 1.6.98",()=>assert.equal(app.version,"1.6.98"));
 test("online intent: medicine/dose/implant/operation, app help stays local",()=>{
   assert.equal(m.parseOnlineIntent("paracetamol dose 20 kg").kind,"dose");
   assert.equal(m.parseOnlineIntent("paracetamol dose 20 kg").term,"acetaminophen");
