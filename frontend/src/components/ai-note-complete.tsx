@@ -122,8 +122,12 @@ export function AiNoteComplete({ user, onClose }: {
   if (user.role !== "doctor" && user.role !== "admin") {
     return (
       <View testID="ai-note-complete-staff" style={{ padding: 12 }}>
-        <Text style={{ fontSize: 14, fontWeight: "800", color: colors.onSurface }}>
-          Complete notes in AI — doctor/admin only</Text>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+          <Text style={{ flex: 1, fontSize: 14, fontWeight: "800", color: colors.onSurface }}>
+            Complete notes in AI — doctor/admin only</Text>
+          <Pressable testID="ai-note-close" accessibilityLabel="Close complete notes" onPress={onClose} style={btn(false)}>
+            <Text style={btnText(false)}>✕ AI</Text></Pressable>
+        </View>
         <Text style={{ fontSize: 13, color: colors.muted, marginTop: 6 }}>
           Staff can view pending alerts in Dept → Alerts. Ask the doctor to complete notes.</Text>
         <Pressable onPress={onClose} style={{ ...btn(true), alignSelf: "flex-start", marginTop: 10 }}>
@@ -134,8 +138,12 @@ export function AiNoteComplete({ user, onClose }: {
   if (!current) {
     return (
       <View testID="ai-note-complete-empty" style={{ padding: 12 }}>
-        <Text style={{ fontSize: 15, fontWeight: "800", color: colors.onSurface }}>
-          🎉 No pending notes for you</Text>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+          <Text style={{ flex: 1, fontSize: 15, fontWeight: "800", color: colors.onSurface }}>
+            🎉 No pending notes for you</Text>
+          <Pressable testID="ai-note-close" accessibilityLabel="Close complete notes" onPress={onClose} style={btn(false)}>
+            <Text style={btnText(false)}>✕ AI</Text></Pressable>
+        </View>
         {!!notice && <Text style={{ fontSize: 13, color: colors.brandPrimary,
           fontWeight: "700", marginTop: 6 }}>{notice}</Text>}
         <Pressable onPress={onClose} style={{ ...btn(true), alignSelf: "flex-start", marginTop: 10 }}>
