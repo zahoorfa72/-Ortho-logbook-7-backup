@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 const read=(p)=>readFileSync(new URL("../"+p,import.meta.url),"utf8");
-test("version 1.6.95",()=>{const a=JSON.parse(read("frontend/app.json"));assert.equal(a.expo.version,"1.6.95");assert.equal(a.expo.runtimeVersion,"1.6.95");});
+test("version 1.6.96",()=>{const a=JSON.parse(read("frontend/app.json"));assert.equal(a.expo.version,"1.6.96");assert.equal(a.expo.runtimeVersion,"1.6.96");});
 test("AI typing: keyboard does not unmount assistant",()=>{
   const s=read("frontend/src/full-layout.tsx");
   assert.ok(!s.includes("if (!user || keyboardOpen) return null"),"launcher must not unmount modal on keyboard");

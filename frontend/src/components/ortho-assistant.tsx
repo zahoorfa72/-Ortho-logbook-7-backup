@@ -6,23 +6,24 @@
 // space ever, no Drive storage, chat in memory clears on close.
 import React, { useEffect, useRef, useState } from "react";
 import {
-  KeyboardAvoidingView, Linking, Modal, Platform, Pressable,
+  Image, KeyboardAvoidingView, Linking, Modal, Platform, Pressable,
   ScrollView, Share, Text, TextInput, View,
 } from "react-native";
 import Ionicons from "@react-native-vector-icons/ionicons";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useAuth } from "@/src/auth/AuthContext";
 import { HoldVoiceMic } from "@/src/components/hold-voice-mic";
+import { FaceVitalsPanel } from "@/src/components/face-vitals";
 import { useTheme } from "@/src/theme";
 import {
-  answerHelpDetailed, dataIntent, missingCheck, operationNoteDraft, patientSummary,
+  answerHelpDetailed, answerWhoAmI, dataIntent, isWhoAmI, missingCheck, operationNoteDraft, patientSummary,
   type AssistantExtras, type AssistantPatient,
 } from "@/src/assistant/ortho-assistant-logic";
 import {
   answerOnline, parseOnlineIntent, ONLINE_CACHE_KEY, type OnlineIntent,
 } from "@/src/assistant/ortho-online-logic";
 
-type Msg = { from: "me" | "ai"; text: string; sourceName?: string; sourceUrl?: string; fetchedAt?: string; cached?: boolean };
+type Msg = { from: "me" | "ai"; text: string; sourceName?: string; sourceUrl?: string; fetchedAt?: string; cached?: boolean; imageUrl?: string; imageCaption?: string; imageSourceUrl?: string };
 
 async function searchPatients(q: string): Promise<AssistantPatient[]> {
   const { db } = await import("@/src/db/database");
@@ -87,7 +88,7 @@ export function OrthoAssistant({ visible, onClose }: { visible: boolean; onClose
   const [results, setResults] = useState<AssistantPatient[]>([]);
   const [selected, setSelected] = useState<{ patient: AssistantPatient; extras: AssistantExtras } | null>(null);
   const [draft, setDraft] = useState("");
-  const [chips, setChips] = useState<string[]>(["Purpose?", "Pending notes", "Paracetamol dose 20 kg", "DHS implant"]);
+  const [chips, setChips] = useState<string[]>(["Purpose?", "Femur fracture pictures", "Augmentin dose 60 kg", "Pending notes"]);
   const lastTopicRef = useRef("");
   const scrollRef = useRef<ScrollView>(null);
 
@@ -95,6 +96,7 @@ export function OrthoAssistant({ visible, onClose }: { visible: boolean; onClose
     setMsgs((m) => [...m.slice(-30), { from, text, ...extra }]);
   const [busy, setBusy] = useState(false);
   const [showDose, setShowDose] = useState(false);
+  const [showFace, setShowFace] = useState(false);
   const [doseMed, setDoseMed] = useState("");
   const [doseWeight, setDoseWeight] = useState("");
   const [doseAge, setDoseAge] = useState("");
@@ -115,11 +117,17 @@ export function OrthoAssistant({ visible, onClose }: { visible: boolean; onClose
       cache[cacheKey] = a;
       const keys = Object.keys(cache); if (keys.length > 40) delete cache[keys[0]];
       AsyncStorage.setItem(ONLINE_CACHE_KEY, JSON.stringify(cache)).catch(() => {});
-      say("ai", a.text, { sourceName: a.sourceName, sourceUrl: a.sourceUrl, fetchedAt: a.fetchedAt });
-    } catch {
+      say("ai", a.text, { sourceName: a.sourceName, sourceUrl: a.sourceUrl, fetchedAt: a.fetchedAt, imageUrl: a.imageUrl, imageCaption: a.imageCaption, imageSourceUrl: a.imageSourceUrl });
+    } catch (e: any) {
       const hit = cache[cacheKey];
-      if (hit) say("ai", hit.text, { sourceName: hit.sourceName, sourceUrl: hit.sourceUrl, fetchedAt: hit.fetchedAt, cached: true });
-      else say("ai", "No internet / source not found. App help still works offline. Try exact medicine, operation or implant name.");
+      if (hit) say("ai", hit.text + "\n(Cached text. Picture needs internet.)",
+        { sourceName: hit.sourceName, sourceUrl: hit.sourceUrl, fetchedAt: hit.fetchedAt, cached: true, imageUrl: hit.imageUrl, imageCaption: hit.imageCaption, imageSourceUrl: hit.imageSourceUrl });
+      else if (e?.code === "offline")
+        say("ai", "No internet on this device. App help + patient summary still work offline. Connect internet and ask again.");
+      else if (e?.code === "notfound")
+        say("ai", "Not found in medical source. Check spelling, or try generic name / simple words, e.g. “femur fracture”.");
+      else
+        say("ai", "Medical source busy / slow. Wait a few seconds and ask again. App help still works.");
     } finally { setBusy(false); }
   };
 
@@ -139,11 +147,22 @@ export function OrthoAssistant({ visible, onClose }: { visible: boolean; onClose
     if (selected && /summary|sumary/.test(q)) { say("ai", patientSummary(selected.patient, selected.extras)); return; }
     if (selected && /missing|check/.test(q)) { say("ai", missingCheck(selected.patient, selected.extras)); return; }
     if (selected && /draft/.test(q)) { setDraft(operationNoteDraft(selected.patient)); say("ai", "Draft below — review/edit. Not saved."); return; }
-    const online = parseOnlineIntent(command);
-    if (online) { void answerOnlineAsync(online); return; }
+    if (/face vitals|live vitals|face pulse/.test(q)) { setShowFace(true); say("ai", "Live face vitals open. Consent tick, face guide me, 45s still."); return; }
+    if (isWhoAmI(command)) { say("ai", answerWhoAmI(user)); return; }
     const intent = dataIntent(command);
     if (intent) { void answerData(intent); return; }
+    const online = parseOnlineIntent(command);
+    if (online && online.strong) { void answerOnlineAsync(online); return; }
     const r = answerHelpDetailed(command, user?.role, lastTopicRef.current);
+    if (!r.topic && online) {
+      // Bare phrase: never send a patient name online — check local first.
+      void (async () => {
+        const found = await searchPatients(command).catch(() => []);
+        if (found.length) { setResults(found); say("ai", "Patient found on this device — tap below. Not sent online."); }
+        else void answerOnlineAsync(online);
+      })();
+      return;
+    }
     lastTopicRef.current = r.topic; setChips(r.chips);
     say("ai", r.text);
    } catch { say("ai", "Sorry, error. Try short words: pending, note, Google, dose."); }
@@ -190,8 +209,11 @@ export function OrthoAssistant({ visible, onClose }: { visible: boolean; onClose
               <Ionicons name="close" size={22} color={colors.onSurface} />
             </Pressable>
           </View>
-          <Text style={{ fontSize: 11, color: colors.muted, marginTop: 2 }}>Offline help · online medicine/implant · doctor final</Text>
+          <Text style={{ fontSize: 11, color: colors.muted, marginTop: 2 }}>Offline help · online medical + pictures · doctor final</Text>
 
+          {showFace ? (
+            <FaceVitalsPanel user={user} selectedPatient={selected?.patient || null} onClose={() => setShowFace(false)} />
+          ) : (<>
           <ScrollView ref={scrollRef} onContentSizeChange={() => scrollRef.current?.scrollToEnd({ animated: true })}
             style={{ marginTop: 10, flex: 1 }} contentContainerStyle={{ gap: 8, paddingBottom: 4 }} keyboardShouldPersistTaps="handled">
             {msgs.map((m, i) => (
@@ -201,6 +223,15 @@ export function OrthoAssistant({ visible, onClose }: { visible: boolean; onClose
                 borderRadius: 12, paddingHorizontal: 10, paddingVertical: 8,
               }}>
                 <Text style={{ fontSize: 13, lineHeight: 18, color: m.from === "me" ? colors.onBrand : colors.onSurface }}>{m.text}</Text>
+                {!!m.imageUrl && (
+                  <Pressable testID="ortho-assistant-picture" onPress={() => Linking.openURL(m.imageSourceUrl || m.imageUrl!).catch(() => {})}>
+                    <Image source={{ uri: m.imageUrl }} resizeMode="contain"
+                      style={{ width: 260, height: 200, marginTop: 8, borderRadius: 10, backgroundColor: colors.surface }} />
+                    <Text style={{ fontSize: 11, marginTop: 4, color: colors.muted }}>
+                      {m.imageCaption || "Medical picture"} · Wikimedia · tap for source. Picture online only — not saved in Supabase/Drive.
+                    </Text>
+                  </Pressable>
+                )}
                 {!!m.sourceUrl && (
                   <Pressable onPress={() => Linking.openURL(m.sourceUrl!).catch(() => {})}>
                     <Text style={{ fontSize: 11, marginTop: 4, color: colors.brand, fontWeight: "700" }}>
@@ -229,6 +260,7 @@ export function OrthoAssistant({ visible, onClose }: { visible: boolean; onClose
             {selected ? chip("Draft", () => ask("draft")) : null}
             {selected ? chip("Missing", () => ask("missing check")) : null}
             {chip("Dose calc", () => setShowDose((v) => !v))}
+            {chip("Live face vitals", () => setShowFace((v) => !v))}
           </View>
           {showDose && (
             <View style={{ marginTop: 8, gap: 6 }}>
@@ -264,6 +296,7 @@ export function OrthoAssistant({ visible, onClose }: { visible: boolean; onClose
             </View>
           )}
 
+          </>)}
           <View style={{ flexDirection: "row", gap: 6, marginTop: 8, alignItems: "center" }}>
             <TextInput testID="ortho-assistant-patient-search" value={patientQuery} onChangeText={setPatientQuery}
               placeholder="Patient name / MR"
