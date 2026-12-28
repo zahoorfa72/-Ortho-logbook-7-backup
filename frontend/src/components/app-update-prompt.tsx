@@ -26,7 +26,6 @@ import { decidePrompt, progressPercent } from "@/src/utils/app-update-logic";
  * update already running) lives in app-update.ts.
  */
 export function AppUpdatePrompt() {
-  if (Platform.OS === "web") return null; // web reloads to latest; no OTA prompt
   const styles = useStyles();
   const { colors } = useTheme();
   // Rescue 1.6.56: no native updates hook on startup. The new APK
@@ -43,9 +42,13 @@ export function AppUpdatePrompt() {
   const [errorClosedFor, setErrorClosedFor] = useState<string | null>(null);
   const autoRestartTriedFor = useRef<string | null>(null);
 
-  useEffect(() => subscribeAppUpdate(setUpdate), []);
+  useEffect(() => {
+    if (Platform.OS === "web") return;
+    return subscribeAppUpdate(setUpdate);
+  }, []);
 
   useEffect(() => {
+    if (Platform.OS === "web") return;
     // Front on open (1.6.73): check ~1s after first paint, bypassing
     // the 60s throttle once per launch. Before, prompt mounted at 12s
     // + check at +8s, so no update notification showed on opening.
@@ -68,11 +71,13 @@ export function AppUpdatePrompt() {
   // restart that did not apply): finish it with one automatic restart
   // on launch instead of asking. Attempts-capped in the service.
   useEffect(() => {
-    if (!pendingReady || !pendingUpdateId) return;
+    if (Platform.OS === "web" || !pendingReady || !pendingUpdateId) return;
     if (autoRestartTriedFor.current === pendingUpdateId) return;
     autoRestartTriedFor.current = pendingUpdateId;
     void maybeAutoRestartPendingUpdate(pendingUpdateId);
   }, [pendingReady, pendingUpdateId]);
+
+  if (Platform.OS === "web") return null; // web reloads to latest; no OTA prompt
 
   const decision = decidePrompt({
     // "restarting" must win over pendingReady: once the reload starts
