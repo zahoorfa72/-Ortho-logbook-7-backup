@@ -7,5 +7,12 @@ version = '1.0.0'
 android {
   namespace "expo.modules.orthoblecuff"
   defaultConfig { versionCode 1; versionName "1.0.0" }
-  lintOptions { abortOnError false }
+  compileOptions {
+    sourceCompatibility JavaVersion.VERSION_17
+    targetCompatibility JavaVersion.VERSION_17
+  }
+  lint {
+    abortOnError false
+    checkReleaseBuilds false
+  }
 }

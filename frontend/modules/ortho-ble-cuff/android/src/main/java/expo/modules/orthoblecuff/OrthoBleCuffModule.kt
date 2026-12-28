@@ -42,23 +42,23 @@ class OrthoBleCuffModule : Module() {
     }
     override fun onScanFailed(errorCode: Int) {
       scanning = false
-      sendEvent("error", mapOf("message" to "Bluetooth scan failed. Turn Bluetooth on, allow permission, repeat."))
+      sendEvent("error", mapOf<String, Any>("message" to "Bluetooth scan failed. Turn Bluetooth on, allow permission, repeat."))
     }
   }
 
   private val gattCallback = object : BluetoothGattCallback() {
     override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
       if (newState == BluetoothProfile.STATE_CONNECTED) {
-        sendEvent("status", mapOf("message" to "Cuff connected. Measure BP on cuff; result will show here."))
+        sendEvent("status", mapOf<String, Any>("message" to "Cuff connected. Measure BP on cuff; result will show here."))
         g.discoverServices()
       } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
-        sendEvent("status", mapOf("message" to "Bluetooth cuff disconnected."))
+        sendEvent("status", mapOf<String, Any>("message" to "Bluetooth cuff disconnected."))
       }
     }
     override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
       val ch = g.getService(bpService)?.getCharacteristic(bpMeasurement)
       if (ch == null) {
-        sendEvent("error", mapOf("message" to "This cuff does not expose standard BP service. Use manual cuff entry."))
+        sendEvent("error", mapOf<String, Any>("message" to "This cuff does not expose standard BP service. Use manual cuff entry."))
         return
       }
       g.setCharacteristicNotification(ch, true)
@@ -86,7 +86,7 @@ class OrthoBleCuffModule : Module() {
 
   private fun emitMeasurement(bytes: ByteArray?) {
     if (bytes == null || bytes.isEmpty()) return
-    sendEvent("measurement", mapOf("bytes" to bytes.map { it.toInt() and 0xFF }))
+    sendEvent("measurement", mapOf<String, Any>("bytes" to bytes.map { it.toInt() and 0xFF }))
   }
 
   private fun adapter(): BluetoothAdapter? {
@@ -114,15 +114,15 @@ class OrthoBleCuffModule : Module() {
     Function("start") {
       val adapter = adapter()
       if (adapter == null || !adapter.isEnabled) {
-        sendEvent("error", mapOf("message" to "Bluetooth is off. Turn Bluetooth on, then connect cuff."))
+        sendEvent("error", mapOf<String, Any>("message" to "Bluetooth is off. Turn Bluetooth on, then connect cuff."))
         return@Function
       }
       val scanner = adapter.bluetoothLeScanner
       if (scanner == null) {
-        sendEvent("error", mapOf("message" to "Bluetooth not available on this phone. Use manual cuff entry."))
+        sendEvent("error", mapOf<String, Any>("message" to "Bluetooth not available on this phone. Use manual cuff entry."))
         return@Function
       }
-      sendEvent("status", mapOf("message" to "Searching Bluetooth cuff. Press Bluetooth/start on cuff."))
+      sendEvent("status", mapOf<String, Any>("message" to "Searching Bluetooth cuff. Press Bluetooth/start on cuff."))
       val filter = ScanFilter.Builder().setServiceUuid(ParcelUuid(bpService)).build()
       val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build()
       scanning = true
@@ -130,24 +130,27 @@ class OrthoBleCuffModule : Module() {
         scanner.startScan(listOf(filter), settings, scanCallback)
       } catch (e: SecurityException) {
         scanning = false
-        sendEvent("error", mapOf("message" to "Bluetooth permission denied. Allow Nearby devices permission, repeat."))
+        sendEvent("error", mapOf<String, Any>("message" to "Bluetooth permission denied. Allow Nearby devices permission, repeat."))
         return@Function
       }
       handler.postDelayed({
         if (scanning) {
           stopScan()
-          sendEvent("error", mapOf("message" to "Bluetooth cuff not found. Keep cuff in pairing mode close to phone. Not every cuff model is supported."))
+          sendEvent("error", mapOf<String, Any>("message" to "Bluetooth cuff not found. Keep cuff in pairing mode close to phone. Not every cuff model is supported."))
         }
       }, 30000)
+      Unit
     }
 
     Function("stop") {
+      handler.removeCallbacksAndMessages(null)
       stopScan()
       try { gatt?.disconnect(); gatt?.close() } catch (_: Exception) {}
       gatt = null
     }
 
     OnDestroy {
+      handler.removeCallbacksAndMessages(null)
       stopScan()
       try { gatt?.close() } catch (_: Exception) {}
       gatt = null
