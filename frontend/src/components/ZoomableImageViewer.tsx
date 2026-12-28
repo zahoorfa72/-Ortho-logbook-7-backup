@@ -97,9 +97,9 @@ export function ZoomableImageViewer({ images, index, onIndex, onClose, actions, 
       if (touches.length >= 2) {
         const dx = touches[0].pageX - touches[1].pageX;
         const dy = touches[0].pageY - touches[1].pageY;
-        gesture.current = { mode: "pinch", startScale: scaleRef.current, startDist: Math.hypot(dx, dy), startPan: panRef.current, startX: 0, startY: 0, startAt: Date.now() };
+        gesture.current = { mode: "pinch", startScale: scaleRef.current, startDist: Math.hypot(dx, dy), startPan: panRef.current, startX: 0, startY: 0, startAt: e.nativeEvent.timestamp ?? 0 };
       } else {
-        gesture.current = { mode: "drag", startScale: scaleRef.current, startDist: 0, startPan: panRef.current, startX: e.nativeEvent.pageX, startY: e.nativeEvent.pageY, startAt: Date.now() };
+        gesture.current = { mode: "drag", startScale: scaleRef.current, startDist: 0, startPan: panRef.current, startX: e.nativeEvent.pageX, startY: e.nativeEvent.pageY, startAt: e.nativeEvent.timestamp ?? 0 };
       }
     },
     onPanResponderMove: (e) => {
@@ -109,14 +109,14 @@ export function ZoomableImageViewer({ images, index, onIndex, onClose, actions, 
         const dx = touches[0].pageX - touches[1].pageX;
         const dy = touches[0].pageY - touches[1].pageY;
         if (g.mode !== "pinch") {
-          gesture.current = { mode: "pinch", startScale: scaleRef.current, startDist: Math.hypot(dx, dy), startPan: panRef.current, startX: 0, startY: 0, startAt: Date.now() };
+          gesture.current = { mode: "pinch", startScale: scaleRef.current, startDist: Math.hypot(dx, dy), startPan: panRef.current, startX: 0, startY: 0, startAt: e.nativeEvent.timestamp ?? 0 };
           return;
         }
         applyZoom(pinchScale(g.startScale, g.startDist, Math.hypot(dx, dy)));
       } else if (g.mode === "pinch") {
         // One finger lifted after pinch: keep dragging with the finger
         // still down instead of ignoring it until full release.
-        gesture.current = { mode: "drag", startScale: scaleRef.current, startDist: 0, startPan: panRef.current, startX: e.nativeEvent.pageX, startY: e.nativeEvent.pageY, startAt: Date.now() };
+        gesture.current = { mode: "drag", startScale: scaleRef.current, startDist: 0, startPan: panRef.current, startX: e.nativeEvent.pageX, startY: e.nativeEvent.pageY, startAt: e.nativeEvent.timestamp ?? 0 };
       } else if (g.mode === "drag" && scaleRef.current > 1.02) {
         setZoomPan(scaleRef.current, dragPan(g.startPan, e.nativeEvent.pageX - g.startX, e.nativeEvent.pageY - g.startY, scaleRef.current, { width, height }));
       }
@@ -126,7 +126,7 @@ export function ZoomableImageViewer({ images, index, onIndex, onClose, actions, 
       if (!g || g.mode !== "drag") return;
       const dx = e.nativeEvent.pageX - g.startX;
       const dy = e.nativeEvent.pageY - g.startY;
-      const now = Date.now();
+      const now = e.nativeEvent.timestamp ?? g.startAt + 350;
       if (isDoubleTap(lastTapAt.current, now, dx, dy)) {
         lastTapAt.current = 0;
         const s = doubleTapZoom(scaleRef.current);
