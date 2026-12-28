@@ -245,9 +245,12 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
       // processing, no face stored. Falls back to FaceDetector/skin.
       (async () => {
         try {
-          const vision: any = await import(
-            /* webpackIgnore: true */
-            "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs" as any);
+          // Hermes (Android OTA bundle) cannot parse import(url):
+          // load the web-only ESM through Function so native bundling
+          // succeeds; this code path only ever runs on web.
+          const loadEsm = Function("u", "return import(u)") as (u: string) => Promise<any>;
+          const vision: any = await loadEsm(
+            "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs");
           const fileset = await vision.FilesetResolver.forVisionTasks(
             "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm");
           const landmarker = await vision.FaceLandmarker.createFromOptions(fileset, {
