@@ -9,7 +9,6 @@ import React, { useEffect, useRef, useState } from "react";
 import { Animated, AppState, BackHandler, Easing, Linking, PanResponder, Platform, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useTheme } from "@/src/theme";
-import { sampleFromPngBase64 } from "@/src/assistant/png-sample";
 import { countdownReady, detectFaceFrame, earlyFinishResult, estimateBpTrend, estimateFaceVitals, FACE_MAX_SECONDS, FACE_MEASURE_SECONDS, FACE_VITALS_SOURCE, heartbeatNow, liveExpression, parseBpMeasurement, pulseWaveform, type FaceDetection, type FaceResult, type FaceSample } from "@/src/assistant/face-vitals-logic";
 
 const MEASURE_SECONDS = FACE_MEASURE_SECONDS; // 20s, hard max 30s
@@ -36,13 +35,6 @@ function nativeFaceView(): any {
     cachedNativeFaceView = requireNativeViewManager("OrthoFaceVitals");
   } catch { cachedNativeFaceView = null; }
   return cachedNativeFaceView;
-}
-let cachedExpoCameraView: any = undefined;
-function expoCameraView(): any {
-  if (cachedExpoCameraView !== undefined) return cachedExpoCameraView;
-  try { cachedExpoCameraView = require("expo-camera").CameraView || null; }
-  catch { cachedExpoCameraView = null; }
-  return cachedExpoCameraView;
 }
 export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
   user: any; selectedPatient: any | null; onClose: () => void;
@@ -71,12 +63,6 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
   const [btStatus, setBtStatus] = useState("");
   const [facing, setFacing] = useState<"front" | "back">("front");
   const [previewFallback, setPreviewFallback] = useState(false);
-  const [camReady, setCamReady] = useState(false);
-  const camRef = useRef<any>(null);
-  const snapPrevRef = useRef<number[] | null>(null);
-  const snapFailsRef = useRef(0);
-  const snapGenRef = useRef(0); // 1.7.9: stop() bumps -> in-flight snapshot loop dies at once
-  const [pictureSize, setPictureSize] = useState<string | undefined>(undefined);
   const [permBlocked, setPermBlocked] = useState(false);
   const lastSampleRef = useRef(0);
   const streamRef = useRef<any>(null);
@@ -131,7 +117,6 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
   }, [scanning]);
 
   const stop = () => {
-    snapGenRef.current += 1; // no more snapshots after cancel/close/result
     if (timerRef.current) clearInterval(timerRef.current);
     timerRef.current = null;
     try { streamRef.current?.getTracks?.().forEach((t: any) => t.stop()); } catch {}
@@ -162,63 +147,34 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
     }, 500);
     return () => clearInterval(iv);
   }, [phase]);
-  // Snapshot sampling loop (Android): small PNG -> JS decode -> same
-  // handleSample pipeline as web/native. In memory only, not stored.
-  // 1.7.9 (user: camera multi-takes/flashing like photos not stopping):
-  // SILENT capture only — shutterSound off, flash/torch off on the
-  // CameraView, smallest useful picture size, slower rate (detecting
-  // 500ms, measuring 250ms), PAUSED during countdown, and stop()
-  // generation check kills the loop immediately on cancel/close/
-  // result/background. Preview stays smooth; only "scanning" shows.
-  // Native frame stream is NOT mounted beside expo-camera: its
-  // unbindAll() would steal the camera and black the preview again.
-  useEffect(() => {
-    if (Platform.OS === "web" || phase === "idle" || phase === "countdown" || !camReady) return;
-    const gen = snapGenRef.current;
-    let alive = true;
-    const dead = () => !alive || gen !== snapGenRef.current || phaseRef.current === "idle" || phaseRef.current === "countdown";
-    (async () => {
-      while (!dead()) {
-        const t0 = Date.now();
-        try {
-          const cam = camRef.current;
-          if (!cam?.takePictureAsync) throw new Error("camera not ready");
-          const pic = await cam.takePictureAsync({
-            quality: 0, skipProcessing: true, shutterSound: false,
-            exif: false, base64: false,
-          });
-          if (dead()) break;
-          const { manipulateAsync, SaveFormat } = require("expo-image-manipulator");
-          const small = await manipulateAsync(pic.uri,
-            [{ resize: { width: 64 } }],
-            { format: SaveFormat.PNG, base64: true, compress: 1 });
-          if (dead() || !small?.base64) break;
-          const { sample, prev } = sampleFromPngBase64(
-            small.base64, snapPrevRef.current, facingRef.current === "front");
-          snapPrevRef.current = prev;
-          snapFailsRef.current = 0;
-          handleSample({ t: Date.now(), ...sample } as FaceSample);
-        } catch (e: any) {
-          if (dead()) break;
-          snapFailsRef.current += 1;
-          if (snapFailsRef.current >= 8) {
-            setError("Camera data failed: " + String(e?.message || e) +
-              ". Close other camera apps, allow camera, then Repeat. No result made.");
-            stop();
-            break;
-          }
-        }
-        const target = phaseRef.current === "measuring" ? 250 : 500;
-        const wait = Math.max(0, target - (Date.now() - t0));
-        if (wait) await new Promise((r) => setTimeout(r, wait));
-      }
-    })();
-    return () => { alive = false; };
-  }, [phase, camReady]);
+  // 1.8.1: Android snapshot-photo sampling REMOVED. snapshot-photo capture
+  // flashed like multiple photos on the user's phone even silent.
+  // Android scan = native CameraX frame stream only (TextureView
+  // preview + analysis frames, no photos). Old APK without native
+  // module gets honest install-new-APK note; manual cuff/pulse works.
   // 1.7.4: sheet must NEVER trap the user (screenshot 22:14 PKT:
   // Android needs-APK state had no back/close at all). Every state
   // shows Back + X at top; Android hardware back closes this sheet
   // only and returns to AI chat; swipe-down on the header handle too.
+  // 1.8.1 countdown has its OWN timer. Before, countdown advanced
+  // only when samples arrived and sampling paused in countdown, so
+  // it stuck on 3 forever (user screenshot). Quality drop cancels
+  // via handleSample; timer alone moves 3 -> 2 -> 1 -> measuring.
+  useEffect(() => {
+    if (phase !== "countdown") return;
+    const iv = setInterval(() => {
+      const now = Date.now();
+      const remain = Math.ceil((countdownEndRef.current - now) / 1000);
+      if (now >= countdownEndRef.current) {
+        clearInterval(iv);
+        samplesRef.current = []; androidSamplesRef.current = [];
+        measureStartRef.current = now; baselineRef.current = null;
+        setPhase("measuring"); phaseRef.current = "measuring";
+        setCountdown(null); setLeft(MEASURE_SECONDS); setRunning(true);
+      } else setCountdown(Math.max(1, remain));
+    }, 100);
+    return () => clearInterval(iv);
+  }, [phase]);
   const closeSheet = () => { stop(); onClose(); };
   useEffect(() => {
     if (Platform.OS === "web") return;
@@ -247,6 +203,7 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
       faceCx: sample.faceCx, faceCy: sample.faceCy, faceW: sample.faceW, faceH: sample.faceH,
       // Old native build without detection fields: brightness-only fallback
       skinRatio: sample.skinRatio ?? (sample.faceCx === undefined && sample.brightness >= 45 && sample.brightness <= 228 ? 0.3 : 0),
+      sharpness: sample.sharpness, noise: sample.noise,
     });
     const now = Date.now();
     if (now - lastUiRef.current > 150) {
@@ -274,15 +231,7 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
         setPhase("detecting"); phaseRef.current = "detecting";
         setCountdown(null); goodSinceRef.current = null; return;
       }
-      const remain = Math.ceil((countdownEndRef.current - now) / 1000);
-      setCountdown(Math.max(1, remain));
-      if (now >= countdownEndRef.current) {
-        samplesRef.current = []; androidSamplesRef.current = [];
-        measureStartRef.current = now; baselineRef.current = null;
-        setPhase("measuring"); phaseRef.current = "measuring";
-        setCountdown(null); setLeft(MEASURE_SECONDS); setRunning(true);
-      }
-      return;
+      return; // 1.8.1 independent countdown timer advances 3->2->1
     }
     // measuring
     samplesRef.current.push(sample);
@@ -402,6 +351,20 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
             if (inOval) { ovalN++; if (skin) ovalSkin++; }
             if (skin) { sx += x; sy += y; sn++; if (x < minX) minX = x; if (x > maxX) maxX = x; if (y < minY) minY = y; if (y > maxY) maxY = y; }
           }
+          // 1.8.1 honest picture quality: gradient sharpness + noise
+          // in oval. Dark blurry = low sharpness = Low quality.
+          let grad = 0, gradN = 0, lumSum = 0, lumSq = 0;
+          for (let y = 20; y < 100; y += 2) for (let x = 46; x < 114; x += 2) {
+            const i = (y * 160 + x) * 4;
+            const lum = (data[i] + data[i + 1] + data[i + 2]) / 3;
+            const lumR = (data[i + 8] + data[i + 9] + data[i + 10]) / 3;
+            const lumD = (data[i + 640] + data[i + 641] + data[i + 642]) / 3;
+            grad += Math.abs(lum - lumR) + Math.abs(lum - lumD); gradN++;
+            lumSum += lum; lumSq += lum * lum;
+          }
+          const sharpness = Math.max(0, Math.min(1, (grad / Math.max(1, gradN)) / 26));
+          const lumMean = lumSum / Math.max(1, gradN);
+          const noise = Math.max(0, Math.min(1, Math.sqrt(Math.max(0, lumSq / Math.max(1, gradN) - lumMean * lumMean)) / 90));
           const det = (globalThis as any).__orthoFaceBox as any;
           const fresh = det && Date.now() - det.at < 1200;
           // 1.7.4 pulse ROI: forehead + cheeks from landmark box
@@ -429,7 +392,7 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
             eyeOpen: fresh ? det.eyeOpen : undefined,
             mouthOpen: fresh ? det.mouthOpen : undefined,
             browRaise: fresh ? det.browRaise : undefined,
-            landmark: !!fresh,
+            landmark: !!fresh, sharpness, noise,
           });
           // Optional browser FaceDetector (Chrome): better box, on-device.
           const FD = (globalThis as any).FaceDetector;
@@ -480,7 +443,6 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
       return;
     }
     androidSamplesRef.current = []; samplesRef.current = [];
-    snapPrevRef.current = null; snapFailsRef.current = 0;
     goodSinceRef.current = null; baselineRef.current = null;
     setPhase("detecting"); phaseRef.current = "detecting";
     setRunning(true); setLeft(MEASURE_SECONDS); setDetection(null); setWave([]);
@@ -707,9 +669,8 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
         {!selectedPatient && <Text style={{ fontSize: 12, color: colors.muted }}>To save, first Find/select patient in AI.</Text>}
       </View>)}
       {Platform.OS !== "web" ? (() => {
-        const ExpoCam = expoCameraView();
-        const NativeFace = ExpoCam ? null : nativeFaceView();
-        if (!ExpoCam && !NativeFace) return (
+        const NativeFace = nativeFaceView();
+        if (!NativeFace) return (
           <Text testID="face-vitals-android-note" style={{ fontSize: 13, lineHeight: 19, color: colors.onSurface }}>
             Android live face measure needs the new combined APK (notifications + face vitals + Bluetooth cuff).
             Install it over the old app — data stays. Until then use web app (Chrome) or manual pulse/RR.
@@ -718,30 +679,6 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
         return (
           <>
             <View style={{ alignSelf: "center", width: "100%", maxWidth: scanning ? 560 : 320, height: scanning ? 430 : 230, borderRadius: scanning ? 22 : 14, overflow: "hidden", backgroundColor: "#1a1a1a" }}>
-              {ExpoCam ? (
-                <ExpoCam ref={camRef} facing={facing} flash="off" enableTorch={false}
-                  pictureSize={pictureSize}
-                  style={{ width: "100%", height: "100%" }}
-                  onCameraReady={async () => {
-                    setCamReady(true);
-                    // Smallest useful capture size = faster, no flash blink.
-                    try {
-                      const sizes: string[] = await camRef.current?.getAvailablePictureSizesAsync?.() || [];
-                      const parsed = sizes.map((z) => {
-                        const m = /(\d+)x(\d+)/.exec(z);
-                        return m ? { z, w: +m[1], h: +m[2] } : null;
-                      }).filter(Boolean) as { z: string; w: number; h: number }[];
-                      const usable = parsed.filter((x) => Math.max(x.w, x.h) >= 480)
-                        .sort((a, b) => a.w * a.h - b.w * b.h);
-                      if (usable[0]) setPictureSize(usable[0].z);
-                    } catch {}
-                  }}
-                  onMountError={(ev: any) => {
-                    setCamReady(false);
-                    setError("Camera open failed: " + String(ev?.message || ev?.nativeEvent?.message || "unknown") +
-                      ". Allow camera permission, close other camera apps, then Repeat.");
-                  }} />
-              ) : (
               <NativeFace
                 running={phase !== "idle"}
                 cameraFacing={facing}
@@ -756,7 +693,6 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
                   setError(String(d.message || "Camera failed. Repeat."));
                 }}
               />
-              )}
               <Animated.View pointerEvents="none" testID="face-vitals-oval-glow" style={{
                 position: "absolute", left: "50%", marginLeft: scanning ? -105 : -65,
                 top: scanning ? 36 : 20, width: scanning ? 210 : 130, height: scanning ? 320 : 190,

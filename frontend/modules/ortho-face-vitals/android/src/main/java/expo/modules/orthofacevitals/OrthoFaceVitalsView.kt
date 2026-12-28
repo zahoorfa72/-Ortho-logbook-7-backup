@@ -208,6 +208,44 @@ class OrthoFaceVitalsView(context: Context, appContext: AppContext) : ExpoView(c
       if (ovalN > 0) ovalSkin.toDouble() / ovalN else 0.0)
   }
 
+  // 1.8.1 honest picture quality from Y plane in oval: gradient
+  // sharpness (blurry = low) + luminance noise. Dark blurry user
+  // screenshot must score Low, never Quality 86.
+  private fun pictureQuality(image: ImageProxy): DoubleArray {
+    val w = image.width; val h = image.height
+    val rot = image.imageInfo.rotationDegrees
+    val yPlane = image.planes[0]
+    fun lum(nx: Double, ny: Double): Double {
+      val bx: Double; val by: Double
+      when (rot) {
+        90 -> { bx = ny; by = 1.0 - nx }
+        180 -> { bx = 1.0 - nx; by = 1.0 - ny }
+        270 -> { bx = 1.0 - ny; by = nx }
+        else -> { bx = nx; by = ny }
+      }
+      val px = (bx * (w - 1)).toInt().coerceIn(0, w - 1)
+      val py = (by * (h - 1)).toInt().coerceIn(0, h - 1)
+      return (yPlane.buffer.get(py * yPlane.rowStride + px * yPlane.pixelStride).toInt() and 0xFF).toDouble()
+    }
+    var grad = 0.0; var n = 0; var sum = 0.0; var sq = 0.0
+    var ny = 0.18
+    while (ny < 0.82) {
+      var nx = 0.3
+      while (nx < 0.7) {
+        val c = lum(nx, ny)
+        grad += abs(c - lum(nx + 0.012, ny)) + abs(c - lum(nx, ny + 0.012))
+        sum += c; sq += c * c; n++
+        nx += 0.012
+      }
+      ny += 0.012
+    }
+    if (n == 0) return doubleArrayOf(0.0, 1.0)
+    val sharp = (grad / n / 26.0).coerceIn(0.0, 1.0)
+    val mean = sum / n
+    val noise = (kotlin.math.sqrt(maxOf(0.0, sq / n - mean * mean)) / 90.0).coerceIn(0.0, 1.0)
+    return doubleArrayOf(sharp, noise)
+  }
+
   // Compile-safe: only CameraX ImageProxy planes are read, no extra
   // face-detection dependency and no experimental camera API (#107/#108).
   private fun analyse(image: ImageProxy) {
@@ -224,6 +262,7 @@ class OrthoFaceVitalsView(context: Context, appContext: AppContext) : ExpoView(c
       val motion = if (p == null) 0.0 else abs(cur[0] - p[0]) + abs(cur[1] - p[1]) + abs(cur[2] - p[2])
       prev = cur
       val blob = skinBlob(image)
+      val pq = pictureQuality(image) // 1.8.1 sharpness + noise, honest quality
       post {
         if (running) onSample(mapOf<String, Any>(
           "t" to now.toDouble(),
@@ -242,7 +281,9 @@ class OrthoFaceVitalsView(context: Context, appContext: AppContext) : ExpoView(c
           // -1 = not measured natively; JS falls back to zone darkness.
           "eyeOpen" to -1.0,
           "mouthOpen" to -1.0,
-          "landmark" to false
+          "landmark" to false,
+          "sharpness" to pq[0],
+          "noise" to pq[1]
         ))
       }
     } catch (_: Exception) {

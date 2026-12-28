@@ -3,49 +3,61 @@ export const ErrorBoundary = RouteErrorBoundary;
 import { useEffect, useRef } from "react";
 import { Platform, Pressable, Text, View } from "react-native";
 import { router, useLocalSearchParams } from "expo-router";
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import { useAuth } from "@/src/auth/AuthContext";
+import { patientAppIntentUrl, patientFileLinks } from "@/src/department/dept-logic";
+
+export const PENDING_PATIENT_KEY = "pending_patient_deep_link_id";
 
 /**
- * Smart email link target (user 2026-12-24): one link per patient in
- * doctor email. If the Ortho Logbook app is installed it opens the
- * app patient file; if not, it opens the web patient file.
- * Native route (app already open via scheme): go straight to file.
- * Web route: on a phone, try the app scheme first; if the page is
- * still visible after a short wait the app is not installed, so fall
- * through to the web patient file. Desktop goes straight to web.
+ * Smart email link target: one link per patient in doctor email.
+ * Android: intent:// URL with exact package com.orthologbook.com —
+ * opens the installed app, browser_fallback_url only when absent.
+ * (Bare frontend:// redirects from Gmail/Chrome were ignored, so
+ * links opened web even with the app installed — user 2026-12-28.)
+ * iOS: app scheme, timer fallback to web. Desktop: web direct.
+ * Native deep link: exact patient file; logged out queues the
+ * patient and opens it right after login.
  */
 export default function OpenPatientScreen() {
   const params = useLocalSearchParams<{ id: string }>();
   const patientId = String(params.id || "");
+  const { user, initializing } = useAuth();
   const doneRef = useRef(false);
 
   useEffect(() => {
     if (!patientId || doneRef.current) return;
-    doneRef.current = true;
-    const webUrl = `/patient-file?id=${encodeURIComponent(patientId)}`;
     if (Platform.OS !== "web") {
-      router.replace({ pathname: "/patient-file", params: { id: patientId } } as any);
+      if (initializing) return; // auth still loading
+      doneRef.current = true;
+      if (user) {
+        router.replace({ pathname: "/patient-file", params: { id: patientId } } as any);
+      } else {
+        AsyncStorage.setItem(PENDING_PATIENT_KEY, patientId).catch(() => {});
+        router.replace("/login" as any);
+      }
       return;
     }
+    doneRef.current = true;
+    const links = patientFileLinks(patientId);
     const w: any = globalThis as any;
     const ua = String(w.navigator?.userAgent || "");
-    const isPhone = /Android|iPhone|iPad|iPod/i.test(ua);
-    if (!isPhone) {
-      w.location.replace(webUrl);
+    const isAndroid = /Android/i.test(ua);
+    const isIos = /iPhone|iPad|iPod/i.test(ua);
+    if (!isAndroid && !isIos) {
+      w.location.replace(links.web);
       return;
     }
     let fellBack = false;
     const fallback = () => {
       if (fellBack) return;
       fellBack = true;
-      w.location.replace(webUrl);
+      w.location.replace(links.web);
     };
     const timer = setTimeout(() => {
-      // App opened => this page is hidden/backgrounded; only fall
-      // back to web when still visible (app not installed).
       if (!w.document?.hidden) fallback();
-    }, 1400);
+    }, isAndroid ? 2500 : 1400);
     const onVisible = () => {
-      // Returned to browser after app attempt failed/closed: web.
       if (!w.document?.hidden) {
         clearTimeout(timer);
         setTimeout(fallback, 300);
@@ -53,7 +65,7 @@ export default function OpenPatientScreen() {
     };
     w.document?.addEventListener?.("visibilitychange", onVisible);
     try {
-      w.location.href = `frontend://patient-file?id=${encodeURIComponent(patientId)}`;
+      w.location.href = isAndroid ? patientAppIntentUrl(patientId) : links.app;
     } catch {
       clearTimeout(timer);
       fallback();
@@ -62,19 +74,22 @@ export default function OpenPatientScreen() {
       clearTimeout(timer);
       w.document?.removeEventListener?.("visibilitychange", onVisible);
     };
-  }, [patientId]);
+  }, [patientId, user, initializing]);
 
   const openApp = () => {
     const w: any = globalThis as any;
     if (Platform.OS === "web") {
-      w.location.href = `frontend://patient-file?id=${encodeURIComponent(patientId)}`;
+      const ua = String(w.navigator?.userAgent || "");
+      w.location.href = /Android/i.test(ua)
+        ? patientAppIntentUrl(patientId)
+        : patientFileLinks(patientId).app;
     } else {
       router.replace({ pathname: "/patient-file", params: { id: patientId } } as any);
     }
   };
   const openWeb = () => {
     const w: any = globalThis as any;
-    if (Platform.OS === "web") w.location.replace(`/patient-file?id=${encodeURIComponent(patientId)}`);
+    if (Platform.OS === "web") w.location.replace(patientFileLinks(patientId).web);
     else router.replace({ pathname: "/patient-file", params: { id: patientId } } as any);
   };
 
@@ -82,7 +97,7 @@ export default function OpenPatientScreen() {
     <View style={{ flex: 1, backgroundColor: "#F9F8F6", alignItems: "center", justifyContent: "center", padding: 24 }}>
       <Text style={{ fontSize: 20, fontWeight: "800", color: "#2F5D46", textAlign: "center" }}>Ortho Logbook</Text>
       <Text style={{ fontSize: 15, color: "#5B6B62", textAlign: "center", marginTop: 10, lineHeight: 22 }}>
-        Opening patient file…{"\n"}App if installed, otherwise web.
+        Opening patient file…
       </Text>
       <Pressable onPress={openApp} style={{ marginTop: 24, backgroundColor: "#2F5D46", borderRadius: 12, paddingVertical: 13, paddingHorizontal: 22, minWidth: 240 }}>
         <Text style={{ color: "#fff", fontWeight: "700", textAlign: "center", fontSize: 15 }}>Open in app</Text>

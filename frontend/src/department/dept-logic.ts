@@ -388,12 +388,29 @@ export function emailStatusLabel(jobs: EmailJob[] | null | undefined): string {
  * (see frontend/app/open-patient.tsx). Two buttons per patient made
  * long undone lists clip in Gmail, so many patients looked link-less
  * (user screenshot 2026-12-24). */
-export function patientFileLinks(patientId: string): { web: string; app: string; smart: string } {
+export const ORTHO_ANDROID_PACKAGE = "com.orthologbook.com";
+export const ORTHO_APP_SCHEME = "frontend";
+
+/** Android intent URL: opens the installed app (exact package) and
+ * only falls back to the web patient file when the app is absent.
+ * A bare `frontend://` scheme redirect from Gmail/Chrome is ignored
+ * on many Android phones, so email links opened web even with the
+ * app installed (user 2026-12-28). */
+export function patientAppIntentUrl(patientId: string): string {
+  const id = encodeURIComponent(String(patientId || ""));
+  const fallback = encodeURIComponent(
+    `https://orthopaedic-department-sasims.pages.dev/patient-file?id=${id}`,
+  );
+  return `intent://patient-file?id=${id}#Intent;scheme=${ORTHO_APP_SCHEME};package=${ORTHO_ANDROID_PACKAGE};S.browser_fallback_url=${fallback};end`;
+}
+
+export function patientFileLinks(patientId: string): { web: string; app: string; smart: string; intent: string } {
   const id = encodeURIComponent(String(patientId || ""));
   return {
     web: `https://orthopaedic-department-sasims.pages.dev/patient-file?id=${id}`,
-    app: `frontend://patient-file?id=${id}`,
+    app: `${ORTHO_APP_SCHEME}://patient-file?id=${id}`,
     smart: `https://orthopaedic-department-sasims.pages.dev/open-patient?id=${id}`,
+    intent: patientAppIntentUrl(patientId),
   };
 }
 
@@ -526,7 +543,7 @@ export function buildDoctorEmail(input: {
   const lines = [
     "Assalam-o-Alaikum Doctor,", "", stripImageData(input.body), "",
     ...rows.map(([k, v]) => `${k}: ${v}`), "",
-    ...(links.length ? ["Open patient file (app if installed, otherwise web):", ...links.map((l) => `${stripImageData(l.label)}: ${l.url}`), ""] : []),
+    ...(links.length ? ["Open patient file:", ...links.map((l) => `${stripImageData(l.label)}: ${l.url}`), ""] : []),
     "Please open the Ortho Logbook app \u2192 Dept tab \u2192 Alerts to see the patient file and reply.", "",
     "Orthopaedic Department, SASIMS (automatic notification, please do not reply to this email)",
   ].filter((l, i, a) => l !== "" || (a[i - 1] !== "" && i > 0));
@@ -540,7 +557,7 @@ export function buildDoctorEmail(input: {
 <p style="margin:0 0 14px;font-size:15px">Assalam-o-Alaikum Doctor,</p>
 <p style="margin:0 0 18px;font-size:15px;line-height:1.55;white-space:pre-line">${esc(input.body)}</p>
 ${rows.length ? `<table role="presentation" style="width:100%;border-collapse:collapse;background:#F6F9F6;border:1px solid #E1EBE2;border-radius:12px">${rows.map(([k, v]) => `<tr><td style="padding:9px 14px;font-size:13px;font-weight:700;color:#2F5D46;white-space:nowrap;vertical-align:top">${esc(k)}</td><td style="padding:9px 14px;font-size:14px">${esc(v)}</td></tr>`).join("")}</table>` : ""}
-${links.length ? `<div style="margin-top:20px"><div style="font-size:13px;font-weight:700;color:#2F5D46;margin-bottom:10px">Open patient file — app if installed, otherwise web</div>${links.map((l) => `<a href="${esc(l.url)}" style="display:block;margin:0 0 9px;padding:10px 14px;background:#2F5D46;color:#ffffff;text-decoration:none;border-radius:10px;font-size:14px;font-weight:700;text-align:center">${esc(l.label)}</a>`).join("")}</div>` : ""}
+${links.length ? `<div style="margin-top:20px"><div style="font-size:13px;font-weight:700;color:#2F5D46;margin-bottom:10px">Open patient file</div>${links.map((l) => `<a href="${esc(l.url)}" style="display:block;margin:0 0 9px;padding:10px 14px;background:#2F5D46;color:#ffffff;text-decoration:none;border-radius:10px;font-size:14px;font-weight:700;text-align:center">${esc(l.label)}</a>`).join("")}</div>` : ""}
 <p style="margin:18px 0 0;font-size:13px;color:#5B6B5E;line-height:1.5">Or open Ortho Logbook \u2192 Dept tab \u2192 Alerts to see the patient file and reply.</p>
 </div>
 <div style="padding:14px 24px;background:#F6F9F6;border-top:1px solid #E1EBE2;font-size:12px;color:#5B6B5E">Orthopaedic Department, SASIMS \u00b7 Automatic notification \u2014 please do not reply to this email.</div>
