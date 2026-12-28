@@ -40,4 +40,7 @@ assert.match(js, /"Quality —"/);
 // Expression only from landmarks, never zone-darkness guessing.
 assert.match(logic, /landmarkRatio < 0\.5/);
 assert.match(logic, /No landmarks \(Android zone-only\): hide expression/);
+// Hermes OTA bundle must not contain import(url) (OTA exit 1 all runtimes).
+assert.doesNotMatch(js, /await import\(\s*\/\* webpackIgnore/);
+assert.match(js, /Function\("u", "return import\(u\)"\)/);
 console.log("face-camera-preview-v118 guard: PASS");
