@@ -115,12 +115,12 @@ class OrthoBleCuffModule : Module() {
       val adapter = adapter()
       if (adapter == null || !adapter.isEnabled) {
         sendEvent("error", mapOf<String, Any>("message" to "Bluetooth is off. Turn Bluetooth on, then connect cuff."))
-        return@Function
+        return@Function null
       }
       val scanner = adapter.bluetoothLeScanner
       if (scanner == null) {
         sendEvent("error", mapOf<String, Any>("message" to "Bluetooth not available on this phone. Use manual cuff entry."))
-        return@Function
+        return@Function null
       }
       sendEvent("status", mapOf<String, Any>("message" to "Searching Bluetooth cuff. Press Bluetooth/start on cuff."))
       val filter = ScanFilter.Builder().setServiceUuid(ParcelUuid(bpService)).build()
@@ -131,7 +131,7 @@ class OrthoBleCuffModule : Module() {
       } catch (e: SecurityException) {
         scanning = false
         sendEvent("error", mapOf<String, Any>("message" to "Bluetooth permission denied. Allow Nearby devices permission, repeat."))
-        return@Function
+        return@Function null
       }
       handler.postDelayed({
         if (scanning) {
