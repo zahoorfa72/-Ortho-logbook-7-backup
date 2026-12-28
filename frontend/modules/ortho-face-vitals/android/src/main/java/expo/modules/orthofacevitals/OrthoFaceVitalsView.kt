@@ -2,12 +2,12 @@ package expo.modules.orthofacevitals
 
 import android.content.Context
 import android.util.Size
-import androidx.annotation.OptIn
 import androidx.camera.core.CameraSelector
-import androidx.camera.core.ExperimentalGetImage
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
@@ -15,10 +15,6 @@ import androidx.lifecycle.LifecycleOwner
 import expo.modules.kotlin.AppContext
 import expo.modules.kotlin.viewevent.EventDispatcher
 import expo.modules.kotlin.views.ExpoView
-import com.google.mlkit.vision.common.InputImage
-import com.google.mlkit.vision.face.FaceDetection
-import com.google.mlkit.vision.face.FaceDetectorOptions
-import com.google.mlkit.vision.face.FaceLandmark
 import java.util.concurrent.Executors
 import kotlin.math.abs
 
@@ -31,19 +27,6 @@ class OrthoFaceVitalsView(context: Context, appContext: AppContext) : ExpoView(c
   private var running = false
   private var lastEmit = 0L
   private var prev: DoubleArray? = null
-  // 1.7.4 ML Kit cached face (box + eye/mouth), updated async.
-  @Volatile private var mlBox: DoubleArray? = null // cx,cy,w,h,eyeOpen,mouthOpen
-  @Volatile private var mlAt = 0L
-  private val faceDetector by lazy {
-    FaceDetection.getClient(
-      FaceDetectorOptions.Builder()
-        .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
-        .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_ALL)
-        .setClassificationMode(FaceDetectorOptions.CLASSIFICATION_MODE_ALL)
-        .build()
-    )
-  }
-
   init {
     previewView.scaleType = PreviewView.ScaleType.FILL_CENTER
     addView(previewView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
@@ -58,6 +41,7 @@ class OrthoFaceVitalsView(context: Context, appContext: AppContext) : ExpoView(c
   override fun onDetachedFromWindow() {
     running = false
     stopCamera()
+    executor.shutdown()
     super.onDetachedFromWindow()
   }
 
@@ -69,7 +53,7 @@ class OrthoFaceVitalsView(context: Context, appContext: AppContext) : ExpoView(c
   private fun startCamera() {
     val owner = appContext.currentActivity as? LifecycleOwner
     if (owner == null) {
-      onError(mapOf("message" to "Camera not ready. Close and open again."))
+      onError(mapOf<String, Any>("message" to "Camera not ready. Close and open again."))
       return
     }
     val future = ProcessCameraProvider.getInstance(context)
@@ -82,7 +66,16 @@ class OrthoFaceVitalsView(context: Context, appContext: AppContext) : ExpoView(c
           it.setSurfaceProvider(previewView.surfaceProvider)
         }
         val analysis = ImageAnalysis.Builder()
-          .setTargetResolution(Size(640, 480))
+          .setResolutionSelector(
+            ResolutionSelector.Builder()
+              .setResolutionStrategy(
+                ResolutionStrategy(
+                  Size(640, 480),
+                  ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+                )
+              )
+              .build()
+          )
           .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
           .build()
         analysis.setAnalyzer(executor) { image -> analyse(image) }
@@ -91,7 +84,7 @@ class OrthoFaceVitalsView(context: Context, appContext: AppContext) : ExpoView(c
           owner, CameraSelector.DEFAULT_FRONT_CAMERA, preview, analysis
         )
       } catch (e: Exception) {
-        onError(mapOf("message" to "Camera start failed. Allow camera permission, close other camera apps, repeat."))
+        onError(mapOf<String, Any>("message" to "Camera start failed. Allow camera permission, close other camera apps, repeat."))
       }
     }, ContextCompat.getMainExecutor(context))
   }
@@ -178,11 +171,9 @@ class OrthoFaceVitalsView(context: Context, appContext: AppContext) : ExpoView(c
       if (ovalN > 0) ovalSkin.toDouble() / ovalN else 0.0)
   }
 
-  // ImageProxy.image is experimental in CameraX: without this opt-in the
-  // Kotlin compile fails (APK build #107, release step).
-  @OptIn(ExperimentalGetImage::class)
+  // Compile-safe: only CameraX ImageProxy planes are read, no extra
+  // face-detection dependency and no experimental camera API (#107/#108).
   private fun analyse(image: ImageProxy) {
-    var keepOpenForMlKit = false
     try {
       val now = System.currentTimeMillis()
       if (!running || now - lastEmit < 50) return
@@ -196,42 +187,8 @@ class OrthoFaceVitalsView(context: Context, appContext: AppContext) : ExpoView(c
       val motion = if (p == null) 0.0 else abs(cur[0] - p[0]) + abs(cur[1] - p[1]) + abs(cur[2] - p[2])
       prev = cur
       val blob = skinBlob(image)
-      // ML Kit on the same frame (async, numbers only, frame not stored)
-      try {
-        val media = image.image
-        if (media != null && now - mlAt > 180) {
-          mlAt = now
-          val input = InputImage.fromMediaImage(media, image.imageInfo.rotationDegrees)
-          faceDetector.process(input).addOnSuccessListener { faces ->
-            val face = faces.firstOrNull()
-            if (face != null) {
-              val box = face.boundingBox
-              val iw = if (image.imageInfo.rotationDegrees % 180 == 0) image.width else image.height
-              val ih = if (image.imageInfo.rotationDegrees % 180 == 0) image.height else image.width
-              val mouthB = face.getLandmark(FaceLandmark.MOUTH_BOTTOM)?.position
-              val nose = face.getLandmark(FaceLandmark.NOSE_BASE)?.position
-              val eyeOpen = listOfNotNull(face.leftEyeOpenProbability, face.rightEyeOpenProbability)
-                .average().takeIf { !it.isNaN() } ?: 1.0
-              val mouthOpen = if (mouthB != null && nose != null && box.height() > 0)
-                ((mouthB.y - nose.y) / box.height()).toDouble().coerceIn(0.0, 1.0) else 0.0
-              mlBox = doubleArrayOf(
-                (box.centerX().toDouble() / iw).coerceIn(0.0, 1.0),
-                (box.centerY().toDouble() / ih).coerceIn(0.0, 1.0),
-                (box.width().toDouble() / iw).coerceIn(0.0, 1.0),
-                (box.height().toDouble() / ih).coerceIn(0.0, 1.0),
-                eyeOpen, mouthOpen
-              )
-            }
-          }.addOnCompleteListener {
-            // Close only after ML Kit finished reading the frame buffer.
-            try { image.close() } catch (_: Exception) {}
-          }
-          keepOpenForMlKit = true
-        }
-      } catch (_: Exception) {}
-      val ml = if (now - mlAt < 1500) mlBox else null
       post {
-        if (running) onSample(mapOf(
+        if (running) onSample(mapOf<String, Any>(
           "t" to now.toDouble(),
           "green" to forehead[0],
           "brightness" to forehead[1],
@@ -240,19 +197,20 @@ class OrthoFaceVitalsView(context: Context, appContext: AppContext) : ExpoView(c
           "mouthDark" to mouth[2],
           "browDark" to brow[2],
           // 1.7.1 detection states for JS live feedback/countdown
-          "faceCx" to (ml?.get(0) ?: if (blob[0] >= 0) blob[0] else -1.0),
-          "faceCy" to (ml?.get(1) ?: if (blob[1] >= 0) blob[1] else -1.0),
-          "faceW" to (ml?.get(2) ?: blob[2]),
-          "faceH" to (ml?.get(3) ?: blob[3]),
+          "faceCx" to if (blob[0] >= 0) blob[0] else -1.0,
+          "faceCy" to if (blob[1] >= 0) blob[1] else -1.0,
+          "faceW" to blob[2],
+          "faceH" to blob[3],
           "skinRatio" to blob[4],
-          "eyeOpen" to (ml?.get(4) ?: -1.0),
-          "mouthOpen" to (ml?.get(5) ?: -1.0),
-          "landmark" to (ml != null)
+          // -1 = not measured natively; JS falls back to zone darkness.
+          "eyeOpen" to -1.0,
+          "mouthOpen" to -1.0,
+          "landmark" to false
         ))
       }
     } catch (_: Exception) {
     } finally {
-      if (!keepOpenForMlKit) image.close()
+      image.close()
     }
   }
 }

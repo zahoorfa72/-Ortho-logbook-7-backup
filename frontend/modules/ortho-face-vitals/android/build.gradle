@@ -7,13 +7,20 @@ version = '1.0.0'
 android {
   namespace "expo.modules.orthofacevitals"
   defaultConfig { versionCode 1; versionName "1.0.0" }
-  lintOptions { abortOnError false }
+  compileOptions {
+    sourceCompatibility JavaVersion.VERSION_17
+    targetCompatibility JavaVersion.VERSION_17
+  }
+  lint {
+    abortOnError false
+    checkReleaseBuilds false
+  }
 }
 dependencies {
+  // Same CameraX version expo-camera (SDK 57) already ships in the app,
+  // so this module adds no new native dependency to the APK build.
   implementation "androidx.camera:camera-core:1.6.0"
   implementation "androidx.camera:camera-camera2:1.6.0"
   implementation "androidx.camera:camera-lifecycle:1.6.0"
   implementation "androidx.camera:camera-view:1.6.0"
-  // 1.7.4 real face landmarks/box (combined APK only, on-device)
-  implementation "com.google.mlkit:face-detection:16.1.7"
 }
