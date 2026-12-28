@@ -185,7 +185,18 @@ export default function Login() {
     setLoading(true);
     try {
       await login(email, password);
-      router.replace("/(tabs)");
+      try {
+        const AsyncStorage = (await import("@react-native-async-storage/async-storage")).default;
+        const pendingId = await AsyncStorage.getItem("pending_patient_deep_link_id");
+        if (pendingId) {
+          await AsyncStorage.removeItem("pending_patient_deep_link_id");
+          router.replace({ pathname: "/patient-file", params: { id: pendingId } } as any);
+        } else {
+          router.replace("/(tabs)");
+        }
+      } catch {
+        router.replace("/(tabs)");
+      }
     } catch (e: any) {
       toast(e?.message || "Login failed.", "error");
     } finally {

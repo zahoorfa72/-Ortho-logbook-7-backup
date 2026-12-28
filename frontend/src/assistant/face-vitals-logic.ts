@@ -11,6 +11,9 @@ export type FaceSample = {
   faceCx?: number; faceCy?: number; faceW?: number; faceH?: number; skinRatio?: number;
   // 1.7.4 landmark expression (MediaPipe web / ML Kit Android), 0..1
   eyeOpen?: number; mouthOpen?: number; browRaise?: number; landmark?: boolean;
+  // 1.8.1 honest picture quality: sharpness 0..1 (gradient detail),
+  // noise 0..1. Dark blurry picture must score LOW, never 86.
+  sharpness?: number; noise?: number;
 };
 export type FaceResult = {
   ok: boolean; reason?: string;
@@ -137,13 +140,17 @@ export function estimateFaceVitals(allSamples: FaceSample[]): FaceResult {
   // 3 zones 250ms apart (auto-exposure shifts it), fps ~4 is normal.
   // A visibly good picture must score good; only truly bad refuses.
   let quality = 95; // never claim 100
-  if (light < 38) quality -= 45; else if (light < 60) quality -= 18;
+  const sharpVals = samples.map((x) => x.sharpness).filter((v) => typeof v === "number") as number[];
+  const sharp = sharpVals.length ? mean(sharpVals) : undefined;
+  if (sharp !== undefined) { if (sharp < 0.18) quality -= 55; else if (sharp < 0.32) quality -= 30; else if (sharp < 0.45) quality -= 12; }
+  if (light < 45) quality -= 55; else if (light < 70) quality -= 28; else if (light < 95) quality -= 10;
   if (light > 238) quality -= 35; else if (light > 220) quality -= 12;
   if (motion > 26) quality -= 50; else if (motion > 16) quality -= 25; else if (motion > 10) quality -= 10;
   if (signalStd < 0.08) quality -= 40; else if (signalStd < 0.2) quality -= 15;
   if (fps < 3.5) quality -= 15; else if (fps < 5) quality -= 8;
   if (quality < 50) return refuse(
-    light < 38 ? "Light too low. Face towards light, repeat." :
+    sharp !== undefined && sharp < 0.32 ? "Picture blurry/low quality. Clean lens, face towards light, repeat." :
+    light < 70 ? "Light too low. Face towards light, repeat." :
     light > 238 ? "Light too strong. Light from side, repeat." :
     motion > 16 ? "Face/phone moving too much. Keep still, repeat." :
     "Face signal weak. Centre face in guide, good light, repeat.", quality);
@@ -235,6 +242,7 @@ export type FaceFrameInput = {
   // Normalised face box centre/size (0..1) when a face/skin blob is seen.
   faceCx?: number; faceCy?: number; faceW?: number; faceH?: number;
   skinRatio?: number; // skin-like pixels inside oval 0..1
+  sharpness?: number; noise?: number; // 1.8.1 honest picture quality 0..1
 };
 export type FaceDetection = {
   state: FaceDetectionState; message: string; quality: number;
@@ -246,7 +254,7 @@ export function detectFaceFrame(f: FaceFrameInput): FaceDetection {
   // 1.7.4: continuous quality (centre/size/light/motion/skin), never a
   // stuck fixed 40. Screenshot face filling the oval (w~0.55 landmark,
   // skin-blob wider) must pass; only truly cropped faces are too close.
-  const light = f.brightness < 38 ? "low" : f.brightness > 242 ? "bright" : "good";
+  const light = f.brightness < 70 ? "low" : f.brightness > 242 ? "bright" : "good";
   const still = f.motion <= 16; // snapshot motion: 3 zones, 500ms apart
   const hasBox = typeof f.faceCx === "number" && (f.faceCx as number) >= 0
     && typeof f.faceW === "number" && (f.faceW || 0) > 0.03;
@@ -256,15 +264,24 @@ export function detectFaceFrame(f: FaceFrameInput): FaceDetection {
   const w = f.faceW ?? 0.45, cx = f.faceCx ?? 0.5, cy = f.faceCy ?? 0.48;
   const centreScore = Math.max(0, 1 - (Math.abs(cx - 0.5) + Math.abs(cy - 0.48)) * 1.2);
   const sizeScore = w >= 0.25 && w <= 0.85 ? 1 : w < 0.25 ? Math.max(0, w / 0.25) : Math.max(0, 1 - (w - 0.85) * 2.2);
-  const lightScore = light === "good" ? 1 : 0.35;
+  const lightScore = f.brightness < 45 ? 0.1 : f.brightness < 70 ? 0.35 : f.brightness < 95 ? 0.7 : light === "bright" ? 0.35 : 1;
+  // Sharpness: gradient detail. Undefined (old build) caps quality —
+  // never claim good picture quality we did not measure.
+  const sharpScore = typeof f.sharpness === "number" ? Math.max(0, Math.min(1, f.sharpness)) : 0.45;
+  const noiseScore = typeof f.noise === "number" ? Math.max(0, 1 - f.noise) : 0.8;
   const motionScore = Math.max(0, 1 - f.motion / 30);
   const skinScore = Math.min(1, skin / 0.35 || (hasBox ? 0.8 : 0));
-  const quality = Math.round(Math.max(5, Math.min(95,
-    100 * (0.3 * centreScore + 0.25 * sizeScore + 0.2 * lightScore + 0.15 * motionScore + 0.1 * skinScore))));
+  let quality = Math.round(Math.max(5, Math.min(95,
+    100 * (0.2 * centreScore + 0.15 * sizeScore + 0.22 * lightScore + 0.1 * motionScore + 0.08 * skinScore + 0.2 * sharpScore + 0.05 * noiseScore))));
+  if (typeof f.sharpness === "number" && f.sharpness < 0.18) quality = Math.min(quality, 38);
+  else if (typeof f.sharpness === "number" && f.sharpness < 0.32) quality = Math.min(quality, 52);
+  if (f.brightness < 70) quality = Math.min(quality, 48);
   if (f.brightness < 28) return { ...base, faceFound: false, state: "no-face", good: false, quality: 5,
     message: "Face not found — camera black. Allow camera, face in oval, good light." };
   if (!faceFound) return { ...base, state: "no-face", good: false, quality: Math.min(quality, 25),
     message: "Face not found — centre your face in the oval." };
+  if (typeof f.sharpness === "number" && f.sharpness < 0.32) return { ...base, state: "low-light", good: false, quality,
+    message: "Picture blurry / low quality — clean lens, face towards light." };
   if (light === "low") return { ...base, state: "low-light", good: false, quality,
     message: "Light low — face towards light." };
   if (light === "bright") return { ...base, state: "bright-light", good: false, quality,
@@ -279,8 +296,9 @@ export function detectFaceFrame(f: FaceFrameInput): FaceDetection {
   if (cy > 0.78) return { ...base, state: "move-up", good: false, quality, message: "Move face up — centre in oval." };
   if (!still) return { ...base, state: "moving", good: false, quality,
     message: "Movement — keep face and phone still." };
-  return { ...base, state: "good", good: quality >= 55, quality: Math.max(quality, 72),
-    message: "Face found ✓ Good — keep still…" };
+  // 1.8.1: NO quality floor. Dark blurry screenshot was 86/100 fake.
+  return { ...base, state: "good", good: quality >= 65, quality,
+    message: quality >= 65 ? "Face found ✓ Good — keep still…" : "Picture quality low — more light, clean lens, face centre." };
 }
 // Auto-start: good continuously for FACE_GOOD_HOLD_MS -> countdown.
 export function countdownReady(goodSinceMs: number | null, nowMs: number): boolean {
