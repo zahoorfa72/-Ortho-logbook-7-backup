@@ -1,6 +1,8 @@
 package expo.modules.orthofacevitals
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.util.Size
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
@@ -22,14 +24,26 @@ class OrthoFaceVitalsView(context: Context, appContext: AppContext) : ExpoView(c
   private val onSample by EventDispatcher()
   private val onError by EventDispatcher()
   private val previewView = PreviewView(context)
-  private val executor = Executors.newSingleThreadExecutor()
+  private var executor = Executors.newSingleThreadExecutor()
   private var provider: ProcessCameraProvider? = null
   private var running = false
+  private var facingBack = false
   private var lastEmit = 0L
   private var prev: DoubleArray? = null
   init {
+    // 1.7.7 black-preview fix: COMPATIBLE = TextureView. The default
+    // PERFORMANCE SurfaceView renders as a black hole inside the RN
+    // modal/ScrollView with rounded-corner clipping + animated overlay
+    // (user screenshot 2026-12-28: oval + scan line, no camera picture).
+    previewView.implementationMode = PreviewView.ImplementationMode.COMPATIBLE
     previewView.scaleType = PreviewView.ScaleType.FILL_CENTER
     addView(previewView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+  }
+
+  fun setFacing(back: Boolean) {
+    if (back == facingBack) return
+    facingBack = back
+    if (running) { stopCamera(); post { if (running) startCamera() } }
   }
 
   fun setRunning(value: Boolean) {
@@ -38,10 +52,17 @@ class OrthoFaceVitalsView(context: Context, appContext: AppContext) : ExpoView(c
     if (value) startCamera() else stopCamera()
   }
 
+  override fun onAttachedToWindow() {
+    super.onAttachedToWindow()
+    // Bind only once attached + laid out; binding into a detached /
+    // zero-size PreviewView also leaves a black surface.
+    if (running) { requestLayout(); post { if (running) startCamera() } }
+  }
+
   override fun onDetachedFromWindow() {
-    running = false
+    // Do NOT shutdown the executor permanently: the same view instance
+    // can re-attach (modal reopen) and a dead executor = no frames.
     stopCamera()
-    executor.shutdown()
     super.onDetachedFromWindow()
   }
 
@@ -51,6 +72,14 @@ class OrthoFaceVitalsView(context: Context, appContext: AppContext) : ExpoView(c
   }
 
   private fun startCamera() {
+    if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA)
+        != PackageManager.PERMISSION_GRANTED) {
+      onError(mapOf<String, Any>(
+        "message" to "Camera permission not allowed. Tap Allow camera, or allow Camera in app settings.",
+        "code" to "permission"))
+      return
+    }
+    if (executor.isShutdown) executor = Executors.newSingleThreadExecutor()
     val owner = appContext.currentActivity as? LifecycleOwner
     if (owner == null) {
       onError(mapOf<String, Any>("message" to "Camera not ready. Close and open again."))
@@ -62,8 +91,16 @@ class OrthoFaceVitalsView(context: Context, appContext: AppContext) : ExpoView(c
         if (!running) return@addListener
         val cameraProvider = future.get()
         provider = cameraProvider
-        val preview = Preview.Builder().build().also {
-          it.setSurfaceProvider(previewView.surfaceProvider)
+        val preview = Preview.Builder()
+          .setTargetRotation(previewView.display?.rotation ?: android.view.Surface.ROTATION_0)
+          .build().also {
+            it.setSurfaceProvider(previewView.surfaceProvider)
+          }
+        previewView.previewStreamState.observe(owner) { state ->
+          if (state == PreviewView.StreamState.IDLE && running) {
+            // Surface not streaming yet; JS watchdog shows fallback
+            // instead of silent black if no frames arrive.
+          }
         }
         val analysis = ImageAnalysis.Builder()
           .setResolutionSelector(
@@ -81,10 +118,10 @@ class OrthoFaceVitalsView(context: Context, appContext: AppContext) : ExpoView(c
         analysis.setAnalyzer(executor) { image -> analyse(image) }
         cameraProvider.unbindAll()
         cameraProvider.bindToLifecycle(
-          owner, CameraSelector.DEFAULT_FRONT_CAMERA, preview, analysis
+          owner, if (facingBack) CameraSelector.DEFAULT_BACK_CAMERA else CameraSelector.DEFAULT_FRONT_CAMERA, preview, analysis
         )
       } catch (e: Exception) {
-        onError(mapOf<String, Any>("message" to "Camera start failed. Allow camera permission, close other camera apps, repeat."))
+        onError(mapOf<String, Any>("message" to "Camera start failed: " + (e.message ?: e.javaClass.simpleName) + ". Close other camera apps, repeat.", "code" to "start-failed"))
       }
     }, ContextCompat.getMainExecutor(context))
   }

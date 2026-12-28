@@ -6,7 +6,8 @@
 // Pulse/breathing/expression only. BP/SpO2/temp cannot from face.
 // Never auto-save: doctor edits + ticks confirm, then save.
 import React, { useEffect, useRef, useState } from "react";
-import { Animated, BackHandler, Easing, PanResponder, Platform, Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { Animated, BackHandler, Easing, Linking, PanResponder, Platform, Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useTheme } from "@/src/theme";
 import { countdownReady, detectFaceFrame, earlyFinishResult, estimateBpTrend, estimateFaceVitals, FACE_MAX_SECONDS, FACE_MEASURE_SECONDS, FACE_VITALS_SOURCE, heartbeatNow, liveExpression, parseBpMeasurement, pulseWaveform, type FaceDetection, type FaceResult, type FaceSample } from "@/src/assistant/face-vitals-logic";
 
@@ -21,12 +22,26 @@ function nativeModule(name: string): any {
     return requireOptionalNativeModule(name) || null;
   } catch { return null; }
 }
+let cachedNativeFaceView: any = undefined;
 function nativeFaceView(): any {
+  // 1.7.7: cache ONE component identity. Calling requireNativeViewManager
+  // in render created a new component type every render, so React
+  // remounted the native camera view on every detection update —
+  // preview stayed black and frames kept restarting (screenshot).
+  if (cachedNativeFaceView !== undefined) return cachedNativeFaceView;
   try {
-    if (!nativeModule("OrthoFaceVitals")) return null;
+    if (!nativeModule("OrthoFaceVitals")) { cachedNativeFaceView = null; return null; }
     const { requireNativeViewManager } = require("expo-modules-core");
-    return requireNativeViewManager("OrthoFaceVitals");
-  } catch { return null; }
+    cachedNativeFaceView = requireNativeViewManager("OrthoFaceVitals");
+  } catch { cachedNativeFaceView = null; }
+  return cachedNativeFaceView;
+}
+let cachedExpoCameraView: any = undefined;
+function expoCameraView(): any {
+  if (cachedExpoCameraView !== undefined) return cachedExpoCameraView;
+  try { cachedExpoCameraView = require("expo-camera").CameraView || null; }
+  catch { cachedExpoCameraView = null; }
+  return cachedExpoCameraView;
 }
 export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
   user: any; selectedPatient: any | null; onClose: () => void;
@@ -53,6 +68,10 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
   const [saved, setSaved] = useState(false);
   const [cuffSaved, setCuffSaved] = useState(false);
   const [btStatus, setBtStatus] = useState("");
+  const [facing, setFacing] = useState<"front" | "back">("front");
+  const [previewFallback, setPreviewFallback] = useState(false);
+  const [permBlocked, setPermBlocked] = useState(false);
+  const lastSampleRef = useRef(0);
   const streamRef = useRef<any>(null);
   const timerRef = useRef<any>(null);
   const videoRef = useRef<any>(null);
@@ -71,6 +90,24 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
   const scanAnim = useRef(new Animated.Value(0)).current;
   const ringAnim = useRef(new Animated.Value(0)).current;
   const scanning = phase !== "idle";
+  useEffect(() => { // remember Front/Back choice
+    AsyncStorage.getItem("face-vitals-facing").then((v) => {
+      if (v === "back" || v === "front") setFacing(v);
+    }).catch(() => {});
+  }, []);
+  const toggleFacing = () => {
+    const next = facing === "front" ? "back" : "front";
+    setFacing(next);
+    AsyncStorage.setItem("face-vitals-facing", next).catch(() => {});
+    // Live switch: native prop rebinds preview+analysis; web restarts
+    // stream below. Detection resets, sheet stays open.
+    goodSinceRef.current = null; setDetection(null);
+    if (phaseRef.current === "countdown") { setPhase("detecting"); phaseRef.current = "detecting"; setCountdown(null); }
+    if (Platform.OS === "web" && phaseRef.current !== "idle") {
+      stop(); setTimeout(() => { startRef.current?.(next); }, 250);
+    }
+  };
+  const startRef = useRef<any>(null);
   useEffect(() => {
     if (!scanning) return;
     const scan = Animated.loop(Animated.sequence([
@@ -92,6 +129,19 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
     streamRef.current = null; setRunning(false); setPhase("idle"); setCountdown(null); goodSinceRef.current = null;
   };
   useEffect(() => stop, []);
+  useEffect(() => {
+    if (Platform.OS === "web" || phase === "idle" || previewFallback) return;
+    const startedAt = Date.now();
+    const iv = setInterval(() => {
+      if (Date.now() - startedAt > 4000 && lastSampleRef.current < startedAt) {
+        clearInterval(iv);
+        setPreviewFallback(true);
+        setError("Camera frames not coming from face scan. Showing camera preview only — no measure. Allow camera permission, close other camera apps, then Repeat.");
+        stop();
+      }
+    }, 500);
+    return () => clearInterval(iv);
+  }, [phase, previewFallback]);
   // 1.7.4: sheet must NEVER trap the user (screenshot 22:14 PKT:
   // Android needs-APK state had no back/close at all). Every state
   // shows Back + X at top; Android hardware back closes this sheet
@@ -116,6 +166,7 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
   };
   // Shared live pipeline (web canvas + Android native samples).
   const handleSample = (sample: FaceSample) => {
+    lastSampleRef.current = Date.now();
     const ph = phaseRef.current;
     if (ph === "idle") return;
     const det = detectFaceFrame({
@@ -177,13 +228,13 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
       else setLeft(0);
     }
   };
-  const start = async () => {
+  const start = async (facingOverride?: "front" | "back") => {
     setError(""); setResult(null); setSaved(false); setConfirm(false);
     if (Platform.OS !== "web") return;
     try {
       const nav: any = (globalThis as any).navigator;
       if (!nav?.mediaDevices?.getUserMedia) { setError("Camera not available in this browser. Use Chrome/Safari latest, allow camera."); return; }
-      const stream = await nav.mediaDevices.getUserMedia({ video: { facingMode: "user", width: 640, height: 480 }, audio: false });
+      const stream = await nav.mediaDevices.getUserMedia({ video: { facingMode: (facingOverride || facing) === "back" ? "environment" : "user", width: 640, height: 480 }, audio: false });
       streamRef.current = stream;
       const video = videoRef.current;
       if (!video) { setError("Camera view not ready. Close and open again."); stop(); return; }
@@ -329,20 +380,29 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
     }
   };
 
+  startRef.current = start;
   const startAndroid = async () => {
     setError(""); setResult(null); setSaved(false); setConfirm(false);
+    setPermBlocked(false); setPreviewFallback(false);
     try {
       const { PermissionsAndroid } = require("react-native");
-      const granted = await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.CAMERA, {
-        title: "Camera for face vitals",
-        message: "Camera is used only to measure pulse/breathing. Face is not saved.",
-        buttonPositive: "Allow", buttonNegative: "Cancel",
-      });
-      if (granted !== PermissionsAndroid.RESULTS.GRANTED) {
-        setError("Camera permission denied. Allow camera in app settings, repeat.");
-        return;
+      const already = await PermissionsAndroid.check(PermissionsAndroid.PERMISSIONS.CAMERA);
+      if (!already) {
+        const granted = await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.CAMERA, {
+          title: "Camera for face vitals",
+          message: "Camera is used only to measure pulse/breathing. Face is not saved.",
+          buttonPositive: "Allow", buttonNegative: "Cancel",
+        });
+        if (granted !== PermissionsAndroid.RESULTS.GRANTED) {
+          setPermBlocked(granted === PermissionsAndroid.RESULTS.NEVER_ASK_AGAIN);
+          setError("Camera permission denied. Tap Allow camera, or allow Camera in app settings, then Repeat.");
+          return;
+        }
       }
-    } catch {}
+    } catch (e: any) {
+      setError("Camera permission check failed: " + String(e?.message || e));
+      return;
+    }
     androidSamplesRef.current = []; samplesRef.current = [];
     goodSinceRef.current = null; baselineRef.current = null;
     setPhase("detecting"); phaseRef.current = "detecting";
@@ -464,7 +524,7 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
         {[
           `${beat ? "♥" : "♡"} Pulse ${phase === "measuring" ? "measuring" : "—"}`,
           `Breathing ${phase === "measuring" ? "measuring" : "—"}`,
-          `Quality ${detection?.quality || 0}/100`,
+          detection ? `Quality ${detection.quality}/100` : "Quality —",
           `Light ${detection?.light || "—"}`,
           detection?.still ? "Still ✓" : "Moving",
           ...(exprLive ? [exprLive] : []),
@@ -496,6 +556,14 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
           <Text style={{ flex: 1, fontSize: 15, fontWeight: "900", color: "#f8fafc" }}>
             {beat ? "♥" : "♡"} Live health scan
           </Text>
+          <Pressable testID="face-vitals-camera-toggle" accessibilityLabel="Switch front back camera"
+            onPress={toggleFacing}
+            style={{ paddingHorizontal: 11, paddingVertical: 7, borderRadius: 999,
+              backgroundColor: "rgba(148,163,184,0.35)" }}>
+            <Text style={{ color: "#f8fafc", fontWeight: "800", fontSize: 12 }}>
+              {facing === "front" ? "⇄ Back cam" : "⇄ Front cam"}
+            </Text>
+          </Pressable>
           <Pressable testID="face-vitals-back" accessibilityLabel="Back to AI chat"
             onPress={closeSheet}
             style={{ paddingHorizontal: 11, paddingVertical: 7, borderRadius: 999,
@@ -568,20 +636,30 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
         return (
           <>
             <View style={{ alignSelf: "center", width: "100%", maxWidth: scanning ? 560 : 320, height: scanning ? 430 : 230, borderRadius: scanning ? 22 : 14, overflow: "hidden", backgroundColor: "#1a1a1a" }}>
+              {previewFallback && expoCameraView() ? (() => {
+                const ExpoCam = expoCameraView();
+                return <ExpoCam facing={facing} style={{ width: "100%", height: "100%" }} />;
+              })() : (
               <NativeFace
                 running={phase !== "idle"}
+                cameraFacing={facing}
                 style={{ width: "100%", height: "100%" }}
                 onSample={(ev: any) => {
                   const d = ev?.nativeEvent || {};
                   if (typeof d.green === "number") handleSample(d as FaceSample);
                 }}
-                onError={(ev: any) => setError(String(ev?.nativeEvent?.message || "Camera failed. Repeat."))}
+                onError={(ev: any) => {
+                  const d = ev?.nativeEvent || {};
+                  if (d.code === "permission") setPermBlocked(true);
+                  setError(String(d.message || "Camera failed. Repeat."));
+                }}
               />
+              )}
               <Animated.View pointerEvents="none" testID="face-vitals-oval-glow" style={{
                 position: "absolute", left: "50%", marginLeft: scanning ? -105 : -65,
                 top: scanning ? 36 : 20, width: scanning ? 210 : 130, height: scanning ? 320 : 190,
                 borderWidth: 3, borderColor: ovalColor, borderRadius: 110,
-                shadowColor: ovalColor, shadowOpacity: 0.9, shadowRadius: 18, elevation: 8,
+                backgroundColor: "transparent",
                 transform: [{ scale: ringAnim.interpolate({ inputRange: [0, 1], outputRange: [1, 1.035] }) }],
               }} />
               {scanning && (<>
@@ -628,7 +706,11 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
               {!running
                 ? btn(result ? "Repeat — live detection" : "Start live detection", startAndroid, !consent, "face-vitals-start")
                 : btn(phase === "measuring" ? `Measuring… ${left}s — Cancel` : "Cancel detection", () => { stop(); setError("Measure cancelled. No result made."); }, false, "face-vitals-cancel")}
-              {btn("Close — back to AI", closeSheet, false, "face-vitals-close-bottom")}
+              {btn(facing === "front" ? "⇄ Back camera" : "⇄ Front camera", toggleFacing, false, "face-vitals-camera-toggle-sheet")}
+              {permBlocked && btn("Open app settings", () => { Linking.openSettings().catch(() => {}); }, false, "face-vitals-open-settings")}
+              {btn(facing === "front" ? "⇄ Back camera" : "⇄ Front camera", toggleFacing, false, "face-vitals-camera-toggle-sheet")}
+            {permBlocked && btn("Open app settings", () => { Linking.openSettings().catch(() => {}); }, false, "face-vitals-open-settings")}
+            {btn("Close — back to AI", closeSheet, false, "face-vitals-close-bottom")}
             </View>
           </>
         );
@@ -643,7 +725,7 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
                 position: "absolute", left: "50%", marginLeft: scanning ? -105 : -65,
                 top: scanning ? 36 : 20, width: scanning ? 210 : 130, height: scanning ? 320 : 190,
                 borderWidth: 3, borderColor: ovalColor, borderRadius: 110,
-                shadowColor: ovalColor, shadowOpacity: 0.9, shadowRadius: 18, elevation: 8,
+                backgroundColor: "transparent",
                 transform: [{ scale: ringAnim.interpolate({ inputRange: [0, 1], outputRange: [1, 1.035] }) }],
               }} />
               {scanning && (<>
@@ -690,6 +772,8 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
             {!running
               ? btn(result ? "Repeat — live detection" : "Start live detection", start, !consent, "face-vitals-start")
               : btn(phase === "measuring" ? `Measuring… ${left}s — Cancel` : "Cancel detection", () => { stop(); setError("Measure cancelled. No result made."); }, false, "face-vitals-cancel")}
+            {btn(facing === "front" ? "⇄ Back camera" : "⇄ Front camera", toggleFacing, false, "face-vitals-camera-toggle-sheet")}
+            {permBlocked && btn("Open app settings", () => { Linking.openSettings().catch(() => {}); }, false, "face-vitals-open-settings")}
             {btn("Close — back to AI", closeSheet, false, "face-vitals-close-bottom")}
           </View>
         </>

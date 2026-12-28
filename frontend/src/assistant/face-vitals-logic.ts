@@ -88,6 +88,10 @@ function smooth(values: number[], win: number): number[] {
 }
 export function expressionObservations(samples: FaceSample[]): { notes: string[]; blinks: number } {
   if (!samples.length) return { notes: [], blinks: 0 };
+  // 1.7.7: zone-darkness expression was fake-ish (screenshot: mouth/brow
+  // claims with black preview). Only landmark samples may claim it.
+  const landmarkRatio = samples.filter((x) => x.landmark).length / samples.length;
+  if (landmarkRatio < 0.5) return { notes: [], blinks: 0 };
   const eye = samples.map((s) => s.eyeDark);
   const eyeMean = mean(eye), eyeStd = std(eye);
   let blinks = 0, inBlink = false;
@@ -309,10 +313,8 @@ export function liveExpression(s: { eyeDark: number; mouthDark: number; browDark
       : "Brow: relaxed";
     return `${eyes} · ${mouth} · ${brow}`;
   }
-  const eyes = base && s.eyeDark > base.eyeDark + 0.05 ? "Eyes: blink/closed" : "Eyes: open";
-  const mouth = s.mouthDark > 0.22 ? "Mouth: open" : "Mouth: closed";
-  const brow = s.browDark > 0.2 ? "Brow: frown/shadow" : "Brow: relaxed";
-  return `${eyes} · ${mouth} · ${brow}`;
+  // No landmarks (Android zone-only): hide expression, never guess.
+  return "";
 }
 // Early finish: enough seconds + strong estimate -> finish before 20s.
 // Never past hard max 30s; low quality never early-finishes.
