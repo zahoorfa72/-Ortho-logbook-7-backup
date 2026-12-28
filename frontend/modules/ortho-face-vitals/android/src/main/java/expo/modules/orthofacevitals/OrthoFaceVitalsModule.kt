@@ -14,6 +14,9 @@ class OrthoFaceVitalsModule : Module() {
       Prop("running") { view: OrthoFaceVitalsView, running: Boolean ->
         view.setRunning(running)
       }
+      Prop("cameraFacing") { view: OrthoFaceVitalsView, facing: String ->
+        view.setFacing(facing == "back")
+      }
     }
   }
 }
