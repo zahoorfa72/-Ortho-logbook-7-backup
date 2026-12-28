@@ -6,7 +6,7 @@
 // Pulse/breathing/expression only. BP/SpO2/temp cannot from face.
 // Never auto-save: doctor edits + ticks confirm, then save.
 import React, { useEffect, useRef, useState } from "react";
-import { Animated, BackHandler, Easing, Linking, PanResponder, Platform, Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { Animated, AppState, BackHandler, Easing, Linking, PanResponder, Platform, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useTheme } from "@/src/theme";
 import { sampleFromPngBase64 } from "@/src/assistant/png-sample";
@@ -75,6 +75,8 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
   const camRef = useRef<any>(null);
   const snapPrevRef = useRef<number[] | null>(null);
   const snapFailsRef = useRef(0);
+  const snapGenRef = useRef(0); // 1.7.9: stop() bumps -> in-flight snapshot loop dies at once
+  const [pictureSize, setPictureSize] = useState<string | undefined>(undefined);
   const [permBlocked, setPermBlocked] = useState(false);
   const lastSampleRef = useRef(0);
   const streamRef = useRef<any>(null);
@@ -129,12 +131,21 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
   }, [scanning]);
 
   const stop = () => {
+    snapGenRef.current += 1; // no more snapshots after cancel/close/result
     if (timerRef.current) clearInterval(timerRef.current);
     timerRef.current = null;
     try { streamRef.current?.getTracks?.().forEach((t: any) => t.stop()); } catch {}
     streamRef.current = null; setRunning(false); setPhase("idle"); setCountdown(null); goodSinceRef.current = null;
   };
   useEffect(() => stop, []);
+  // 1.7.9: app backgrounded = sampling stops immediately, no
+  // photo-taking flashes continuing behind other apps.
+  useEffect(() => {
+    const sub = AppState.addEventListener("change", (st) => {
+      if (st !== "active" && phaseRef.current !== "idle") stop();
+    });
+    return () => sub.remove();
+  }, []);
   // 1.7.8: expo-camera preview is primary on Android (installed
   // #110 native PreviewView is black; #111 never built). Data comes
   // from snapshot sampling below. Watchdog: no samples in 6s = visible
@@ -153,29 +164,42 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
   }, [phase]);
   // Snapshot sampling loop (Android): small PNG -> JS decode -> same
   // handleSample pipeline as web/native. In memory only, not stored.
+  // 1.7.9 (user: camera multi-takes/flashing like photos not stopping):
+  // SILENT capture only — shutterSound off, flash/torch off on the
+  // CameraView, smallest useful picture size, slower rate (detecting
+  // 500ms, measuring 250ms), PAUSED during countdown, and stop()
+  // generation check kills the loop immediately on cancel/close/
+  // result/background. Preview stays smooth; only "scanning" shows.
+  // Native frame stream is NOT mounted beside expo-camera: its
+  // unbindAll() would steal the camera and black the preview again.
   useEffect(() => {
-    if (Platform.OS === "web" || phase === "idle" || !camReady) return;
+    if (Platform.OS === "web" || phase === "idle" || phase === "countdown" || !camReady) return;
+    const gen = snapGenRef.current;
     let alive = true;
+    const dead = () => !alive || gen !== snapGenRef.current || phaseRef.current === "idle" || phaseRef.current === "countdown";
     (async () => {
-      while (alive && phaseRef.current !== "idle") {
+      while (!dead()) {
         const t0 = Date.now();
         try {
           const cam = camRef.current;
           if (!cam?.takePictureAsync) throw new Error("camera not ready");
-          const pic = await cam.takePictureAsync({ quality: 0, skipProcessing: true });
-          if (!alive) break;
+          const pic = await cam.takePictureAsync({
+            quality: 0, skipProcessing: true, shutterSound: false,
+            exif: false, base64: false,
+          });
+          if (dead()) break;
           const { manipulateAsync, SaveFormat } = require("expo-image-manipulator");
           const small = await manipulateAsync(pic.uri,
-            [{ resize: { width: 96 } }],
+            [{ resize: { width: 64 } }],
             { format: SaveFormat.PNG, base64: true, compress: 1 });
-          if (!alive || !small?.base64) break;
+          if (dead() || !small?.base64) break;
           const { sample, prev } = sampleFromPngBase64(
             small.base64, snapPrevRef.current, facingRef.current === "front");
           snapPrevRef.current = prev;
           snapFailsRef.current = 0;
           handleSample({ t: Date.now(), ...sample } as FaceSample);
         } catch (e: any) {
-          if (!alive) break;
+          if (dead()) break;
           snapFailsRef.current += 1;
           if (snapFailsRef.current >= 8) {
             setError("Camera data failed: " + String(e?.message || e) +
@@ -184,7 +208,8 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
             break;
           }
         }
-        const wait = Math.max(0, 140 - (Date.now() - t0));
+        const target = phaseRef.current === "measuring" ? 250 : 500;
+        const wait = Math.max(0, target - (Date.now() - t0));
         if (wait) await new Promise((r) => setTimeout(r, wait));
       }
     })();
@@ -694,8 +719,23 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
           <>
             <View style={{ alignSelf: "center", width: "100%", maxWidth: scanning ? 560 : 320, height: scanning ? 430 : 230, borderRadius: scanning ? 22 : 14, overflow: "hidden", backgroundColor: "#1a1a1a" }}>
               {ExpoCam ? (
-                <ExpoCam ref={camRef} facing={facing} style={{ width: "100%", height: "100%" }}
-                  onCameraReady={() => setCamReady(true)}
+                <ExpoCam ref={camRef} facing={facing} flash="off" enableTorch={false}
+                  pictureSize={pictureSize}
+                  style={{ width: "100%", height: "100%" }}
+                  onCameraReady={async () => {
+                    setCamReady(true);
+                    // Smallest useful capture size = faster, no flash blink.
+                    try {
+                      const sizes: string[] = await camRef.current?.getAvailablePictureSizesAsync?.() || [];
+                      const parsed = sizes.map((z) => {
+                        const m = /(\d+)x(\d+)/.exec(z);
+                        return m ? { z, w: +m[1], h: +m[2] } : null;
+                      }).filter(Boolean) as { z: string; w: number; h: number }[];
+                      const usable = parsed.filter((x) => Math.max(x.w, x.h) >= 480)
+                        .sort((a, b) => a.w * a.h - b.w * b.h);
+                      if (usable[0]) setPictureSize(usable[0].z);
+                    } catch {}
+                  }}
                   onMountError={(ev: any) => {
                     setCamReady(false);
                     setError("Camera open failed: " + String(ev?.message || ev?.nativeEvent?.message || "unknown") +
