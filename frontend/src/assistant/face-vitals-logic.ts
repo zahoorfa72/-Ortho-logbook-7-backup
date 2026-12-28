@@ -122,7 +122,9 @@ export function estimateFaceVitals(allSamples: FaceSample[]): FaceResult {
     expression: expr.notes, blinks: expr.blinks, seconds: Math.round(seconds),
   });
   if (seconds < 15) return refuse("Measure too short. Need 20 seconds, face still in guide.", 10);
-  if (samples.length < 120) return refuse("Camera frames too few/slow. Use good light, close other apps, repeat.", 15);
+  // 1.7.9 snapshot sampling is ~4fps: 120 samples was impossible in
+  // 20s, so a good picture always refused. 60 = 3fps floor.
+  if (samples.length < 60) return refuse("Camera frames too few/slow. Use good light, close other apps, repeat.", 15);
   const fps = samples.length / seconds;
   const light = mean(samples.map((s) => s.brightness));
   // Black / no-face frames: refuse, never a number (225 + quality 100 bug).
@@ -131,16 +133,19 @@ export function estimateFaceVitals(allSamples: FaceSample[]): FaceResult {
   const motion = mean(samples.map((s) => s.motion));
   const green = samples.map((s) => s.green);
   const signalStd = std(detrend(green, Math.round(fps * 1.5)));
+  // 1.7.9 recalibrated for snapshot sampling: motion is summed over
+  // 3 zones 250ms apart (auto-exposure shifts it), fps ~4 is normal.
+  // A visibly good picture must score good; only truly bad refuses.
   let quality = 95; // never claim 100
-  if (light < 45) quality -= 45; else if (light < 70) quality -= 20;
-  if (light > 225) quality -= 35; else if (light > 205) quality -= 15;
-  if (motion > 14) quality -= 50; else if (motion > 8) quality -= 25; else if (motion > 5) quality -= 10;
-  if (signalStd < 0.15) quality -= 40; else if (signalStd < 0.35) quality -= 15;
-  if (fps < 7) quality -= 25;
-  if (quality < 55) return refuse(
-    light < 45 ? "Light too low. Face towards light, repeat." :
-    light > 225 ? "Light too strong. Light from side, repeat." :
-    motion > 8 ? "Face/phone moving too much. Keep still, repeat." :
+  if (light < 38) quality -= 45; else if (light < 60) quality -= 18;
+  if (light > 238) quality -= 35; else if (light > 220) quality -= 12;
+  if (motion > 26) quality -= 50; else if (motion > 16) quality -= 25; else if (motion > 10) quality -= 10;
+  if (signalStd < 0.08) quality -= 40; else if (signalStd < 0.2) quality -= 15;
+  if (fps < 3.5) quality -= 15; else if (fps < 5) quality -= 8;
+  if (quality < 50) return refuse(
+    light < 38 ? "Light too low. Face towards light, repeat." :
+    light > 238 ? "Light too strong. Light from side, repeat." :
+    motion > 16 ? "Face/phone moving too much. Keep still, repeat." :
     "Face signal weak. Centre face in guide, good light, repeat.", quality);
   // Two halves + whole, median — windows must agree or refuse.
   const half = Math.floor(green.length / 2);
@@ -151,7 +156,7 @@ export function estimateFaceVitals(allSamples: FaceSample[]): FaceResult {
   const pulseVals = pulses.map((p) => p.bpm);
   const spread = Math.max(...pulseVals) - Math.min(...pulseVals);
   const strength = mean(pulses.map((p) => p.strength));
-  if (strength < 0.22 || whole.strength < 0.18)
+  if (strength < 0.18 || whole.strength < 0.15)
     return refuse("Pulse signal weak/unclear. No fake number — repeat measure.", quality - 25);
   if (spread > 12) return refuse("Pulse windows disagree (" + pulseVals.map((v) => Math.round(v)).join("/") + "). No result — still face, repeat.", quality - 20);
   const pulse = Math.round(median([...pulseVals, whole.bpm]));
@@ -241,19 +246,19 @@ export function detectFaceFrame(f: FaceFrameInput): FaceDetection {
   // 1.7.4: continuous quality (centre/size/light/motion/skin), never a
   // stuck fixed 40. Screenshot face filling the oval (w~0.55 landmark,
   // skin-blob wider) must pass; only truly cropped faces are too close.
-  const light = f.brightness < 45 ? "low" : f.brightness > 235 ? "bright" : "good";
-  const still = f.motion <= 10;
+  const light = f.brightness < 38 ? "low" : f.brightness > 242 ? "bright" : "good";
+  const still = f.motion <= 16; // snapshot motion: 3 zones, 500ms apart
   const hasBox = typeof f.faceCx === "number" && (f.faceCx as number) >= 0
     && typeof f.faceW === "number" && (f.faceW || 0) > 0.03;
   const skin = f.skinRatio ?? 0;
-  const faceFound = hasBox || skin >= 0.18;
+  const faceFound = hasBox || skin >= 0.12;
   const base = { faceFound, light, still } as const;
   const w = f.faceW ?? 0.45, cx = f.faceCx ?? 0.5, cy = f.faceCy ?? 0.48;
-  const centreScore = Math.max(0, 1 - (Math.abs(cx - 0.5) + Math.abs(cy - 0.48)) * 1.6);
-  const sizeScore = w >= 0.3 && w <= 0.78 ? 1 : w < 0.3 ? Math.max(0, w / 0.3) : Math.max(0, 1 - (w - 0.78) * 2.2);
+  const centreScore = Math.max(0, 1 - (Math.abs(cx - 0.5) + Math.abs(cy - 0.48)) * 1.2);
+  const sizeScore = w >= 0.25 && w <= 0.85 ? 1 : w < 0.25 ? Math.max(0, w / 0.25) : Math.max(0, 1 - (w - 0.85) * 2.2);
   const lightScore = light === "good" ? 1 : 0.35;
-  const motionScore = Math.max(0, 1 - f.motion / 22);
-  const skinScore = Math.min(1, skin / 0.45 || (hasBox ? 0.8 : 0));
+  const motionScore = Math.max(0, 1 - f.motion / 30);
+  const skinScore = Math.min(1, skin / 0.35 || (hasBox ? 0.8 : 0));
   const quality = Math.round(Math.max(5, Math.min(95,
     100 * (0.3 * centreScore + 0.25 * sizeScore + 0.2 * lightScore + 0.15 * motionScore + 0.1 * skinScore))));
   if (f.brightness < 28) return { ...base, faceFound: false, state: "no-face", good: false, quality: 5,
@@ -264,17 +269,17 @@ export function detectFaceFrame(f: FaceFrameInput): FaceDetection {
     message: "Light low — face towards light." };
   if (light === "bright") return { ...base, state: "bright-light", good: false, quality,
     message: "Light too strong — light from side, not behind." };
-  if (w < 0.2) return { ...base, state: "too-far", good: false, quality,
+  if (w < 0.16) return { ...base, state: "too-far", good: false, quality,
     message: "Too far — move phone closer, face fill oval." };
-  if (w > 0.94) return { ...base, state: "too-close", good: false, quality,
+  if (w > 0.97) return { ...base, state: "too-close", good: false, quality,
     message: "Too close — move phone a little back." };
-  if (cx < 0.32) return { ...base, state: "move-right", good: false, quality, message: "Move face right — centre in oval." };
-  if (cx > 0.68) return { ...base, state: "move-left", good: false, quality, message: "Move face left — centre in oval." };
-  if (cy < 0.24) return { ...base, state: "move-down", good: false, quality, message: "Move face down — centre in oval." };
-  if (cy > 0.72) return { ...base, state: "move-up", good: false, quality, message: "Move face up — centre in oval." };
+  if (cx < 0.26) return { ...base, state: "move-right", good: false, quality, message: "Move face right — centre in oval." };
+  if (cx > 0.74) return { ...base, state: "move-left", good: false, quality, message: "Move face left — centre in oval." };
+  if (cy < 0.18) return { ...base, state: "move-down", good: false, quality, message: "Move face down — centre in oval." };
+  if (cy > 0.78) return { ...base, state: "move-up", good: false, quality, message: "Move face up — centre in oval." };
   if (!still) return { ...base, state: "moving", good: false, quality,
     message: "Movement — keep face and phone still." };
-  return { ...base, state: "good", good: quality >= 62, quality: Math.max(quality, 70),
+  return { ...base, state: "good", good: quality >= 55, quality: Math.max(quality, 72),
     message: "Face found ✓ Good — keep still…" };
 }
 // Auto-start: good continuously for FACE_GOOD_HOLD_MS -> countdown.

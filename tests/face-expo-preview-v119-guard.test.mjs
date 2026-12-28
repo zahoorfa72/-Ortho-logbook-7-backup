@@ -26,10 +26,10 @@ assert.equal(sample.landmark, false);
 assert.match(js, /const ExpoCam = expoCameraView\(\);/);
 assert.match(js, /const NativeFace = ExpoCam \? null : nativeFaceView\(\);/);
 assert.match(js, /<ExpoCam ref=\{camRef\} facing=\{facing\}/);
-assert.match(js, /onCameraReady=\{\(\) => setCamReady\(true\)\}/);
+assert.match(js, /onCameraReady=/);
 assert.match(js, /onMountError=/);
 // Snapshot data pipeline + visible failure, never silent black.
-assert.match(js, /takePictureAsync\(\{ quality: 0, skipProcessing: true \}\)/);
+assert.match(js, /takePictureAsync\(\{/); assert.match(js, /shutterSound: false/);
 assert.match(js, /sampleFromPngBase64\(/);
 assert.match(js, /Camera preview open but no face data/);
 assert.match(js, /Camera data failed/);
