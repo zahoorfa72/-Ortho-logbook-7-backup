@@ -124,7 +124,7 @@ export default function GoogleDriveConnectionScreen() {
           <Ionicons name="logo-google" size={34} color={colors.brandPrimary} />
           <Text style={styles.title}>Connect this phone to Google Drive</Text>
           <Text style={styles.body}>
-            Patient images are saved as one PDF for each patient, all in the one Patient Image PDFs folder in the administrator's Drive (no separate patient folders, the same PDF file is modified). Each user connects their OWN Google account once, and the administrator shares the Patient Image PDFs and Ortho Logbook Backups folders (Editor) with that exact address. Connecting the same clinic Google account the administrator uses also still works. The images are also included in changed-patient backup data so they can be restored if a PDF upload is delayed.
+            Patient images are saved as one PDF for each patient, all in the one Patient Image PDFs folder in the administrator&#39;s Drive (no separate patient folders, the same PDF file is modified). Each user connects their OWN Google account once, and the administrator shares the Patient Image PDFs and Ortho Logbook Backups folders (Editor) with that exact address. Connecting the same clinic Google account the administrator uses also still works. The images are also included in changed-patient backup data so they can be restored if a PDF upload is delayed.
           </Text>
         </View>
 
@@ -167,7 +167,7 @@ export default function GoogleDriveConnectionScreen() {
         <View style={styles.info}>
           <Text style={styles.infoTitle}>Important for patient PDFs</Text>
           <Text style={styles.infoText}>
-            Two ways, both upload into the administrator's Drive: (1) connect your own Google account and the administrator shares the Patient Image PDFs + Ortho Logbook Backups folders (Editor) with your exact address; or (2) connect the same clinic Google account the administrator uses. One-time authorization per phone.
+            Two ways, both upload into the administrator&#39;s Drive: (1) connect your own Google account and the administrator shares the Patient Image PDFs + Ortho Logbook Backups folders (Editor) with your exact address; or (2) connect the same clinic Google account the administrator uses. One-time authorization per phone.
           </Text>
           <Text style={styles.infoText}>
             If Drive is disconnected, patient data and images remain on this phone. Reconnect your Google account from this screen; pending PDFs will retry after connection is restored.
