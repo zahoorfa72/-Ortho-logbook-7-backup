@@ -9,6 +9,11 @@ import expo.modules.kotlin.modules.ModuleDefinition
 class OrthoFaceVitalsModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("OrthoFaceVitals")
+    // 1.8.2 capability flag: this APK has TextureView preview +
+    // frame analysis. Old APK lacks it; JS then uses expo-camera
+    // preview only + install-new-APK note (never black native view).
+    Function("previewTexture") { true }
+    Function("frameAnalysis") { true }
     View(OrthoFaceVitalsView::class) {
       Events("onSample", "onError")
       Prop("running") { view: OrthoFaceVitalsView, running: Boolean ->
