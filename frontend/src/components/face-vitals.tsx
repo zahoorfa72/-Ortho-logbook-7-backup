@@ -36,6 +36,29 @@ function nativeFaceView(): any {
   } catch { cachedNativeFaceView = null; }
   return cachedNativeFaceView;
 }
+// 1.8.2: installed #110 APK native PreviewView is BLACK (SurfaceView
+// in modal). New APK native module advertises previewTexture()=true
+// (TextureView fix). Old APK lacks it -> expo-camera CameraView
+// preview ONLY (no takePicture/snapshot/flashing) + honest
+// install-new-APK note. Native analysis only on new APK.
+let cachedNativeTexture: boolean | undefined;
+function nativeTexturePreview(): boolean {
+  if (cachedNativeTexture !== undefined) return cachedNativeTexture;
+  try {
+    const m = nativeModule("OrthoFaceVitals");
+    cachedNativeTexture = !!(m && typeof m.previewTexture === "function" && m.previewTexture() === true);
+  } catch { cachedNativeTexture = false; }
+  return cachedNativeTexture;
+}
+let cachedExpoCameraView: any = undefined;
+function expoCameraView(): any {
+  if (cachedExpoCameraView !== undefined) return cachedExpoCameraView;
+  try {
+    if (Platform.OS === "web") { cachedExpoCameraView = null; return null; }
+    cachedExpoCameraView = require("expo-camera").CameraView || null;
+  } catch { cachedExpoCameraView = null; }
+  return cachedExpoCameraView;
+}
 export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
   user: any; selectedPatient: any | null; onClose: () => void;
 }) {
@@ -63,6 +86,7 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
   const [btStatus, setBtStatus] = useState("");
   const [facing, setFacing] = useState<"front" | "back">("front");
   const [previewFallback, setPreviewFallback] = useState(false);
+  const [previewOnly, setPreviewOnly] = useState(false); // 1.8.2 old APK: expo preview, no pulse scan
   const [permBlocked, setPermBlocked] = useState(false);
   const lastSampleRef = useRef(0);
   const streamRef = useRef<any>(null);
@@ -83,7 +107,7 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
   // oval ring, animation only while scanning (no idle lag).
   const scanAnim = useRef(new Animated.Value(0)).current;
   const ringAnim = useRef(new Animated.Value(0)).current;
-  const scanning = phase !== "idle";
+  const scanning = phase !== "idle" || previewOnly;
   useEffect(() => { // remember Front/Back choice
     AsyncStorage.getItem("face-vitals-facing").then((v) => {
       if (v === "back" || v === "front") setFacing(v);
@@ -120,7 +144,7 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
     if (timerRef.current) clearInterval(timerRef.current);
     timerRef.current = null;
     try { streamRef.current?.getTracks?.().forEach((t: any) => t.stop()); } catch {}
-    streamRef.current = null; setRunning(false); setPhase("idle"); setCountdown(null); goodSinceRef.current = null;
+    streamRef.current = null; setRunning(false); setPhase("idle"); setCountdown(null); goodSinceRef.current = null; setPreviewOnly(false);
   };
   useEffect(() => stop, []);
   // 1.7.9: app backgrounded = sampling stops immediately, no
@@ -141,7 +165,7 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
     const iv = setInterval(() => {
       if (Date.now() - startedAt > 6000 && lastSampleRef.current < startedAt) {
         clearInterval(iv);
-        setError("Camera preview open but no face data. Allow camera permission, close other camera apps, keep face in oval, then Repeat. No result made.");
+        setError("No face data from camera. Install new APK for pulse scan, or allow camera permission and Repeat. Manual pulse/cuff below. No result made.");
         stop();
       }
     }, 500);
@@ -442,6 +466,13 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
       setError("Camera permission check failed: " + String(e?.message || e));
       return;
     }
+    if (!nativeTexturePreview()) {
+      // Old APK: visible expo-camera preview only. No native frames,
+      // so NO quality/pulse claim and no "Looking for face" stuck.
+      setPreviewOnly(true); setRunning(false);
+      setPhase("idle"); phaseRef.current = "idle"; setDetection(null);
+      return;
+    }
     androidSamplesRef.current = []; samplesRef.current = [];
     goodSinceRef.current = null; baselineRef.current = null;
     setPhase("detecting"); phaseRef.current = "detecting";
@@ -670,15 +701,18 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
       </View>)}
       {Platform.OS !== "web" ? (() => {
         const NativeFace = nativeFaceView();
-        if (!NativeFace) return (
+        const useNative = !!(NativeFace && nativeTexturePreview());
+        const ExpoCam = expoCameraView();
+        if (!useNative && !ExpoCam) return (
           <Text testID="face-vitals-android-note" style={{ fontSize: 13, lineHeight: 19, color: colors.onSurface }}>
-            Android live face measure needs the new combined APK (notifications + face vitals + Bluetooth cuff).
-            Install it over the old app — data stays. Until then use web app (Chrome) or manual pulse/RR.
+            Install new APK for pulse scan (notifications + face vitals + Bluetooth cuff), over the old app — data stays.
+            Until then use web app (Chrome) or manual pulse/cuff.
           </Text>
         );
         return (
           <>
             <View style={{ alignSelf: "center", width: "100%", maxWidth: scanning ? 560 : 320, height: scanning ? 430 : 230, borderRadius: scanning ? 22 : 14, overflow: "hidden", backgroundColor: "#1a1a1a" }}>
+              {useNative ? (
               <NativeFace
                 running={phase !== "idle"}
                 cameraFacing={facing}
@@ -693,6 +727,24 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
                   setError(String(d.message || "Camera failed. Repeat."));
                 }}
               />
+              ) : previewOnly ? (
+              <ExpoCam
+                testID="face-vitals-expo-preview"
+                facing={facing}
+                flash="off"
+                enableTorch={false}
+                animateShutter={false}
+                style={{ width: "100%", height: "100%" }}
+                onCameraReady={() => setError("")}
+                onMountError={(ev: any) => setError("Camera preview failed: " + String(ev?.message || "allow camera permission, then Repeat."))}
+              />
+              ) : (
+              <View testID="face-vitals-preview-placeholder" style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 16 }}>
+                <Text style={{ color: "#e2e8f0", fontSize: 13, fontWeight: "700", textAlign: "center" }}>
+                  Tick consent, tap Start live detection — camera preview will show here.
+                </Text>
+              </View>
+              )}
               <Animated.View pointerEvents="none" testID="face-vitals-oval-glow" style={{
                 position: "absolute", left: "50%", marginLeft: scanning ? -105 : -65,
                 top: scanning ? 36 : 20, width: scanning ? 210 : 130, height: scanning ? 320 : 190,
@@ -730,8 +782,21 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
               )}
             </View>
             {liveStatus}
+            {!useNative && (
+              <View testID="face-vitals-install-apk" style={{ gap: 6, backgroundColor: "rgba(245,158,11,0.16)", borderRadius: 12, padding: 10 }}>
+                <Text style={{ fontSize: 13, fontWeight: "800", color: scanning ? "#fde68a" : colors.onSurface }}>
+                  Install new APK for pulse scan.
+                </Text>
+                <Text style={{ fontSize: 12, color: scanning ? "#e2e8f0" : colors.muted }}>
+                  This old app shows camera preview only — no pulse result, no quality number. Install new APK over old app (data stays), or enter manual pulse / cuff BP.
+                </Text>
+                <TextInput value={manualPulse} onChangeText={setManualPulse} keyboardType="numeric"
+                  placeholder="Manual pulse /min" placeholderTextColor={colors.muted}
+                  style={{ borderWidth: 1, borderColor: colors.border, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8, fontSize: 13, color: scanning ? "#f8fafc" : colors.onSurface }} />
+              </View>
+            )}
             <Text style={{ fontSize: 12, textAlign: "center", color: colors.muted }}>
-              {scanning ? "Keep still · do not talk" : `Centre face in oval — auto-starts when good 2s, then ${MEASURE_SECONDS}s measure. Keep still, do not talk.`}
+              {previewOnly ? "Preview only — front/back camera button above." : scanning ? "Keep still · do not talk" : `Centre face in oval — auto-starts when good 2s, then ${MEASURE_SECONDS}s measure. Keep still, do not talk.`}
             </Text>
             <Pressable testID="face-vitals-consent" onPress={() => setConsent((v) => !v)}
               style={{ flexDirection: "row", gap: 8, alignItems: "center" }}>
@@ -741,9 +806,12 @@ export function FaceVitalsPanel({ user, selectedPatient, onClose }: {
               </Text>
             </Pressable>
             <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap" }}>
-              {!running
+              {previewOnly
+                ? btn("Stop preview", () => { stop(); }, false, "face-vitals-stop-preview")
+                : !running
                 ? btn(result ? "Repeat — live detection" : "Start live detection", startAndroid, !consent, "face-vitals-start")
                 : btn(phase === "measuring" ? `Measuring… ${left}s — Cancel` : "Cancel detection", () => { stop(); setError("Measure cancelled. No result made."); }, false, "face-vitals-cancel")}
+              {previewOnly && btn(facing === "front" ? "⇄ Back camera" : "⇄ Front camera", toggleFacing, false, "face-vitals-camera-toggle-sheet")}
               {!scanning && btn(facing === "front" ? "⇄ Back camera" : "⇄ Front camera", toggleFacing, false, "face-vitals-camera-toggle-sheet")}
               {permBlocked && btn("Open app settings", () => { Linking.openSettings().catch(() => {}); }, false, "face-vitals-open-settings")}
               {btn("Close — back to AI", closeSheet, false, "face-vitals-close-bottom")}
