@@ -63,20 +63,48 @@ Deno.serve(async (req: Request) => {
         .delete().eq("workspace_id", workspaceId).eq("user_id", authUser.id);
       if (error) throw error;
     }
+    if (authUser) {
+      // Remove this workspace's device rows so the deleted user disappears
+      // everywhere, including a retry after an earlier partial delete.
+      // Patient records/history are never touched.
+      const { error: deviceError } = await admin.schema("ortho_logbook").from("devices")
+        .delete().eq("workspace_id", workspaceId).eq("user_id", authUser.id);
+      if (deviceError) throw deviceError;
+    }
 
     let authDeleted = false;
+    let authDisabled = false;
     if (authUser) {
       const { data: remaining, error: remainingError } = await admin.schema("ortho_logbook").from("workspace_members")
         .select("workspace_id").eq("user_id", authUser.id);
       if (remainingError) throw remainingError;
       if (!remaining?.length) {
         const { error: deleteAuthError } = await admin.auth.admin.deleteUser(authUser.id);
-        if (deleteAuthError) throw deleteAuthError;
-        authDeleted = true;
+        if (!deleteAuthError) {
+          authDeleted = true;
+        } else {
+          // History rows (records.updated_by, change_events, invitations)
+          // reference auth.users with no cascade, so a doctor who ever
+          // saved a record cannot be hard-deleted without deleting or
+          // rewriting patient history. Tombstone instead: ban forever,
+          // free the email for a future re-add, clear profile metadata.
+          // The membership is already gone, so the user is out of the app.
+          console.warn("auth hard-delete blocked, tombstoning:", deleteAuthError.message);
+          const { error: banError } = await admin.auth.admin.updateUserById(authUser.id, {
+            email: `deleted-${authUser.id}@deleted.invalid`,
+            email_confirm: true,
+            password: crypto.randomUUID() + crypto.randomUUID(),
+            ban_duration: "876000h",
+            user_metadata: { deleted: true },
+            app_metadata: { deleted: true },
+          });
+          if (banError) throw banError;
+          authDisabled = true;
+        }
       }
     }
 
-    return json({ ok: true, invitation_deleted: true, membership_deleted: Boolean(targetMember), auth_user_deleted: authDeleted });
+    return json({ ok: true, invitation_deleted: true, membership_deleted: Boolean(targetMember), auth_user_deleted: authDeleted, auth_user_disabled: authDisabled });
   } catch (error) {
     console.error("delete-workspace-member failed:", error);
     return json({ error: error instanceof Error ? error.message : "Could not delete workspace member" }, 400);

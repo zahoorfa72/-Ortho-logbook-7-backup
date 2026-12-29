@@ -570,7 +570,13 @@ export async function deleteOrthoCloudMember(email: string): Promise<void> {
   const { data, error } = await supabase.functions.invoke("delete-workspace-member", {
     body: { email: email.trim().toLowerCase(), workspaceId },
   });
-  if (error) throw new Error(error.message);
+  if (error) {
+    // supabase-js hides the function body behind a generic non-2xx message;
+    // read the real reason from the response so admin sees it.
+    let detail = "";
+    try { detail = String((await (error as any).context?.json())?.error || ""); } catch { /* keep generic */ }
+    throw new Error(detail || error.message);
+  }
   if (data?.error) throw new Error(String(data.error));
 }
 
