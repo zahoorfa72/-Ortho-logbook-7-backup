@@ -7,7 +7,7 @@ const comp = fs.readFileSync(new URL("../frontend/src/components/face-vitals.tsx
 const kt = fs.readFileSync(new URL("../frontend/modules/ortho-face-vitals/android/src/main/java/expo/modules/orthofacevitals/OrthoFaceVitalsModule.kt", import.meta.url), "utf8");
 const app = JSON.parse(fs.readFileSync(new URL("../frontend/app.json", import.meta.url), "utf8"));
 const checks = [
-  ["version 1.8.2", app.expo.version === "1.8.2" && app.expo.runtimeVersion === "1.8.2"],
+  ["version 1.8.3", app.expo.version === "1.8.3" && app.expo.runtimeVersion === "1.8.3"],
   ["no takePicture/snapshot", !comp.includes("takePictureAsync") && !comp.includes("takePicture(")],
   ["expo CameraView preview", comp.includes('require("expo-camera").CameraView') && comp.includes('testID="face-vitals-expo-preview"')],
   ["preview flash/torch/shutter off", comp.includes('flash="off"') && comp.includes("enableTorch={false}") && comp.includes("animateShutter={false}")],
