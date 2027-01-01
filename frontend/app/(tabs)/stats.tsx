@@ -80,6 +80,7 @@ export default function StatsScreen() {
       const html = secondProcedure
         ? buildSecondProcedureStatsHtml(branding, data, periodLabel)
         : buildStatsHtml(branding, data, periodLabel);
+      await new Promise<void>((r)=>setTimeout(r,0));
       await generateAndSharePdf(html, `${secondProcedure ? "Second Procedure Statistics" : "Statistics"} ${periodLabel}`);
     } catch (e: any) {
       toast(e?.message || "Could not create PDF.", "error");
@@ -123,7 +124,7 @@ export default function StatsScreen() {
                   ) : (
                     <Ionicons name="download-outline" size={18} color="#FFF" />
                   )}
-                  <Text style={styles.heroExportText}>Export PDF</Text>
+                  <Text style={styles.heroExportText}>{exporting ? "Creating PDF…" : "Export PDF"}</Text>
                 </Pressable>
                 <Pressable
                   testID="stats-export-second-procedure-pdf"

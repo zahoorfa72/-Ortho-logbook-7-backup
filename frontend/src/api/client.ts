@@ -836,6 +836,7 @@ export type PatientListPage = {
 
 type ListPatientsOptions = {
   includePhotos?: boolean;
+  includeImplants?: boolean;
   date?: string;
   limit?: number;
   offset?: number;
@@ -930,7 +931,8 @@ async function listPatients(options?: ListPatientsOptions): Promise<Patient[] | 
     dateArgs,
   );
   const patients = rows.map((r) => fromPatient(r));
-  if (patients.length) {
+  // PDF exports that do not show implants skip the implant join entirely.
+  if (patients.length && options?.includeImplants !== false) {
     const ids = patients.map((p) => p.id);
     // Keep each IN clause below SQLite's bind-variable limit. Large clinics
     // can have more than 999 patient IDs, which otherwise makes the whole
@@ -1095,6 +1097,54 @@ export const api = {
             : "date-desc",
         })) as any;
       }
+      if (params.get("pdf") === "1") {
+        // Patient List PDF rows for a full year / all years: text columns
+        // only, no photo columns, and image-sized custom values stripped,
+        // so generating a large PDF cannot fail on record size.
+        const me = await currentUserRow();
+        if (!me) return [] as any;
+        const rows = db.getAllSync<any>(
+          `SELECT id, mr_no, name, gender, age, diagnosis, procedure, procedure_ii,
+                  implant, implant_ii, address, file_name, date, created_at, custom_data_json,
+                  CASE WHEN TRIM(COALESCE(name,''))='' OR TRIM(COALESCE(mr_no,''))='' THEN 1
+                    ELSE ROW_NUMBER() OVER (PARTITION BY LOWER(TRIM(name)), LOWER(TRIM(mr_no)) ORDER BY date ASC, created_at ASC, id ASC) END AS operation_count,
+                  CASE WHEN TRIM(COALESCE(name,''))='' OR TRIM(COALESCE(mr_no,''))='' THEN 1
+                    ELSE COUNT(*) OVER (PARTITION BY LOWER(TRIM(name)), LOWER(TRIM(mr_no))) END AS total_operations
+             FROM patients ORDER BY date ASC, created_at ASC, id ASC`,
+        );
+        const patients = rows.map((r: any) => {
+          const patient: any = fromPatient({ ...r, photo_uri: "", photos_json: "[]" });
+          const clean: Record<string, string> = {};
+          for (const [k, v] of Object.entries(patient.customData || {})) {
+            const text = String(v || "");
+            if (text.length <= 2000 && !text.startsWith("data:")) clean[k] = text;
+          }
+          patient.customData = clean;
+          patient.photoUri = ""; patient.photos = [];
+          patient.operationCount = Number(r.operation_count || 1);
+          patient.totalOperations = Number(r.total_operations || 1);
+          return patient;
+        });
+        const ids = patients.map((x: any) => x.id);
+        const byPatient = new Map<string, any[]>();
+        for (let off = 0; off < ids.length; off += 500) {
+          const batch = ids.slice(off, off + 500);
+          const marks = batch.map(() => "?").join(",");
+          for (const x of db.getAllSync<any>(
+            `SELECT id,patient_id,inventory_id,name,category,size,quantity FROM patient_implants WHERE patient_id IN (${marks}) ORDER BY created_at ASC`,
+            batch,
+          )) {
+            const list = byPatient.get(x.patient_id) || [];
+            list.push({ id: x.id, inventoryId: x.inventory_id || "", name: x.name || "", category: x.category || "", size: x.size || "", quantity: Number(x.quantity || 1) });
+            byPatient.set(x.patient_id, list);
+          }
+        }
+        for (const patient of patients) {
+          const items = byPatient.get(patient.id);
+          if (items?.length) patient.implants = items;
+        }
+        return patients as any;
+      }
       if (params.get("lite") === "1") {
         // Lite patient list for form opening: only the columns the form
         // uses, no custom-data/photo parsing for hundreds of rows.
@@ -1114,11 +1164,13 @@ export const api = {
           totalOperations: Number(r.total_operations || 1),
         })) as any;
       }
-      return (await listPatients({ includePhotos: false })) as any;
+      return (await listPatients({ includePhotos: false, includeImplants: params.get("implants") !== "0" })) as any;
     }
     if (normalizedPath === "/patients-detail") {
       const params = new URLSearchParams(path.split("?")[1] || "");
-      return (await listPatients({ includePhotos: true, date: params.get("date") || "" })) as any;
+      // photos=0 lets the detail-PDF screen open without parsing every photo;
+      // photos are fetched only when the chosen PDF actually includes them.
+      return (await listPatients({ includePhotos: params.get("photos") !== "0", date: params.get("date") || "" })) as any;
     }
     if (normalizedPath.startsWith("/patients/")) {
       const pid = decodeURIComponent(normalizedPath.slice("/patients/".length));

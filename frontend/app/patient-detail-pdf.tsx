@@ -48,8 +48,10 @@ export default function PatientDetailPdfScreen() {
   const [fields,setFields] = useState<Field[]>(baseFields);
   const [search,setSearch] = useState("");
   const [creating,setCreating] = useState(false);
+  const [progress,setProgress] = useState("");
 
-  const {data:patients=[],isLoading,isError} = useQuery<Patient[]>({queryKey:["patients-detail"],queryFn:()=>api.get("/patients-detail"),enabled:user?.role==="admin"});
+  // Open fast: no photo parsing until a PDF with pictures is created.
+  const {data:patients=[],isLoading,isError} = useQuery<Patient[]>({queryKey:["patients-detail"],queryFn:()=>api.get("/patients-detail?photos=0"),enabled:user?.role==="admin"});
   const {data:customFields=[]} = useQuery<any[]>({queryKey:["patient-custom-fields"],queryFn:()=>api.get("/patient-custom-fields"),enabled:user?.role==="admin"});
 
   const allFields = useMemo<Field[]>(()=>[
@@ -97,12 +99,22 @@ export default function PatientDetailPdfScreen() {
     if(mode==="selected"&&!selectedIds.length){ toast("Select at least one patient.","error"); return; }
     if(!selectedPatients.length){ toast("No patients available.","info"); return; }
     setCreating(true);
+    setProgress("Preparing PDF…");
     try {
-      const html=await buildPatientDetailHtml(branding,selectedPatients,fields,photoMode);
-      await generateAndSharePdf(html,"Patient Detail");
+      let list = selectedPatients;
+      if (photoMode !== "none") {
+        setProgress("Loading photos…");
+        const withPhotos = await api.get<Patient[]>("/patients-detail");
+        const byId = new Map((Array.isArray(withPhotos)?withPhotos:[]).map(p=>[p.id,p]));
+        list = selectedPatients.map(p=>byId.get(p.id) || p);
+      }
+      const onProgress = (done:number,total:number,label?:string) =>
+        setProgress((label||"Creating PDF")+"… "+done+" / "+total);
+      const html=await buildPatientDetailHtml(branding,list,fields,photoMode,onProgress);
+      await generateAndSharePdf(html,"Patient Detail",onProgress);
     } catch(e:any) {
       Alert.alert("PDF failed",e?.message||"Could not create Patient Detail PDF.");
-    } finally { setCreating(false); }
+    } finally { setCreating(false); setProgress(""); }
   };
 
   if(user?.role!=="admin"){
@@ -203,7 +215,8 @@ export default function PatientDetailPdfScreen() {
         <Text style={styles.summaryText}>{selectedPatients.length} patient page{selectedPatients.length===1?"":"s"} · {fields.length} detail field{fields.length===1?"":"s"} · {photoMode==="first"?"First picture":photoMode==="all"?"All pictures":"No pictures"}</Text>
       </View>
 
-      <PrimaryButton title="Create Patient Detail PDF" onPress={create} loading={creating} testID="create-patient-detail-pdf"/>
+      {creating && progress ? <Text style={styles.summaryText}>{progress}</Text> : null}
+      <PrimaryButton title={creating && progress ? progress : "Create Patient Detail PDF"} onPress={create} loading={creating} testID="create-patient-detail-pdf"/>
     </ScrollView>
   </View>;
 }

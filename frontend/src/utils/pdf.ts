@@ -56,6 +56,45 @@ const escapeHtml = (v: any) =>
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;");
 
+
+// Table headings must stay readable for ANY branding colour: the default
+// header background is the light tertiary (#DCE5E1) while onPrimary is
+// white, which made Month/Procedure/Count headings dim white-on-light in
+// the 2027-01-01 screenshot. Pick dark or white text by the background's
+// luminance instead of assuming the background is dark.
+export function readableOnColor(bg: string): string {
+  const m = String(bg || "").trim().match(/^#?([0-9a-f]{3}|[0-9a-f]{6})$/i);
+  if (!m) return "#FFFFFF";
+  let hex = m[1];
+  if (hex.length === 3) hex = hex.split("").map((c) => c + c).join("");
+  const r = parseInt(hex.slice(0, 2), 16) / 255;
+  const g = parseInt(hex.slice(2, 4), 16) / 255;
+  const b = parseInt(hex.slice(4, 6), 16) / 255;
+  const lin = (v: number) => (v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4));
+  const luminance = 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+  return luminance > 0.35 ? "#122019" : "#FFFFFF";
+}
+
+export type PdfProgress = (done: number, total: number, label?: string) => void;
+// Yield to the UI thread between chunks so the progress indicator can paint
+// and the app never looks frozen during a large (year / all-years) PDF.
+export const yieldToUi = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+// Styles/header pieces depend only on branding; rebuilding the same large
+// string (with embedded logo) for every export is wasted work.
+const stylesCache = new WeakMap<object, string>();
+const subtitleCache = new WeakMap<object, string>();
+// Resized patient photos are reused across exports in the same session.
+const photoDataCache = new Map<string, string>();
+const PHOTO_CACHE_LIMIT = 240;
+function cachePhoto(uri: string, data: string) {
+  if (photoDataCache.size >= PHOTO_CACHE_LIMIT) {
+    const oldest = photoDataCache.keys().next().value;
+    if (oldest) photoDataCache.delete(oldest);
+  }
+  photoDataCache.set(uri, data);
+}
+
 function ordinalSuffix(n: number) {
   const s = ["th", "st", "nd", "rd"];
   const v = n % 100;
@@ -72,6 +111,13 @@ function richSubtitleHtml(text: string, baseWeight: string) {
 }
 
 function subtitleLinesHtml(branding: BrandingConfig) {
+  const hit = subtitleCache.get(branding as object);
+  if (hit !== undefined) return hit;
+  const built = buildSubtitleLinesHtml(branding);
+  subtitleCache.set(branding as object, built);
+  return built;
+}
+function buildSubtitleLinesHtml(branding: BrandingConfig) {
   const configured = Array.isArray(branding.pdfSubtitleLines) ? branding.pdfSubtitleLines : [];
   const lines = configured.length ? configured : String(branding.pdfSubtitle || "").split("\n").map(text => ({ text, size: Number(branding.pdfSubtitleSize || 12), font: branding.pdfSubtitleFont || "regular", bold: false }));
   return lines.slice(0, 4).filter((line: any) => String(line?.text || "").trim()).map((line: any) => {
@@ -130,36 +176,44 @@ function header(branding: BrandingConfig, subtitle: string, reportKey?: string) 
 }
 
 function styles(branding: BrandingConfig) {
+  const hit = stylesCache.get(branding as object);
+  if (hit !== undefined) return hit;
+  const built = buildStyles(branding);
+  stylesCache.set(branding as object, built);
+  return built;
+}
+function buildStyles(branding: BrandingConfig) {
+  const primaryText = readableOnColor(branding.primary);
   return `
     <style>
       * { box-sizing: border-box; }
-      body { font-family: -apple-system, Helvetica, Arial, sans-serif; color: #1C1C1E; margin: 0; padding: ${Number(branding.pdfMargin || 28)}px; font-size:12px; line-height:1.45; background:#FFFFFF; }
+      body { font-family: -apple-system, Helvetica, Arial, sans-serif; color: #1C1C1E; margin: 0; padding: ${Number(branding.pdfMargin || 28)}px; font-size:13px; line-height:1.5; background:#FFFFFF; }
       @page { size: ${branding.pdfPageSize || "A4"} ${branding.pdfOrientation || "portrait"}; margin: ${Number(branding.pdfMargin || 28)}px; }
       .header { display: flex; align-items: center; gap: 18px; background: linear-gradient(135deg, ${branding.tertiary}, #FFFFFF); border: 1px solid ${branding.primary}; border-bottom: 5px solid ${branding.primary}; border-radius: 16px; padding: 14px 16px; margin-bottom: 16px; }
       .logoSide { flex: 0 0 auto; }
       .logo { width: 62px; height: 62px; border-radius: 12px; object-fit: contain; background: ${branding.tertiary}; display: block; }
-      .logoPlaceholder { width: 62px; height: 62px; border-radius: 12px; background: ${branding.primary}; color: ${branding.onPrimary}; display: flex; align-items: center; justify-content: center; font-weight: 800; font-size: 26px; }
+      .logoPlaceholder { width: 62px; height: 62px; border-radius: 12px; background: ${branding.primary}; color: ${primaryText}; display: flex; align-items: center; justify-content: center; font-weight: 800; font-size: 26px; }
       .titleBlock { flex: 1; text-align: center; }
       .titleBlockLeft { text-align: left; padding-left: 4px; }
       .headerLeft .logoSide { flex: 0 0 auto; }
       .title { font-size: 24px; font-weight: 800; color: ${branding.primary}; margin: 0; letter-spacing: 0.5px; }
       .pdfCustom { margin-top: 4px; font-size: 12px; color: #3A3A3C; line-height: 1.5; font-weight: 500; }
-      .subtitle { font-size: 12px; color: #3A3A3C; margin-top: 8px; font-weight: 600; }
-      .printed { font-size: 10px; color: #7C7872; margin-top: 4px; }
-      table { width: 100%; border-collapse: separate; border-spacing: 0; margin-bottom: 14px; font-size: 11.5px; border:1px solid ${branding.tertiary}; border-radius:12px; overflow:hidden; }
-      th { text-align: left; padding: 9px 10px; background: ${branding.pdfTableHeaderColor || branding.primary}; color: ${branding.onPrimary}; font-weight: 800; font-size:11px; letter-spacing:.4px; }
+      .subtitle { font-size: 13px; color: #3A3A3C; margin-top: 8px; font-weight: 600; }
+      .printed { font-size: 11px; color: #55524E; margin-top: 4px; }
+      table { width: 100%; border-collapse: separate; border-spacing: 0; margin-bottom: 14px; font-size: 12.5px; border:1px solid ${branding.tertiary}; border-radius:12px; overflow:hidden; }
+      th { text-align: left; padding: 10px; background: ${branding.primary}; color: ${primaryText}; font-weight: 800; font-size:12.5px; letter-spacing:.4px; }
       td { padding: 8px 10px; border-bottom: 1px solid #E2DFD8; vertical-align: top; line-height:1.4; }
       tr:nth-child(even) td { background: ${branding.pdfTableStripeColor || "#FAFAF7"}; }
-      .badge { display: inline-block; padding: 2px 8px; border-radius: 10px; background: ${branding.primary}; color: ${branding.onPrimary}; font-size: 10px; font-weight: 700; margin-left: 6px; }
+      .badge { display: inline-block; padding: 2px 8px; border-radius: 10px; background: ${branding.primary}; color: ${primaryText}; font-size: 10px; font-weight: 700; margin-left: 6px; }
       .badgeWarn { background: #C27803; color: #FFF; }
       .kpiRow { display: flex; gap: 12px; margin-bottom: 24px; }
-      .kpi { flex: 1; padding: 18px; border-radius: 16px; background: linear-gradient(135deg, ${branding.primary}, ${branding.secondary}); color: ${branding.onPrimary}; }
-      .kpiValue { font-size: 34px; font-weight: 800; color: ${branding.onPrimary}; line-height:1.1; }
+      .kpi { flex: 1; padding: 18px; border-radius: 16px; background: linear-gradient(135deg, ${branding.primary}, ${branding.secondary}); color: ${primaryText}; }
+      .kpiValue { font-size: 34px; font-weight: 800; color: ${primaryText}; line-height:1.1; }
       .kpiLabel { font-size: 12px; font-weight: 800; text-transform: uppercase; letter-spacing: 1px; }
       .bar { height: 10px; background: #EFECE6; border-radius: 5px; overflow: hidden; margin-top: 4px; }
       .barFill { height: 100%; background: linear-gradient(90deg, ${branding.secondary}, ${branding.primary}); border-radius:5px; }
-      .section { margin-top: 22px; font-size: 16px; font-weight: 800; color: ${branding.onPrimary}; background:${branding.primary}; border-radius:999px; padding:8px 14px; text-transform: uppercase; letter-spacing: 1px; margin-bottom: 12px; }
-      .footer { margin-top: 30px; padding:12px; border-top: 3px solid ${branding.primary}; background:${branding.tertiary}; border-radius:12px; font-size:11px; color: ${branding.onTertiary}; text-align: center; font-weight:700; }
+      .section { margin-top: 22px; font-size: 17px; font-weight: 800; color: ${primaryText}; background:${branding.primary}; border-radius:999px; padding:8px 14px; text-transform: uppercase; letter-spacing: 1px; margin-bottom: 12px; }
+      .footer { margin-top: 30px; padding:12px; border-top: 3px solid ${branding.primary}; background:${branding.tertiary}; border-radius:12px; font-size:11px; color: ${readableOnColor(branding.tertiary)}; text-align: center; font-weight:700; }
       .listPage { page-break-after: always; break-inside: avoid; }
       .listPage:last-child { page-break-after: auto; }
       .listPage table { page-break-inside: avoid; }
@@ -177,17 +231,19 @@ export function buildPatientListHtml(branding: BrandingConfig, patients: Patient
   const parseDate = (v:string) => {
     const raw=String(v||"").trim();
     if(!raw) return "";
-    const iso=raw.match(/^(\\d{4})[-\\/](\\d{1,2})[-\\/](\\d{1,2})$/);
+    const iso=raw.match(/^(\d{4})[-\/](\d{1,2})[-\/](\d{1,2})/);
     if(iso) return iso[1]+iso[2].padStart(2,"0")+iso[3].padStart(2,"0");
-    const dmy=raw.match(/^(\\d{1,2})[-\\/](\\d{1,2})[-\\/](\\d{4})$/);
+    const dmy=raw.match(/^(\d{1,2})[-\/](\d{1,2})[-\/](\d{4})$/);
     if(dmy) return dmy[3]+dmy[2].padStart(2,"0")+dmy[1].padStart(2,"0");
     const parsed=new Date(raw);
-    return Number.isNaN(parsed.getTime()) ? raw : parsed.getFullYear()+String(parsed.getMonth()+1).padStart(2,"0")+String(parsed.getDate()).padStart(2,"0");
+    if(!Number.isNaN(parsed.getTime())) return String(parsed.getFullYear())+String(parsed.getMonth()+1).padStart(2,"0")+String(parsed.getDate()).padStart(2,"0");
+    const yearOnly=raw.match(/(19|20)\d{2}/);
+    return yearOnly ? yearOnly[0]+"0101" : "";
   };
   const fromKey=parseDate(fromDate||"");
   const toKey=parseDate(toDate||"");
   const filteredPatients=patients.filter(p=>{
-    const d=parseDate(String(p.date||""));
+    const d=parseDate(String(p.date||""))||parseDate(String((p as any).createdAt||(p as any).created_at||""));
     if(fromKey && (!d || d<fromKey)) return false;
     if(toKey && (!d || d>toKey)) return false;
     return true;
@@ -244,9 +300,12 @@ export function buildPatientListHtml(branding: BrandingConfig, patients: Patient
         }).join(" | ");
     } catch { return ""; }
   };
-  const hasManualLabResults = patients.some(p => !!manualLabResultsText(p));
+  // Parse each patient's lab JSON once, not once per check/row/column.
+  const labTextById = new Map<string,string>();
+  for (const p of patients) { const t = manualLabResultsText(p); if (t) labTextById.set(p.id, t); }
+  const hasManualLabResults = labTextById.size > 0;
   const value = (p: Patient, key: string) => {
-    if(key === "labOcrManualResults") return manualLabResultsText(p);
+    if(key === "labOcrManualResults") return labTextById.get(p.id) || "";
     if(key === "gender") return p.gender || "";
     if(key === "age") return p.age || "";
     if(key === "address") return p.address || "";
@@ -273,6 +332,14 @@ export function buildPatientListHtml(branding: BrandingConfig, patients: Patient
   for(const p of patients){ const key=keyOf(p); const list=groups.get(key)||[]; list.push(p); groups.set(key,list); }
   const counts = new Map<string,number>();
   for(const list of groups.values()){ const sorted=[...list].sort((a,b)=>String(a.date||"").localeCompare(String(b.date||""))||String(a.id||"").localeCompare(String(b.id||""))); sorted.forEach((p,i)=>counts.set(p.id,i+1)); }
+  const mainFieldConfigs = mainFields.map((k) => {
+    const cfg:any = headingMap[String(k)] || {};
+    return {
+      key: k,
+      headingKeys: (Array.isArray(cfg.heading) ? cfg.heading.map(String) : []) as string[],
+      subKeys: (Array.isArray(cfg.subHeading) ? cfg.subHeading.map(String) : []) as string[],
+    };
+  });
   const pageTables:string[]=[]; const pageSize=Math.max(1, Math.min(200, Number(branding.pdfPatientsPerPage || 20)));
   for(let start=0; start<patients.length || (patients.length===0&&start===0); start+=pageSize){
     const page=patients.slice(start,start+pageSize);
@@ -288,11 +355,8 @@ export function buildPatientListHtml(branding: BrandingConfig, patients: Patient
       ].filter(([key]) => value(p,key) === "Yes").map(([key,label]) =>
         "<div class='infectionLine'><b>"+escapeHtml(label)+"</b></div>"
       ).join("");
-      rows += "<tr><td class='indexCell'>"+(start+idx+1)+"</td>"+mainFields.map(k=>{
+      rows += "<tr><td class='indexCell'>"+(start+idx+1)+"</td>"+mainFieldConfigs.map(({key:k,headingKeys,subKeys})=>{
         const raw=escapeHtml(value(p,k)||"—");
-        const cfg:any=headingMap[String(k)] || {};
-        const headingKeys:string[]=Array.isArray(cfg.heading)?cfg.heading.map(String):[];
-        const subKeys:string[]=Array.isArray(cfg.subHeading)?cfg.subHeading.map(String):[];
         const headingLines=headingKeys.map(h=>"<div class='pdfHeadingLine pdfHierarchyText'><b>"+escapeHtml(fieldLabel(h))+"</b> — "+escapeHtml(value(p,h)||"—")+"</div>").join("");
         const subLines=subKeys.map(h=>"<div class='pdfSubHeadingLine pdfHierarchyText'><b>"+escapeHtml(labels[h]||h)+"</b> — "+escapeHtml(value(p,h)||"—")+"</div>").join("");
         // Main-entry fields always use the independent Main Entry typography.
@@ -301,11 +365,11 @@ export function buildPatientListHtml(branding: BrandingConfig, patients: Patient
         const styled=raw;
         const infectionAfterDiagnosis = k === "diagnosis" ? infectionLines : "";
         return "<td>"+styled+headingLines+subLines+infectionAfterDiagnosis+(k===mainFields[0]?badge:"")+"</td>";
-      }).join("")+(hasManualLabResults ? "<td>"+escapeHtml(manualLabResultsText(p)||"—")+"</td>" : "")+"</tr>";
+      }).join("")+(hasManualLabResults ? "<td>"+escapeHtml(labTextById.get(p.id)||"—")+"</td>" : "")+"</tr>";
     });
     if(!rows) rows='<tr><td colspan="'+(mainFields.length+1)+'"><div class="empty">No patients recorded.</div></td></tr>';
     const heads=mainFields.map(k=>"<th>"+escapeHtml(fieldLabel(k))+"</th>").join("")+(hasManualLabResults ? "<th>Manually Verified Lab Results</th>" : "");
-    const pageHeader = start === 0 ? header(branding,'Patient List — '+patients.length+' record'+(patients.length===1?'':'s')+(fromDate||toDate?' — '+(fromDate||'Start')+' to '+(toDate||'End'):''), "patientList") : "";
+    const pageHeader = start === 0 ? header(branding,'Patient List — '+patients.length+' record'+(patients.length===1?'':'s')+(fromDate||toDate?' — '+(fromDate||'Start')+' to '+(toDate||'End'):' — All Years'), "patientList") : "";
     pageTables.push('<section class="listPage">'+pageHeader+'<table><thead><tr><th class="indexHead">#</th>'+heads+'</tr></thead><tbody>'+rows+'</tbody></table></section>');
   }
   const pageScale = pageSize >= 30 ? 0.70 : pageSize >= 25 ? 0.78 : pageSize >= 20 ? 0.86 : pageSize >= 15 ? 0.94 : 1;
@@ -331,6 +395,7 @@ export async function buildPatientDetailHtml(
   patients: Patient[],
   fields: PatientPdfField[],
   photoMode: "none" | "first" | "all" = "first",
+  onProgress?: PdfProgress,
 ): Promise<string> {
   // Keep occurrence numbering identical to the Patient List: same patient means
   // the same trimmed, case-insensitive Name + MR No identity.
@@ -363,11 +428,10 @@ export async function buildPatientDetailHtml(
   const headingTone = tone(branding.pdfHeadingTextTone);
   const subHeadingTone = tone(branding.pdfSubHeadingTextTone);
 
-  const photoCache = new Map<string,string>();
   const photoToData = async (uri:string) => {
     if (!uri) return "";
     if (uri.startsWith("data:image/")) return uri;
-    const cached = photoCache.get(uri);
+    const cached = photoDataCache.get(uri);
     if (cached !== undefined) return cached;
     try {
       // Print on Android is much more reliable with small embedded JPEGs than
@@ -375,20 +439,22 @@ export async function buildPatientDetailHtml(
       // multiple patient photos cannot make the print renderer fail.
       const result = await ImageManipulator.manipulateAsync(
         uri,
-        [{ resize: { width: 900 } }],
-        { compress: 0.62, format: ImageManipulator.SaveFormat.JPEG, base64: true },
+        // Displayed at 110px in the PDF; 480px is already print-sharp and
+        // roughly 3-4x smaller/faster than the old 900px embed.
+        [{ resize: { width: 480 } }],
+        { compress: 0.55, format: ImageManipulator.SaveFormat.JPEG, base64: true },
       );
       const base64 = result.base64 || "";
       if (!base64) return "";
       const data = "data:image/jpeg;base64," + base64;
-      photoCache.set(uri,data);
+      cachePhoto(uri,data);
       return data;
     } catch {
       try {
         const base64=await FileSystem.readAsStringAsync(uri,{encoding:FileSystem.EncodingType.Base64});
         if (!base64) return "";
         const data="data:image/jpeg;base64,"+base64;
-        photoCache.set(uri,data);
+        cachePhoto(uri,data);
         return data;
       } catch {
         return "";
@@ -396,8 +462,40 @@ export async function buildPatientDetailHtml(
     }
   };
 
+  // Load only the photos this PDF will actually show, 4 at a time instead
+  // of one-by-one (the old sequential loop was the main year-PDF delay).
+  const selectedPhotosById = new Map<string,string[]>();
+  if (photoMode !== "none") {
+    const wanted = new Set<string>();
+    for (const p of patients) {
+      const raw = Array.isArray(p.photos) && p.photos.length ? p.photos.filter(Boolean)
+        : ((p as any).photoUri ? [String((p as any).photoUri)] : []);
+      const sel = photoMode === "all" ? raw : raw.slice(0,1);
+      selectedPhotosById.set(p.id, sel);
+      sel.forEach((u) => wanted.add(u));
+    }
+    const queue = [...wanted];
+    let donePhotos = 0;
+    const workers = Array.from({ length: Math.min(4, queue.length) }, async () => {
+      while (queue.length) {
+        const uri = queue.shift() as string;
+        await photoToData(uri);
+        donePhotos++;
+        if (donePhotos % 10 === 0 || donePhotos === wanted.size) {
+          onProgress?.(donePhotos, Math.max(1, wanted.size), "Loading photos");
+          await yieldToUi();
+        }
+      }
+    });
+    await Promise.all(workers);
+  }
+
   const pages:string[]=[];
   for(let idx=0; idx<patients.length; idx++){
+    if (idx > 0 && idx % 25 === 0) {
+      onProgress?.(idx, patients.length, "Creating patient pages");
+      await yieldToUi();
+    }
     const p=patients[idx];
     const fieldValues = new Map<string,string>();
     const getValue = (key:string) => {
@@ -455,15 +553,9 @@ export async function buildPatientDetailHtml(
       return "<tr><th>"+escapeHtml(f.label)+"</th><td class=\"detailValue\"><div class=\"mainEntryValue\">"+escapeHtml(getValue(String(f.key))||"—")+"</div>"+headingRows+subRows+infectionRows+"</td></tr>";
     }).join("");
 
-    const rawPhotos=Array.isArray(p.photos)&&p.photos.length
-      ? p.photos.filter(Boolean)
-      : ((p as any).photoUri ? [String((p as any).photoUri)] : []);
-    const selectedPhotos=photoMode==="all"
-      ? rawPhotos
-      : (photoMode==="first" ? rawPhotos.slice(0,1) : []);
     const photos:string[]=[];
-    for(const uri of selectedPhotos){
-      const src=await photoToData(uri);
+    for(const uri of selectedPhotosById.get(p.id) || []){
+      const src = uri.startsWith("data:image/") ? uri : (photoDataCache.get(uri) || "");
       if(src) photos.push("<img src=\"" + src + "\" class=\"patientPhoto\" />");
     }
 
@@ -487,6 +579,7 @@ export async function buildPatientDetailHtml(
     );
   }
 
+  onProgress?.(patients.length, patients.length, "Creating patient pages");
   return "<html><head><meta charset='utf-8'/>"+styles(branding)+
     "<style>"+
     ".infectionLine{color:#7C7872;font-size:.88em;line-height:1.15;font-weight:400;margin-top:2px;display:flex;gap:8px}.infectionLabel{font-weight:400}.infectionValue{font-weight:400}"+
@@ -496,7 +589,7 @@ export async function buildPatientDetailHtml(
     ".patientName{font-size:22px;font-weight:800;color:"+branding.primary+";display:flex;align-items:center;gap:8px;flex-wrap:wrap}"+
     ".occurrenceTag{display:inline-block;font-size:12px;font-weight:700;margin-left:6px;white-space:nowrap;padding:3px 9px;border-radius:999px;line-height:1.2}.occurrenceTag.occurrence-2{background:#B8860B;color:#fff}.occurrenceTag.occurrence-3{background:#3F6B8A;color:#fff}.occurrenceTag.occurrence-4{background:#6B4C8A;color:#fff}.occurrenceTag.occurrence-5{background:#2F7D5B;color:#fff}.occurrenceTag.occurrence-6{background:#A64B2A;color:#fff}.occurrenceTag.occurrence-7{background:#8A5A2B;color:#fff}.occurrenceTag.occurrence-8{background:#4C566A;color:#fff}.occurrenceTag.occurrence-9{background:#9A3E5E;color:#fff}.occurrenceTag.occurrence-10{background:#356B73;color:#fff}"+
     ".patientMr{font-size:12px;color:#3A3A3C;margin-top:4px;margin-bottom:12px}"+
-    ".detailTable th{width:28%;background:"+branding.tertiary+"}"+
+    ".detailTable th{width:28%;background:"+branding.tertiary+";color:"+readableOnColor(branding.tertiary)+";font-weight:800}"+
     ".detailTable td{padding:5px 6px;vertical-align:top;line-height:1.25}.mainEntryValue{font-size:"+(branding.pdfMainEntryTextSize==="small"?"0.92":branding.pdfMainEntryTextSize==="large"?"1.08":"1")+"em;font-weight:"+mainWeight+";color:"+mainTone+";margin-bottom:5px}.nestedEntry{display:flex;gap:8px;padding:3px 0 3px 10px;border-left:3px solid #555555;line-height:1.2}.nestedLabel{font-weight:"+headingWeight+";font-size:"+headingSize+"em;color:"+headingTone+"}.nestedValue{font-weight:"+headingWeight+";font-size:"+headingSize+"em;color:"+headingTone+"}.subHeadingEntry{margin-left:12px;border-left-color:#5B5145;font-weight:"+subHeadingWeight+";font-size:"+subHeadingSize+"em;color:"+subHeadingTone+"}.subHeadingEntry .nestedLabel,.subHeadingEntry .nestedValue{font-weight:"+subHeadingWeight+";color:"+subHeadingTone+"}"+
     ".photoGrid{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;align-items:flex-start;page-break-inside:avoid}"+
     ".patientPhoto{width:110px;height:110px;object-fit:cover;border-radius:8px;border:1px solid #E2DFD8}"+
@@ -625,7 +718,7 @@ export function buildInventoryHtml(
         "<td class=\"lowNumber\">" + escapeHtml(minimum) + " " + unit + "</td>" +
         "<td><span class=\"lowStatus\" style=\"color:" + statusColor + ";\">" + status + "</span><div class=\"lowDate\">" + detected + "</div></td></tr>";
     }).join("") : "<tr><td colspan=\"5\" class=\"empty\">No low-stock items for this reporting period.</td></tr>";
-    const compactStyles = "<style>body.lowStockReport{padding:16px!important;font-size:10px}.lowStockReport .header{gap:10px;padding-bottom:7px;margin-bottom:8px;border-bottom-width:2px}.lowStockReport .logo,.lowStockReport .logoPlaceholder{width:44px;height:44px;border-radius:8px}.lowStockReport .title{font-size:18px!important}.lowStockReport .subtitle{font-size:10px!important;margin-top:3px}.lowStockReport .printed{font-size:8px;margin-top:2px}.lowStockReport .lowSummary{font-size:10px;font-weight:700;margin:0 0 7px;color:#444}.lowStockReport table{font-size:9px;margin-bottom:4px}.lowStockReport th{padding:5px 6px;font-size:8px;white-space:nowrap}.lowStockReport td{padding:5px 6px;vertical-align:middle}.lowStockReport tr{page-break-inside:avoid}.lowStockReport .lowIndex{width:22px;color:#777;text-align:center}.lowStockReport .lowItem{font-size:9.5px}.lowStockReport .lowNumber{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}.lowStockReport .lowStatus{font-size:8px;font-weight:800;white-space:nowrap}.lowStockReport .lowDate{font-size:7.5px;color:#666;margin-top:2px;white-space:nowrap}.lowStockReport .footer{margin-top:10px;padding-top:5px;font-size:8px}.lowStockReport .empty{padding:12px}</style>";
+    const compactStyles = "<style>body.lowStockReport{padding:16px!important;font-size:10px}.lowStockReport .header{gap:10px;padding-bottom:7px;margin-bottom:8px;border-bottom-width:2px}.lowStockReport .logo,.lowStockReport .logoPlaceholder{width:44px;height:44px;border-radius:8px}.lowStockReport .title{font-size:18px!important}.lowStockReport .subtitle{font-size:10px!important;margin-top:3px}.lowStockReport .printed{font-size:8px;margin-top:2px}.lowStockReport .lowSummary{font-size:10px;font-weight:700;margin:0 0 7px;color:#444}.lowStockReport table{font-size:9px;margin-bottom:4px}.lowStockReport th{padding:5px 6px;font-size:9.5px;white-space:nowrap}.lowStockReport td{padding:5px 6px;vertical-align:middle}.lowStockReport tr{page-break-inside:avoid}.lowStockReport .lowIndex{width:22px;color:#777;text-align:center}.lowStockReport .lowItem{font-size:9.5px}.lowStockReport .lowNumber{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}.lowStockReport .lowStatus{font-size:8px;font-weight:800;white-space:nowrap}.lowStockReport .lowDate{font-size:7.5px;color:#666;margin-top:2px;white-space:nowrap}.lowStockReport .footer{margin-top:10px;padding-top:5px;font-size:8px}.lowStockReport .empty{padding:12px}</style>";
     const compactHeader = header(branding, reportTitle || "Low Stock Report — " + list.length + " item" + (list.length === 1 ? "" : "s"), "lowStock");
     return "<html><head><meta charset=\"utf-8\"/>" + styles(branding) + compactStyles + "</head>" +
       "<body class=\"lowStockReport\">" + compactHeader +
@@ -676,16 +769,37 @@ export function buildInventoryHtml(
   `;
 }
 
-export async function generateAndSharePdf(html: string, fileNameHint: string): Promise<void> {
+// Re-sharing the identical report (same HTML) reuses the already-rendered
+// PDF file instead of printing it again from scratch.
+const pdfFileCache = new Map<string,string>();
+function htmlCacheKey(html: string) {
+  let h = 2166136261;
+  for (let i = 0; i < html.length; i += 4096) {
+    const chunk = html.slice(i, i + 4096);
+    for (let j = 0; j < chunk.length; j++) { h ^= chunk.charCodeAt(j); h = Math.imul(h, 16777619); }
+  }
+  return html.length + ":" + (h >>> 0).toString(36);
+}
+
+export async function generateAndSharePdf(html: string, fileNameHint: string, onProgress?: PdfProgress): Promise<void> {
+  onProgress?.(0, 1, "Preparing PDF");
+  await yieldToUi();
   if (Platform.OS === "web") {
     // printToFileAsync does not exist in a browser; print dialog lets
     // the user save the same HTML as PDF.
     await printHtmlWeb(html);
     return;
   }
-  let uri = "";
+  const cacheKey = htmlCacheKey(html);
+  let uri = pdfFileCache.get(cacheKey) || "";
   try {
-    uri = (await Print.printToFileAsync({ html, base64: false })).uri;
+    if (!uri) {
+      onProgress?.(0, 1, "Rendering PDF");
+      await yieldToUi();
+      uri = (await Print.printToFileAsync({ html, base64: false })).uri;
+      if (pdfFileCache.size >= 3) pdfFileCache.delete(pdfFileCache.keys().next().value as string);
+      pdfFileCache.set(cacheKey, uri);
+    }
   } catch (fileError: any) {
     // Older Android phones can fail printToFileAsync; the system print
     // dialog still lets the user save/share the same PDF.

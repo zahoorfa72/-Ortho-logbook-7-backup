@@ -3,7 +3,7 @@
     "name": "Ortho Logbook",
     "slug": "ortho",
     "owner": "department-of-orthopaedic-1",
-    "version": "1.8.4",
+    "version": "1.8.5",
     "orientation": "portrait",
     "icon": "./assets/images/ortho-logo-app-padded.png",
     "scheme": "frontend",
@@ -35,7 +35,7 @@
       },
       "package": "com.orthologbook.com",
       "softwareKeyboardLayoutMode": "resize",
-      "versionCode": 141,
+      "versionCode": 142,
       "edgeToEdgeEnabled": true,
       "permissions": [
         "android.permission.POST_NOTIFICATIONS",
@@ -140,7 +140,7 @@
       "baseUrl": ""
     },
     "description": "Offline-first orthopaedic patient logbook with local records, inventory, statistics and encrypted backup.",
-    "runtimeVersion": "1.8.4",
+    "runtimeVersion": "1.8.5",
     "updates": {
       "enabled": true,
       "checkAutomatically": "ON_LOAD",
