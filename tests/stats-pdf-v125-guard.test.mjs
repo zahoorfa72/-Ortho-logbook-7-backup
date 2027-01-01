@@ -1,0 +1,12 @@
+import fs from 'node:fs'; import assert from 'node:assert';
+const pdf=fs.readFileSync(new URL('../frontend/src/utils/pdf.ts',import.meta.url),'utf8');
+const client=fs.readFileSync(new URL('../frontend/src/api/client.ts',import.meta.url),'utf8');
+const stats=fs.readFileSync(new URL('../frontend/app/(tabs)/stats.tsx',import.meta.url),'utf8');
+const branding=fs.readFileSync(new URL('../frontend/app/branding.tsx',import.meta.url),'utf8');
+assert(pdf.includes('Month by Month — All 12 Months')&&pdf.includes('12-Month Total'));
+assert(client.includes('months=monthNames.map'));
+assert(stats.includes('12-Month Total')&&stats.includes('monthDetail'));
+assert(branding.includes('[5,10,15,20,25,30,40,50]'));
+assert(!pdf.includes('height:257mm;overflow:hidden'));
+assert(pdf.includes('linear-gradient(135deg, ${branding.primary}'));
+console.log('stats pdf v125 guard PASS');
