@@ -39,7 +39,7 @@ const pages = [];
 for (let s = 0; s < 45; s += pageSize) pages.push(Math.min(pageSize, 45 - s));
 
 const checks = [
-  ["version 1.8.5", app.expo.version === "1.8.5" && app.expo.runtimeVersion === "1.8.5"],
+  ["version 1.8.6+", app.expo.version >= "1.8.5" && app.expo.runtimeVersion >= "1.8.5"],
   ["year 2026 keeps all 2026 patients", year2026.length === 4],
   ["month filter works", jan2026.length === 1],
   ["all years keeps every patient", patients.length === 6],

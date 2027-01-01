@@ -3070,7 +3070,7 @@ export default function PatientForm() {
           const checked = asBooleanFlag(p.customData?.[fieldKey]);
           return <Pressable
             key={"custom-screening-" + box.id}
-            onPress={() => setP(prev => ({ ...prev, customData: { ...(prev.customData || {}), [fieldKey]: asBooleanFlag(prev.customData?.[fieldKey]) ? "false" : "true" } }))}
+            onPress={() => setP(prev => ({ ...prev, customData: { ...(prev.customData || {}), [fieldKey]: asBooleanFlag(prev.customData?.[fieldKey]) ? "false" : "true", ["customScreeningLabel_" + box.id]: box.label } }))}
             style={styles.screeningRow}
             testID={"patient-screening-custom-" + box.id}
           >

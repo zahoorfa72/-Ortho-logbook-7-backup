@@ -57,6 +57,49 @@ const escapeHtml = (v: any) =>
     .replace(/'/g, "&#39;");
 
 
+// Infection-screening checkboxes (HCV+, HBsAg, HIV, M.P, Dengue and any
+// custom checkbox): a test appears in a PDF ONLY when it is checked in the
+// patient file. Unchecked tests must never print — not as a column, not as a
+// heading/sub-heading line ("HCV+ — No"), and not inside lab-result text.
+export const SCREENING_TESTS: [string, string][] = [
+  ["hcvPlus", "HCV+"], ["hbaSg", "HBsAg"], ["hiv", "HIV"],
+  ["mp", "M.P"], ["dengue", "Dengue"],
+];
+export function isScreeningKey(key: string): boolean {
+  return SCREENING_TESTS.some(([k]) => k === key) || String(key).startsWith("customScreening_");
+}
+export function screeningChecked(patient: any, key: string): boolean {
+  if (patient?.[key] === true) return true;
+  const raw = String((patient?.customData || {})[key] ?? "").trim().toLowerCase();
+  return raw === "true" || raw === "yes" || raw === "positive" || raw === "1";
+}
+export function checkedScreeningTests(patient: any): { key: string; label: string }[] {
+  const out = SCREENING_TESTS.filter(([key]) => screeningChecked(patient, key))
+    .map(([key, label]) => ({ key, label }));
+  const custom = patient?.customData || {};
+  for (const key of Object.keys(custom)) {
+    if (!key.startsWith("customScreening_") || !screeningChecked(patient, key)) continue;
+    const id = key.slice("customScreening_".length);
+    const label = String(custom["customScreeningLabel_" + id] || "").trim() || "Screening Test";
+    out.push({ key, label });
+  }
+  return out;
+}
+// Which screening checkbox a lab-result row belongs to (null = ordinary lab).
+export function screeningKeyForLabTest(testName: string): string | null {
+  const t = String(testName || "").toLowerCase();
+  if (/\bhcv\b|hepatitis\s*c|anti[\s-]*hcv/.test(t)) return "hcvPlus";
+  if (/hbs\s*ag|hepatitis\s*b/.test(t)) return "hbaSg";
+  if (/\bhiv\b|human immunodeficiency/.test(t)) return "hiv";
+  if (/\bmp\b|malaria/.test(t)) return "mp";
+  if (/dengue/.test(t)) return "dengue";
+  return null;
+}
+export function labResultAllowedInPdf(patient: any, testName: string): boolean {
+  const key = screeningKeyForLabTest(testName);
+  return !key || screeningChecked(patient, key);
+}
+
 // Table headings must stay readable for ANY branding colour: the default
 // header background is the light tertiary (#DCE5E1) while onPrimary is
 // white, which made Month/Procedure/Count headings dim white-on-light in
@@ -212,11 +255,15 @@ function buildStyles(branding: BrandingConfig) {
       .kpiLabel { font-size: 12px; font-weight: 800; text-transform: uppercase; letter-spacing: 1px; }
       .bar { height: 10px; background: #EFECE6; border-radius: 5px; overflow: hidden; margin-top: 4px; }
       .barFill { height: 100%; background: linear-gradient(90deg, ${branding.secondary}, ${branding.primary}); border-radius:5px; }
-      .section { margin-top: 22px; font-size: 17px; font-weight: 800; color: ${primaryText}; background:${branding.primary}; border-radius:999px; padding:8px 14px; text-transform: uppercase; letter-spacing: 1px; margin-bottom: 12px; }
+      .section { page-break-after: avoid; break-after: avoid; page-break-inside: avoid; break-inside: avoid; margin-top: 22px; font-size: 17px; font-weight: 800; color: ${primaryText}; background:${branding.primary}; border-radius:999px; padding:8px 14px; text-transform: uppercase; letter-spacing: 1px; margin-bottom: 12px; }
       .footer { margin-top: 30px; padding:12px; border-top: 3px solid ${branding.primary}; background:${branding.tertiary}; border-radius:12px; font-size:11px; color: ${readableOnColor(branding.tertiary)}; text-align: center; font-weight:700; }
       .listPage { page-break-after: always; break-inside: avoid; }
       .listPage:last-child { page-break-after: auto; }
       .listPage table { page-break-inside: avoid; }
+      thead { display: table-header-group; }
+      tr { page-break-inside: avoid; break-inside: avoid; }
+      .statsSection { page-break-inside: avoid; break-inside: avoid; }
+      .statsSectionLong { page-break-inside: auto; break-inside: auto; }
       .empty { padding: 30px; text-align: center; color: #7C7872; font-style: italic; }
     </style>
   `;
@@ -255,7 +302,7 @@ export function buildPatientListHtml(branding: BrandingConfig, patients: Patient
   const fields = patients.some((p: any) => String(p.procedureII || "").trim()) && !configuredFields.includes("procedureII")
     ? [...configuredFields, "procedureII"]
     : configuredFields;
-  const labels: Record<string,string> = {date:"Date",mrNo:"MR No",name:"Patient",gender:"Gender",age:"Age",address:"Address",diagnosis:"Diagnosis",procedure:"Procedure",procedureII:String((branding as any).procedureSecondLabel||"Procedure 2"),implants:"Implants",fileName:"File Name",hcvPlus:"HCV+",hbaSg:"HbAsg",hiv:"HIV",labOcrManualResults:"Manually Verified Lab Results"};
+  const labels: Record<string,string> = {date:"Date",mrNo:"MR No",name:"Patient",gender:"Gender",age:"Age",address:"Address",diagnosis:"Diagnosis",procedure:"Procedure",procedureII:String((branding as any).procedureSecondLabel||"Procedure 2"),implants:"Implants",fileName:"File Name",hcvPlus:"HCV+",hbaSg:"HBsAg",hiv:"HIV",mp:"M.P",dengue:"Dengue",labOcrManualResults:"Manually Verified Lab Results"};
   // Custom field keys include a stable unique suffix (for example description_bcf286b5).
   // Use a readable label in every PDF location instead of exposing the storage key.
   const fieldLabel = (key: string) => labels[key] || key.replace(/_[a-f0-9]{6,}$/i, "").replace(/[_-]+/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase());
@@ -283,13 +330,12 @@ export function buildPatientListHtml(branding: BrandingConfig, patients: Patient
   });
   // A field used as a Heading/Sub-heading belongs under its parent Main Entry,
   // so it must not also appear as a separate Main Entry column.
-  const infectionKeys = new Set(["hcvPlus","hbaSg","hiv"]);
-  const mainFields = fields.filter((k:string) => !hierarchyChildFields.has(String(k)) && !infectionKeys.has(String(k)));
+  const mainFields = fields.filter((k:string) => !hierarchyChildFields.has(String(k)) && !isScreeningKey(String(k)));
   const manualLabResultsText = (p: Patient) => {
     try {
       const saved = JSON.parse(String((p.customData || {}).labOcrManualResults || "[]"));
       if (!Array.isArray(saved)) return "";
-      return saved.filter((item:any) => item && String(item.test || "").trim() && String(item.result || "").trim())
+      return saved.filter((item:any) => item && String(item.test || "").trim() && String(item.result || "").trim() && labResultAllowedInPdf(p, String(item.test)))
         .map((item:any) => {
           const range = String(item.reference || "").match(/([-+]?\d+(?:[.,]\d+)?)\s*(?:-|–|—|to)\s*([-+]?\d+(?:[.,]\d+)?)/i);
           const min = Number(String(item.min ?? (range ? range[1] : "")).replace(",", "."));
@@ -316,9 +362,7 @@ export function buildPatientListHtml(branding: BrandingConfig, patients: Patient
     if(key === "diagnosis") return p.diagnosis || "";
     if(key === "procedure") return p.procedure || "";
     if(key === "procedureII") return (p as any).procedureII || "";
-    if(key === "hcvPlus") return (p as any).hcvPlus || String((p.customData||{}).hcvPlus||"").toLowerCase()==="true" ? "Yes" : "No";
-    if(key === "hbaSg") return (p as any).hbaSg || String((p.customData||{}).hbaSg||"").toLowerCase()==="true" ? "Yes" : "No";
-    if(key === "hiv") return (p as any).hiv || String((p.customData||{}).hiv||"").toLowerCase()==="true" ? "Yes" : "No";
+    if(isScreeningKey(key)) return screeningChecked(p, key) ? "Yes" : "No";
     if(key === "implants") {
       const items = Array.isArray(p.implants) && p.implants.length
         ? p.implants.map((x:any)=>formatInventoryLabel(x.category,x.name,x.size)+(Number(x.quantity)>1?" × "+x.quantity:""))
@@ -350,20 +394,19 @@ export function buildPatientListHtml(branding: BrandingConfig, patients: Patient
       const badge=branding.pdfShowOccurrenceBadge!==false && occurrence>1
         ? '<span class="occurrence occurrence-'+occurrence+'">'+escapeHtml(ordinalSuffix(occurrence))+' time</span>'
         : "";
-      const infectionLines = [
-        ["hcvPlus","HCV+"], ["hbaSg","HbAsg"], ["hiv","HIV"]
-      ].filter(([key]) => value(p,key) === "Yes").map(([key,label]) =>
+      const infectionLines = checkedScreeningTests(p).map(({label}) =>
         "<div class='infectionLine'><b>"+escapeHtml(label)+"</b></div>"
       ).join("");
+      const infectionAttachKey = mainFields.includes("diagnosis") ? "diagnosis" : mainFields[0];
       rows += "<tr><td class='indexCell'>"+(start+idx+1)+"</td>"+mainFieldConfigs.map(({key:k,headingKeys,subKeys})=>{
         const raw=escapeHtml(value(p,k)||"—");
-        const headingLines=headingKeys.map(h=>"<div class='pdfHeadingLine pdfHierarchyText'><b>"+escapeHtml(fieldLabel(h))+"</b> — "+escapeHtml(value(p,h)||"—")+"</div>").join("");
-        const subLines=subKeys.map(h=>"<div class='pdfSubHeadingLine pdfHierarchyText'><b>"+escapeHtml(labels[h]||h)+"</b> — "+escapeHtml(value(p,h)||"—")+"</div>").join("");
+        const headingLines=headingKeys.filter(h=>!isScreeningKey(String(h))).map(h=>"<div class='pdfHeadingLine pdfHierarchyText'><b>"+escapeHtml(fieldLabel(h))+"</b> — "+escapeHtml(value(p,h)||"—")+"</div>").join("");
+        const subLines=subKeys.filter(h=>!isScreeningKey(String(h))).map(h=>"<div class='pdfSubHeadingLine pdfHierarchyText'><b>"+escapeHtml(labels[h]||h)+"</b> — "+escapeHtml(value(p,h)||"—")+"</div>").join("");
         // Main-entry fields always use the independent Main Entry typography.
         // Heading/Sub-heading typography is applied only to the nested fields
         // emitted below from pdfHeadingMap, preventing mixed tones in one entry.
         const styled=raw;
-        const infectionAfterDiagnosis = k === "diagnosis" ? infectionLines : "";
+        const infectionAfterDiagnosis = k === infectionAttachKey ? infectionLines : "";
         return "<td>"+styled+headingLines+subLines+infectionAfterDiagnosis+(k===mainFields[0]?badge:"")+"</td>";
       }).join("")+(hasManualLabResults ? "<td>"+escapeHtml(labTextById.get(p.id)||"—")+"</td>" : "")+"</tr>";
     });
@@ -510,9 +553,7 @@ export async function buildPatientDetailHtml(
       else if(key==="diagnosis") value=p.diagnosis;
       else if(key==="procedure") value=p.procedure || "";
       else if(key==="procedureII") value=(p as any).procedureII || "";
-      else if(key==="hcvPlus") value=(p as any).hcvPlus || String((p.customData||{}).hcvPlus||"").toLowerCase()==="true" ? "Yes" : "No";
-      else if(key==="hbaSg") value=(p as any).hbaSg || String((p.customData||{}).hbaSg||"").toLowerCase()==="true" ? "Yes" : "No";
-      else if(key==="hiv") value=(p as any).hiv || String((p.customData||{}).hiv||"").toLowerCase()==="true" ? "Yes" : "No";
+      else if(isScreeningKey(key)) value=screeningChecked(p, key) ? "Yes" : "No";
       else if(key==="implants") {
         const items = Array.isArray(p.implants) && p.implants.length
           ? p.implants.map((x:any)=>formatInventoryLabel(x.category,x.name,x.size)+(Number(x.quantity)>1?" × "+x.quantity:""))
@@ -524,7 +565,7 @@ export async function buildPatientDetailHtml(
         try {
           const saved = JSON.parse(String((p.customData||{}).labOcrManualResults || "[]"));
           value = Array.isArray(saved) ? saved
-            .filter((item:any)=>item && String(item.test||"").trim() && String(item.result||"").trim())
+            .filter((item:any)=>item && String(item.test||"").trim() && String(item.result||"").trim() && labResultAllowedInPdf(p, String(item.test)))
             .map((item:any)=>String(item.test)+": "+String(item.result)+(item.unit?" "+String(item.unit):"")+(item.reference?" (Ref: "+String(item.reference)+")":""))
             .join("\n") : "";
         } catch { value = ""; }
@@ -533,8 +574,7 @@ export async function buildPatientDetailHtml(
       fieldValues.set(key,value);
       return value;
     };
-    const infectionKeys = new Set(["hcvPlus","hbaSg","hiv"]);
-    const availableFields = fields.filter(f=>f.key!=="photos" && f.key!=="name" && f.key!=="mrNo" && !infectionKeys.has(String(f.key)));
+    const availableFields = fields.filter(f=>f.key!=="photos" && f.key!=="name" && f.key!=="mrNo" && !isScreeningKey(String(f.key)));
     const labels = new Map(availableFields.map(f=>[String(f.key),String(f.label)]));
     const map:any = branding.pdfHeadingMap && typeof branding.pdfHeadingMap==="object" ? branding.pdfHeadingMap : {};
     const legacySub = Array.isArray(branding.pdfHeadingLevels) ? branding.pdfHeadingLevels.filter((g:any)=>["Sub-heading","Sub-heading 1"].includes(String(g?.label||""))).flatMap((g:any)=>Array.isArray(g?.fields)?g.fields.map(String):[]) : [];
@@ -543,11 +583,10 @@ export async function buildPatientDetailHtml(
       const raw:any=map[String(f.key)];
       const headingKeys:string[]=raw && Array.isArray(raw.heading) ? raw.heading.map(String) : legacySub;
       const subHeadingKeys:string[]=raw && Array.isArray(raw.subHeading) ? raw.subHeading.map(String) : legacySubSub;
-      const headingRows=headingKeys.filter(k=>labels.has(k)).map(k=>"<div class=\"nestedEntry headingEntry\"><span class=\"nestedLabel\">"+escapeHtml(labels.get(k)||k)+"</span><span class=\"nestedValue\">"+escapeHtml(getValue(k)||"—")+"</span></div>").join("");
-      const subRows=subHeadingKeys.filter(k=>labels.has(k)).map(k=>"<div class=\"nestedEntry subHeadingEntry\"><span class=\"nestedLabel\">"+escapeHtml(labels.get(k)||k)+"</span><span class=\"nestedValue\">"+escapeHtml(getValue(k)||"—")+"</span></div>").join("");
-      const infectionRows = String(f.key) === "diagnosis" ? [
-        ["hcvPlus","HCV+"], ["hbaSg","HbAsg"], ["hiv","HIV"]
-      ].filter(([key]) => getValue(key) === "Yes").map(([key,label]) =>
+      const headingRows=headingKeys.filter(k=>labels.has(k) && !isScreeningKey(String(k))).map(k=>"<div class=\"nestedEntry headingEntry\"><span class=\"nestedLabel\">"+escapeHtml(labels.get(k)||k)+"</span><span class=\"nestedValue\">"+escapeHtml(getValue(k)||"—")+"</span></div>").join("");
+      const subRows=subHeadingKeys.filter(k=>labels.has(k) && !isScreeningKey(String(k))).map(k=>"<div class=\"nestedEntry subHeadingEntry\"><span class=\"nestedLabel\">"+escapeHtml(labels.get(k)||k)+"</span><span class=\"nestedValue\">"+escapeHtml(getValue(k)||"—")+"</span></div>").join("");
+      const infectionAttachKey = availableFields.some(x=>String(x.key)==="diagnosis") ? "diagnosis" : String(availableFields[0]?.key || "");
+      const infectionRows = String(f.key) === infectionAttachKey ? checkedScreeningTests(p).map(({label}) =>
         "<div class=\"infectionLine\"><span class=\"infectionLabel\">"+escapeHtml(label)+"</span><span class=\"infectionValue\">Positive</span></div>"
       ).join("") : "";
       return "<tr><th>"+escapeHtml(f.label)+"</th><td class=\"detailValue\"><div class=\"mainEntryValue\">"+escapeHtml(getValue(String(f.key))||"—")+"</div>"+headingRows+subRows+infectionRows+"</td></tr>";
@@ -660,13 +699,13 @@ export function buildStatsHtml(
           </div>
         </div>
         ${Array.isArray(stats.months) && stats.months.length ? `
-          <div class="section">Month by Month — All 12 Months</div>
+          <div class="statsSection"><div class="section">Month by Month — All 12 Months</div>
           <table><thead><tr><th>Month</th><th style="text-align:right">Total Surgeries</th><th style="text-align:right">Second Procedures</th><th>Top Procedure</th><th>Share</th></tr></thead>
           <tbody>${stats.months.map((m)=>`<tr><td><strong>${escapeHtml(m.name)}</strong></td><td style="text-align:right"><strong>${m.total_patients}</strong></td><td style="text-align:right">${m.second_procedures ?? (m.proceduresII||[]).reduce((a,p)=>a+p.count,0)}</td><td>${escapeHtml(m.procedures[0] ? m.procedures[0].name+" ("+m.procedures[0].count+")" : "—")}</td><td style="width:180px"><div class="bar"><div class="barFill" style="width:${stats.total_patients ? Math.round(m.total_patients/stats.total_patients*100) : 0}%"></div></div></td></tr>`).join("")}
-          <tr><td><strong>12-Month Total</strong></td><td style="text-align:right"><strong>${stats.months.reduce((a,m)=>a+m.total_patients,0)}</strong></td><td style="text-align:right"><strong>${stats.months.reduce((a,m)=>a+(m.second_procedures ?? 0),0)}</strong></td><td colspan="2"><strong>Full year total</strong></td></tr></tbody></table>
-          ${stats.months.map((m)=>`<div class="section">${escapeHtml(m.name)} — ${m.total_patients} surgeries</div><table><thead><tr><th>Procedure</th><th style="text-align:right">Count</th></tr></thead><tbody>${m.procedures.length ? m.procedures.map((pr)=>`<tr><td>${escapeHtml(pr.name)}</td><td style="text-align:right"><strong>${pr.count}</strong></td></tr>`).join("") : `<tr><td colspan="2"><div class="empty">No surgeries this month.</div></td></tr>`}</tbody></table>`).join("")}
+          <tr><td><strong>12-Month Total</strong></td><td style="text-align:right"><strong>${stats.months.reduce((a,m)=>a+m.total_patients,0)}</strong></td><td style="text-align:right"><strong>${stats.months.reduce((a,m)=>a+(m.second_procedures ?? 0),0)}</strong></td><td colspan="2"><strong>Full year total</strong></td></tr></tbody></table></div>
+          ${stats.months.map((m)=>`<div class="${m.procedures.length <= 30 ? "statsSection" : "statsSectionLong"}"><div class="section">${escapeHtml(m.name)} — ${m.total_patients} surgeries</div><table><thead><tr><th>Procedure</th><th style="text-align:right">Count</th></tr></thead><tbody>${m.procedures.length ? m.procedures.map((pr)=>`<tr><td>${escapeHtml(pr.name)}</td><td style="text-align:right"><strong>${pr.count}</strong></td></tr>`).join("") : `<tr><td colspan="2"><div class="empty">No surgeries this month.</div></td></tr>`}</tbody></table></div>`).join("")}
         ` : ""}
-        <div class="section">Procedure Breakdown — Full Period Total</div>
+        <div class="${stats.procedures.length <= 30 ? "statsSection" : "statsSectionLong"}"><div class="section">Procedure Breakdown — Full Period Total</div>
         <table>
           <thead>
             <tr>
@@ -676,13 +715,13 @@ export function buildStatsHtml(
             </tr>
           </thead>
           <tbody>${rows}</tbody>
-        </table>
+        </table></div>
         ${reportKey === "procedureIIStatistics" ? "" : `
-          <div class="section">Second Procedure Breakdown</div>
+          <div class="${secondProcedures.length <= 30 ? "statsSection" : "statsSectionLong"}"><div class="section">Second Procedure Breakdown</div>
           <table>
             <thead><tr><th>Second Procedure</th><th style="text-align:right">Count</th><th>Share</th></tr></thead>
             <tbody>${secondRows}</tbody>
-          </table>
+          </table></div>
         `}
         ${footer(branding)}
       </body>
