@@ -42,6 +42,7 @@ type InventoryItem = {
 };
 
 type StatsData = {
+  months?: { month:number; name:string; total_patients:number; procedures:{name:string;count:number}[]; proceduresII?:{name:string;count:number}[]; second_procedures?:number }[];
   total_patients: number;
   procedures: { name: string; count: number }[];
   proceduresII?: { name: string; count: number }[];
@@ -132,9 +133,9 @@ function styles(branding: BrandingConfig) {
   return `
     <style>
       * { box-sizing: border-box; }
-      body { font-family: -apple-system, Helvetica, Arial, sans-serif; color: #1C1C1E; margin: 0; padding: ${Number(branding.pdfMargin || 28)}px; }
+      body { font-family: -apple-system, Helvetica, Arial, sans-serif; color: #1C1C1E; margin: 0; padding: ${Number(branding.pdfMargin || 28)}px; font-size:12px; line-height:1.45; background:#FFFFFF; }
       @page { size: ${branding.pdfPageSize || "A4"} ${branding.pdfOrientation || "portrait"}; margin: ${Number(branding.pdfMargin || 28)}px; }
-      .header { display: flex; align-items: center; gap: 18px; border-bottom: 3px solid ${branding.primary}; padding-bottom: 10px; margin-bottom: 12px; }
+      .header { display: flex; align-items: center; gap: 18px; background: linear-gradient(135deg, ${branding.tertiary}, #FFFFFF); border: 1px solid ${branding.primary}; border-bottom: 5px solid ${branding.primary}; border-radius: 16px; padding: 14px 16px; margin-bottom: 16px; }
       .logoSide { flex: 0 0 auto; }
       .logo { width: 62px; height: 62px; border-radius: 12px; object-fit: contain; background: ${branding.tertiary}; display: block; }
       .logoPlaceholder { width: 62px; height: 62px; border-radius: 12px; background: ${branding.primary}; color: ${branding.onPrimary}; display: flex; align-items: center; justify-content: center; font-weight: 800; font-size: 26px; }
@@ -145,20 +146,20 @@ function styles(branding: BrandingConfig) {
       .pdfCustom { margin-top: 4px; font-size: 12px; color: #3A3A3C; line-height: 1.5; font-weight: 500; }
       .subtitle { font-size: 12px; color: #3A3A3C; margin-top: 8px; font-weight: 600; }
       .printed { font-size: 10px; color: #7C7872; margin-top: 4px; }
-      table { width: 100%; border-collapse: collapse; margin-bottom: 6px; font-size: 9.5px; }
-      th { text-align: left; padding: 5px 5px; background: ${branding.pdfTableHeaderColor || branding.tertiary}; color: ${branding.onTertiary}; font-weight: 700; border-bottom: 2px solid ${branding.primary}; }
-      td { padding: 4px 5px; border-bottom: 1px solid #E2DFD8; vertical-align: top; }
+      table { width: 100%; border-collapse: separate; border-spacing: 0; margin-bottom: 14px; font-size: 11.5px; border:1px solid ${branding.tertiary}; border-radius:12px; overflow:hidden; }
+      th { text-align: left; padding: 9px 10px; background: ${branding.pdfTableHeaderColor || branding.primary}; color: ${branding.onPrimary}; font-weight: 800; font-size:11px; letter-spacing:.4px; }
+      td { padding: 8px 10px; border-bottom: 1px solid #E2DFD8; vertical-align: top; line-height:1.4; }
       tr:nth-child(even) td { background: ${branding.pdfTableStripeColor || "#FAFAF7"}; }
       .badge { display: inline-block; padding: 2px 8px; border-radius: 10px; background: ${branding.primary}; color: ${branding.onPrimary}; font-size: 10px; font-weight: 700; margin-left: 6px; }
       .badgeWarn { background: #C27803; color: #FFF; }
       .kpiRow { display: flex; gap: 12px; margin-bottom: 24px; }
-      .kpi { flex: 1; padding: 16px; border-radius: 12px; background: ${branding.tertiary}; color: ${branding.onTertiary}; }
-      .kpiValue { font-size: 30px; font-weight: 800; color: ${branding.primary}; }
-      .kpiLabel { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 1px; }
+      .kpi { flex: 1; padding: 18px; border-radius: 16px; background: linear-gradient(135deg, ${branding.primary}, ${branding.secondary}); color: ${branding.onPrimary}; }
+      .kpiValue { font-size: 34px; font-weight: 800; color: ${branding.onPrimary}; line-height:1.1; }
+      .kpiLabel { font-size: 12px; font-weight: 800; text-transform: uppercase; letter-spacing: 1px; }
       .bar { height: 10px; background: #EFECE6; border-radius: 5px; overflow: hidden; margin-top: 4px; }
-      .barFill { height: 100%; background: ${branding.primary}; }
-      .section { margin-top: 20px; font-size: 14px; font-weight: 800; color: ${branding.primary}; text-transform: uppercase; letter-spacing: 1px; margin-bottom: 10px; }
-      .footer { margin-top: 30px; padding-top: 12px; border-top: 1px solid #E2DFD8; font-size: 10px; color: #7C7872; text-align: center; }
+      .barFill { height: 100%; background: linear-gradient(90deg, ${branding.secondary}, ${branding.primary}); border-radius:5px; }
+      .section { margin-top: 22px; font-size: 16px; font-weight: 800; color: ${branding.onPrimary}; background:${branding.primary}; border-radius:999px; padding:8px 14px; text-transform: uppercase; letter-spacing: 1px; margin-bottom: 12px; }
+      .footer { margin-top: 30px; padding:12px; border-top: 3px solid ${branding.primary}; background:${branding.tertiary}; border-radius:12px; font-size:11px; color: ${branding.onTertiary}; text-align: center; font-weight:700; }
       .listPage { page-break-after: always; break-inside: avoid; }
       .listPage:last-child { page-break-after: auto; }
       .listPage table { page-break-inside: avoid; }
@@ -319,7 +320,7 @@ export function buildPatientListHtml(branding: BrandingConfig, patients: Patient
   const headingTone = tone(branding.pdfHeadingTextTone);
   const subHeadingTone = tone(branding.pdfSubHeadingTextTone);
   return '<html><head><meta charset="utf-8"/>'+styles(branding)+'<style>'+
-    '.header{page-break-inside:avoid;break-inside:avoid;page-break-after:avoid;break-after:avoid}.titleBlock,.logoSide{page-break-inside:avoid;break-inside:avoid}table{page-break-inside:auto;break-inside:auto;font-size:'+mainSize+'px;table-layout:fixed;width:100%;border-collapse:collapse}.listPage{display:block;min-height:257mm;height:257mm;overflow:hidden;page-break-before:always;break-before:page;page-break-after:always;break-after:page;page-break-inside:avoid;break-inside:avoid}.listPage:first-of-type{page-break-before:auto;break-before:auto}.listPage:last-child{page-break-after:auto;break-after:auto}th,td{padding:1.8px 3px;line-height:1.02;vertical-align:middle}td{color:'+mainTone+';font-weight:'+mainWeight+'}.indexHead,.indexCell{width:22px;text-align:center}.headingText{display:block}.headingLevel1,.headingLevel2,.headingLevel3,.headingLevel4{font-size:'+headingSize+'em;font-weight:'+headingWeight+';color:'+headingTone+'}.pdfHeadingLine{margin-top:2px;padding:0;color:'+headingTone+';font-weight:'+headingWeight+';font-size:'+headingSize+'em;line-height:1.05}.pdfSubHeadingLine{margin-top:1px;padding:0;color:'+subHeadingTone+';font-weight:'+subHeadingWeight+';font-size:'+subHeadingSize+'em;line-height:1.02}.pdfHeadingLine b,.pdfSubHeadingLine b{color:inherit;font-weight:inherit}.pdfSubHeadingLine{margin-left:0}.infectionLine{color:#7C7872;font-size:.82em;line-height:1.02;margin-top:1px;font-weight:400}.occurrence{display:inline-block;font-size:.76em;font-weight:700;margin-left:5px;white-space:nowrap;padding:2px 7px;border-radius:999px;line-height:1.2}.occurrence-2{background:#B8860B;color:#fff}.occurrence-3{background:#3F6B8A;color:#fff}.occurrence-4{background:#6B4C8A;color:#fff}.occurrence-5{background:#2F7D5B;color:#fff}.occurrence-6{background:#A64B2A;color:#fff}.occurrence-7{background:#8A5A2B;color:#fff}.occurrence-8{background:#4C566A;color:#fff}.occurrence-9{background:#9A3E5E;color:#fff}.occurrence-10{background:#356B73;color:#fff}.badge{font-size:.78em;margin-left:3px;white-space:nowrap}tbody tr{page-break-inside:avoid}'+
+    '.header{page-break-inside:avoid;break-inside:avoid;page-break-after:avoid;break-after:avoid}.titleBlock,.logoSide{page-break-inside:avoid;break-inside:avoid}table{page-break-inside:auto;break-inside:auto;font-size:'+mainSize+'px;table-layout:fixed;width:100%;border-collapse:collapse}.listPage{display:block;overflow:visible;page-break-before:always;break-before:page;page-break-after:always;break-after:page;page-break-inside:avoid;break-inside:avoid}.listPage:first-of-type{page-break-before:auto;break-before:auto}.listPage:last-child{page-break-after:auto;break-after:auto}th,td{padding:1.8px 3px;line-height:1.02;vertical-align:middle}td{color:'+mainTone+';font-weight:'+mainWeight+'}.indexHead,.indexCell{width:22px;text-align:center}.headingText{display:block}.headingLevel1,.headingLevel2,.headingLevel3,.headingLevel4{font-size:'+headingSize+'em;font-weight:'+headingWeight+';color:'+headingTone+'}.pdfHeadingLine{margin-top:2px;padding:0;color:'+headingTone+';font-weight:'+headingWeight+';font-size:'+headingSize+'em;line-height:1.05}.pdfSubHeadingLine{margin-top:1px;padding:0;color:'+subHeadingTone+';font-weight:'+subHeadingWeight+';font-size:'+subHeadingSize+'em;line-height:1.02}.pdfHeadingLine b,.pdfSubHeadingLine b{color:inherit;font-weight:inherit}.pdfSubHeadingLine{margin-left:0}.infectionLine{color:#7C7872;font-size:.82em;line-height:1.02;margin-top:1px;font-weight:400}.occurrence{display:inline-block;font-size:.76em;font-weight:700;margin-left:5px;white-space:nowrap;padding:2px 7px;border-radius:999px;line-height:1.2}.occurrence-2{background:#B8860B;color:#fff}.occurrence-3{background:#3F6B8A;color:#fff}.occurrence-4{background:#6B4C8A;color:#fff}.occurrence-5{background:#2F7D5B;color:#fff}.occurrence-6{background:#A64B2A;color:#fff}.occurrence-7{background:#8A5A2B;color:#fff}.occurrence-8{background:#4C566A;color:#fff}.occurrence-9{background:#9A3E5E;color:#fff}.occurrence-10{background:#356B73;color:#fff}.badge{font-size:.78em;margin-left:3px;white-space:nowrap}tbody tr{page-break-inside:avoid}'+
     '</style></head><body>'+
     
     pageTables.join("")+footer(branding)+'</body></html>';
@@ -565,7 +566,14 @@ export function buildStatsHtml(
             <div class="kpiValue">${reportKey === "procedureIIStatistics" ? stats.procedures.length : new Set([...stats.procedures.map((p) => p.name), ...secondProcedures.map((p) => p.name)]).size}</div>
           </div>
         </div>
-        <div class="section">Procedure Breakdown</div>
+        ${Array.isArray(stats.months) && stats.months.length ? `
+          <div class="section">Month by Month — All 12 Months</div>
+          <table><thead><tr><th>Month</th><th style="text-align:right">Total Surgeries</th><th style="text-align:right">Second Procedures</th><th>Top Procedure</th><th>Share</th></tr></thead>
+          <tbody>${stats.months.map((m)=>`<tr><td><strong>${escapeHtml(m.name)}</strong></td><td style="text-align:right"><strong>${m.total_patients}</strong></td><td style="text-align:right">${m.second_procedures ?? (m.proceduresII||[]).reduce((a,p)=>a+p.count,0)}</td><td>${escapeHtml(m.procedures[0] ? m.procedures[0].name+" ("+m.procedures[0].count+")" : "—")}</td><td style="width:180px"><div class="bar"><div class="barFill" style="width:${stats.total_patients ? Math.round(m.total_patients/stats.total_patients*100) : 0}%"></div></div></td></tr>`).join("")}
+          <tr><td><strong>12-Month Total</strong></td><td style="text-align:right"><strong>${stats.months.reduce((a,m)=>a+m.total_patients,0)}</strong></td><td style="text-align:right"><strong>${stats.months.reduce((a,m)=>a+(m.second_procedures ?? 0),0)}</strong></td><td colspan="2"><strong>Full year total</strong></td></tr></tbody></table>
+          ${stats.months.map((m)=>`<div class="section">${escapeHtml(m.name)} — ${m.total_patients} surgeries</div><table><thead><tr><th>Procedure</th><th style="text-align:right">Count</th></tr></thead><tbody>${m.procedures.length ? m.procedures.map((pr)=>`<tr><td>${escapeHtml(pr.name)}</td><td style="text-align:right"><strong>${pr.count}</strong></td></tr>`).join("") : `<tr><td colspan="2"><div class="empty">No surgeries this month.</div></td></tr>`}</tbody></table>`).join("")}
+        ` : ""}
+        <div class="section">Procedure Breakdown — Full Period Total</div>
         <table>
           <thead>
             <tr>

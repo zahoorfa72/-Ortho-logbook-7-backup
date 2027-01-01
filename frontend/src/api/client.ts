@@ -1391,7 +1391,17 @@ export const api = {
           countsII[nII] = (countsII[nII] || 0) + 1;
         }
       });
+      const monthNames=["January","February","March","April","May","June","July","August","September","October","November","December"];
+      const months=monthNames.map((name,i)=>{
+        const key=year?`${year}-${String(i+1).padStart(2,"0")}`:"";
+        const mr=year?(rows as any[]).filter((r)=>String(r.date||"").slice(0,7)===key):[];
+        const proc:Record<string,number>={}; const procII:Record<string,number>={};
+        mr.forEach((r)=>{const n=String(r.procedure||"").trim();const nII=String(r.procedure_ii||"").trim();if(n)proc[n]=(proc[n]||0)+1;if(nII){proc[nII]=(proc[nII]||0)+1;procII[nII]=(procII[nII]||0)+1;}});
+        const sorted=(o:Record<string,number>)=>Object.entries(o).map(([name,count])=>({name,count})).sort((a,b)=>b.count-a.count);
+        return {month:i+1,name,total_patients:mr.length,procedures:sorted(proc),proceduresII:sorted(procII),second_procedures:Object.values(procII).reduce((a,b)=>a+b,0)};
+      });
       return {
+        months,
         total_patients: rows.length,
         procedures: Object.entries(counts).map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count),
         proceduresII: Object.entries(countsII).map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count),

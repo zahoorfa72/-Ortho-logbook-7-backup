@@ -199,7 +199,7 @@ export default function BrandingScreen() {
     const legacyLines = String(draft.pdfSubtitle || "").split("\n").map(text => text.trim()).filter(Boolean).slice(0,4);
     const hasLineText = Array.isArray(draft.pdfSubtitleLines) && draft.pdfSubtitleLines.some(x => String(x.text || "").trim());
     const lines = hasLineText ? draft.pdfSubtitleLines : legacyLines.map(text => ({ text, size: draft.pdfSubtitleSize || 12, font: draft.pdfSubtitleFont || "regular", bold: false }));
-    const nextDraft={...draft,pdfMargin:margin,pdfSubtitleLines:lines};
+    const nextDraft={...draft,pdfPatientsPerPage:Math.max(1,Math.min(200,Math.round(Number(draft.pdfPatientsPerPage)||20))),pdfMargin:margin,pdfSubtitleLines:lines};
     setPdfMarginText(String(margin));
     setSaving(true);
     try {
@@ -464,6 +464,8 @@ export default function BrandingScreen() {
           <TextInput keyboardType="number-pad" value={String(draft.pdfPatientsPerPage||20)} onChangeText={v=>setDraft(d=>({...d,pdfPatientsPerPage:Math.max(1,Math.min(200,Number(v.replace(/[^0-9]/g,""))||1))}))} style={styles.smallSizeInput}/>
           <Pressable style={styles.sizeButton} onPress={()=>setDraft(d=>({...d,pdfPatientsPerPage:Math.min(200,Number(d.pdfPatientsPerPage||20)+1)}))}><Ionicons name="add" size={18} color={colors.onSurface}/></Pressable>
         </View>
+        <View style={styles.styleRow}>{[5,10,15,20,25,30,40,50].map(v=><Pressable key={v} onPress={()=>setDraft(d=>({...d,pdfPatientsPerPage:v}))} style={[styles.styleChip,{backgroundColor:Number(draft.pdfPatientsPerPage||20)===v?colors.brandPrimary:colors.surfaceSecondary}]}><Text style={[styles.styleChipText,{color:Number(draft.pdfPatientsPerPage||20)===v?colors.onBrandPrimary:colors.onSurface}]}>{v} / page</Text></Pressable>)}</View>
+        <Text style={styles.hint}>Select, then tap Save below. Patient List PDF will show exactly this many patients on each page.</Text>
         <Text style={styles.colorLabel}>Main Entry — text size</Text>
         <View style={styles.styleRow}>{(["small","medium","large"] as const).map(v=><Pressable key={v} onPress={()=>setDraft(d=>({...d,pdfMainEntryTextSize:v}))} style={[styles.styleChip,{backgroundColor:draft.pdfMainEntryTextSize===v?colors.brandPrimary:colors.surfaceSecondary}]}><Text style={[styles.styleChipText,{color:draft.pdfMainEntryTextSize===v?colors.onBrandPrimary:colors.onSurface}]}>{v}</Text></Pressable>)}</View>
         <Text style={styles.colorLabel}>Main Entry — font weight</Text>

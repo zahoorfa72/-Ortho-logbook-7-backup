@@ -17,7 +17,7 @@ import { usesNativeTabs } from "@/src/navigation";
 import { fontFamily, fontSize, makeStyles, radius, spacing, useTheme } from "@/src/theme";
 import { buildSecondProcedureStatsHtml, buildStatsHtml, generateAndSharePdf } from "@/src/utils/pdf";
 
-type Stats = { total_patients: number; procedures: { name: string; count: number }[]; proceduresII?: { name: string; count: number }[] };
+type Stats = { months?: {month:number;name:string;total_patients:number;second_procedures?:number;procedures:{name:string;count:number}[]}[]; total_patients: number; procedures: { name: string; count: number }[]; proceduresII?: { name: string; count: number }[] };
 
 const HERO = require("../../assets/images/icon.png");
 
@@ -207,7 +207,18 @@ export default function StatsScreen() {
             </View>
           )}
 
-          <Text style={styles.section}>Procedure Breakdown</Text>
+          {scope === "Yearly" && data?.months?.length ? <>
+            <Text style={styles.section}>Month by Month — All 12 Months</Text>
+            {data.months.map((m) => (
+              <View key={m.month} style={styles.statRow}>
+                <View style={styles.statTop}><Text style={styles.statName}>{m.name}</Text><Text style={styles.statCount}>{m.total_patients}</Text></View>
+                <Text style={styles.monthDetail}>{m.procedures[0] ? `Top: ${m.procedures[0].name} (${m.procedures[0].count})` : "No surgeries"} · Second procedures: {m.second_procedures ?? 0}</Text>
+                <View style={styles.barTrack}><View style={[styles.barFill, { width: `${data.total_patients ? Math.round(m.total_patients / data.total_patients * 100) : 0}%` }]} /></View>
+              </View>
+            ))}
+            <View style={styles.statRow}><View style={styles.statTop}><Text style={styles.statName}>12-Month Total</Text><Text style={styles.statCount}>{data.months.reduce((a,m)=>a+m.total_patients,0)}</Text></View></View>
+          </> : null}
+          <Text style={styles.section}>Procedure Breakdown — Full Period Total</Text>
           {isError ? (
             <EmptyState icon="alert-circle-outline" title="Statistics could not load" subtitle={String((error as any)?.message || error || "Tap to retry.")} />
           ) : isLoading ? (
@@ -360,7 +371,8 @@ const useStyles = makeStyles((colors) => ({
   stepLabelMono: { fontFamily: fontFamily.monoMedium },
   section: {
     fontFamily: fontFamily.bold,
-    fontSize: fontSize.sm,
+    fontSize: fontSize.base,
+    lineHeight: 22,
     color: colors.brandPrimary,
     textTransform: "uppercase",
     letterSpacing: 0.6,
@@ -376,8 +388,9 @@ const useStyles = makeStyles((colors) => ({
     borderColor: colors.border,
   },
   statTop: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: spacing.sm },
-  statName: { flex: 1, fontFamily: fontFamily.semibold, fontSize: fontSize.base, color: colors.onSurface },
+  statName: { flex: 1, fontFamily: fontFamily.semibold, fontSize: fontSize.lg, lineHeight: 24, color: colors.onSurface },
   statCount: { fontFamily: fontFamily.monoBold, fontSize: fontSize.lg, color: colors.brandPrimary, marginLeft: spacing.md },
+  monthDetail: { fontFamily: fontFamily.medium, fontSize: fontSize.base, lineHeight: 22, color: colors.onSurfaceSecondary, marginBottom: spacing.sm },
   barTrack: { height: 8, borderRadius: 4, backgroundColor: colors.surfaceTertiary, overflow: "hidden" },
   barFill: { height: 8, borderRadius: 4, backgroundColor: colors.brandSecondary },
 }));
