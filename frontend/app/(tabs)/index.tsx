@@ -1213,33 +1213,43 @@ export default function Logbook() {
   const filteredForPdf = useCallback(async () => {
     const dateKey = (v:string) => {
       const raw=String(v||"").trim();
-      const iso=raw.match(/^(\\d{4})[-\\/](\\d{1,2})[-\\/](\\d{1,2})$/);
+      if(!raw) return "";
+      const iso=raw.match(/^(\d{4})[-\/](\d{1,2})[-\/](\d{1,2})/);
       if(iso) return iso[1]+iso[2].padStart(2,"0")+iso[3].padStart(2,"0");
-      const dmy=raw.match(/^(\\d{1,2})[-\\/](\\d{1,2})[-\\/](\\d{4})$/);
+      const dmy=raw.match(/^(\d{1,2})[-\/](\d{1,2})[-\/](\d{4})$/);
       if(dmy) return dmy[3]+dmy[2].padStart(2,"0")+dmy[1].padStart(2,"0");
-      return raw;
+      const parsed=new Date(raw);
+      if(!Number.isNaN(parsed.getTime())) return String(parsed.getFullYear())+String(parsed.getMonth()+1).padStart(2,"0")+String(parsed.getDate()).padStart(2,"0");
+      const yearOnly=raw.match(/(19|20)\d{2}/);
+      return yearOnly ? yearOnly[0]+"0101" : "";
     };
-    const full = await api.get<Patient[]>("/patients");
+    const patientKey=(p:any)=>dateKey(String(p.date||""))||dateKey(String(p.created_at||p.createdAt||""));
+    // Light PDF rows only: no photos / image blobs, so a full year or
+    // all-years PDF does not fail on large records.
+    const full = await api.get<Patient[]>("/patients?pdf=1");
     let list = [...(Array.isArray(full) ? full : [])];
     const year = Number(pdfYear); const month = Number(pdfMonth);
-    if (year) list = list.filter(p => dateKey(String(p.date||"")).startsWith(String(year)));
-    if (month >= 1 && month <= 12 && year) list = list.filter(p => dateKey(String(p.date||"")).startsWith(String(year)+String(month).padStart(2,"0")));
+    if (year) list = list.filter(p => patientKey(p).startsWith(String(year)));
+    if (month >= 1 && month <= 12 && year) list = list.filter(p => patientKey(p).startsWith(String(year)+String(month).padStart(2,"0")));
     const fromKey=dateKey(pdfFromDate); const toKey=dateKey(pdfToDate);
-    if (fromKey) list = list.filter(p => { const d=dateKey(String(p.date||"")); return d && d>=fromKey; });
-    if (toKey) list = list.filter(p => { const d=dateKey(String(p.date||"")); return d && d<=toKey; });
+    if (fromKey) list = list.filter(p => { const d=patientKey(p); return d && d>=fromKey; });
+    if (toKey) list = list.filter(p => { const d=patientKey(p); return d && d<=toKey; });
+    list.sort((a:any,b:any)=>patientKey(a).localeCompare(patientKey(b))||String(a.mrNo||"").localeCompare(String(b.mrNo||"")));
     return list;
   }, [pdfFromDate,pdfToDate,pdfMonth,pdfYear]);
   const openPdfFilter = useCallback(() => { setPdfFromDate(""); setPdfToDate(""); setPdfMonth(""); setPdfYear(""); setPdfFilterOpen(true); }, []);
   const doExport = useCallback(async () => {
     if (pdfFromDate && pdfToDate && pdfFromDate > pdfToDate) { toast("From date cannot be after To date.", "error"); return; }
-    const list = await filteredForPdf();
-    if (!list.length) { toast("No patients match the selected PDF dates.", "info"); return; }
+    // Show progress immediately, including while records load.
     setExporting(true);
     try {
+      const list = await filteredForPdf();
+      if (!list.length) { toast("No patients match the selected PDF dates.", "info"); return; }
       let effectiveFrom = pdfFromDate; let effectiveTo = pdfToDate;
       const y = Number(pdfYear); const m = Number(pdfMonth);
       if (y && m >= 1 && m <= 12) { effectiveFrom = effectiveFrom || String(y) + "-" + String(m).padStart(2,"0") + "-01"; effectiveTo = effectiveTo || String(y) + "-" + String(m).padStart(2,"0") + "-" + String(new Date(y,m,0).getDate()).padStart(2,"0"); }
       else if (y) { effectiveFrom = effectiveFrom || String(y) + "-01-01"; effectiveTo = effectiveTo || String(y) + "-12-31"; }
+      await new Promise<void>((r)=>setTimeout(r,0));
       const html = buildPatientListHtml(branding, list, effectiveFrom, effectiveTo); setPdfFilterOpen(false); await generateAndSharePdf(html, "Patient List");
     }
     catch(e:any) { toast(e?.message || "Could not create PDF.", "error"); }
@@ -1849,8 +1859,8 @@ export default function Logbook() {
           <TextInput value={pdfToDate} onChangeText={setPdfToDate} placeholder="YYYY-MM-DD (optional)" placeholderTextColor={colors.muted} style={styles.pdfDateInput}/>
           <Text style={styles.pdfModalLabel}>Month / Year (optional)</Text>
           <View style={styles.pdfFilterRow}><TextInput value={pdfMonth} onChangeText={v=>setPdfMonth(v.replace(/[^0-9]/g,"").slice(0,2))} placeholder="Month 1-12" placeholderTextColor={colors.muted} keyboardType="number-pad" style={[styles.pdfDateInput,{flex:1}]}/><TextInput value={pdfYear} onChangeText={v=>setPdfYear(v.replace(/[^0-9]/g,"").slice(0,4))} placeholder="Year" placeholderTextColor={colors.muted} keyboardType="number-pad" style={[styles.pdfDateInput,{flex:1}]}/></View>
-          {availableYears.length ? <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.pdfDateRow}>{availableYears.map(y=><Pressable key={y} onPress={()=>setPdfYear(y)} style={[styles.pdfDateChip,pdfYear===y&&styles.pdfDateChipActive]}><Text style={[styles.pdfDateText,pdfYear===y&&styles.pdfDateTextActive]}>{y}</Text></Pressable>)}</ScrollView> : null}
-          <Text style={styles.pdfModalHint}>Patient List PDF uses the existing Branding settings and remains unchanged.</Text>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.pdfDateRow}><Pressable onPress={()=>{setPdfYear("");setPdfMonth("");setPdfFromDate("");setPdfToDate("");}} style={[styles.pdfDateChip,!pdfYear&&!pdfFromDate&&!pdfToDate&&styles.pdfDateChipActive]}><Text style={[styles.pdfDateText,!pdfYear&&!pdfFromDate&&!pdfToDate&&styles.pdfDateTextActive]}>All Years</Text></Pressable>{availableYears.map(y=><Pressable key={y} onPress={()=>setPdfYear(y)} style={[styles.pdfDateChip,pdfYear===y&&styles.pdfDateChipActive]}><Text style={[styles.pdfDateText,pdfYear===y&&styles.pdfDateTextActive]}>{y}</Text></Pressable>)}</ScrollView>
+          <Text style={styles.pdfModalHint}>Select a year, or All Years for every patient. Patients per page comes from Branding.</Text>
           <PrimaryButton title="Create Patient PDF" onPress={doExport} loading={exporting} testID="create-patient-list-pdf"/>
           <View style={{height:spacing.sm}} />
           <PrimaryButton title="Patient Detail PDF — Separate Option" onPress={()=>{setPdfFilterOpen(false);router.push("/patient-detail-pdf");}} testID="open-patient-detail-pdf"/>
